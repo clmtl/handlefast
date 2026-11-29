@@ -403,6 +403,12 @@ test("storefront tracking verifies checkout email, scopes parcels, and renders l
   expect(tracked.status).toBe(200);
   expect(tracked.headers.get("cache-control")).toBe("no-store");
   const publicHtml = await tracked.text();
+  const shareNonce = publicHtml.match(/<script nonce="([^"]+)" data-number="TRACK1234">/)?.[1];
+  expect(shareNonce).toBeTruthy();
+  expect(tracked.headers.get("content-security-policy")).toContain(
+    `script-src 'nonce-${shareNonce}'`,
+  );
+  expect(publicHtml).toContain("handlefast:tracking:result");
   expect(publicHtml).toContain("Livré");
   expect(publicHtml).toContain("Dernière mise à jour");
   expect(publicHtml).toContain("Chez le livreur");
@@ -428,6 +434,7 @@ test("storefront tracking verifies checkout email, scopes parcels, and renders l
   const matched = await search({ mode: "order", number: "1234", email: "CUSTOMER@EXAMPLE.COM" });
   expect(matched.status).toBe(200);
   const orderHtml = await matched.text();
+  expect(orderHtml).toContain('data-number="TRACK1234"');
   expect(orderHtml).toContain("Vos colis");
   expect(orderHtml).toContain("TRACK5678");
   expect(orderHtml).not.toContain("Livraison&lt;");
@@ -529,10 +536,14 @@ test("Mundo Joyero keeps searches in Spanish and isolated from the French storef
   });
   expect(lookup.status).toBe(200);
   const orderHtml = await lookup.text();
+  expect(orderHtml).toContain('data-number="ESPARCEL123"');
   expect(orderHtml).toContain("ESPARCEL123");
   expect(orderHtml).not.toContain("TRACK1234");
   expect(orderHtml).not.toContain(spanishOrder.email);
   expect(geocode).toHaveBeenCalledTimes(2);
+  const missing = await t.fetch(`${spanishPath}?nums=NO-PARCEL-TO-SHARE`);
+  expect(missing.status).toBe(404);
+  expect(await missing.text()).toContain('data-number=""');
 });
 
 test("NLCL pages use their store language and keep German map lookups local", async () => {

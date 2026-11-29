@@ -134,6 +134,7 @@ export function trackingPage(
   content = "",
   status = 200,
   themeAccent?: string | null,
+  shareNumber?: string | null,
 ) {
   const hasAccent = themeAccent && /^#[0-9a-f]{6}$/i.test(themeAccent);
   const accent = hasAccent ? themeAccent : "#24262a";
@@ -146,6 +147,22 @@ export function trackingPage(
   const params = new URLSearchParams({ lang: locale });
   if (hasAccent) params.set("accent", accent);
   const action = escapeHtml(`${shop.path}?${params.toString()}`);
+  const storefrontOrigins = [...shop.origins, `https://${shop.domain}`];
+  const scriptNonce = shareNumber !== undefined ? crypto.randomUUID() : undefined;
+  const shareScript = scriptNonce
+    ? `<script nonce="${scriptNonce}" data-number="${escapeHtml(shareNumber ?? "")}">
+    (() => {
+      const number = document.currentScript.dataset.number || null;
+      const origins = ${JSON.stringify(storefrontOrigins)};
+      if (window.parent === window) return;
+      window.addEventListener("message", ({ source, origin, data }) => {
+        if (source !== window.parent || !origins.includes(origin) ||
+            data !== "handlefast:tracking:request") return;
+        source.postMessage({ type: "handlefast:tracking:result", number }, origin);
+      });
+    })();
+  </script>`
+    : "";
   const orderForm = `<form method="post" action="${action}" aria-labelledby="order-title">
     <h2 id="order-title">${text.byOrder}</h2>
     <input type="hidden" name="mode" value="order">
@@ -229,6 +246,7 @@ export function trackingPage(
     ${content}
     <div class="methods">${orderForm}<p class="method-separator">${text.separator}</p>${trackingForm}</div>
   </main>
+  ${shareScript}
 </body>
 </html>`,
     {
@@ -236,7 +254,7 @@ export function trackingPage(
       headers: {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",
-        "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-src https://www.openstreetmap.org; base-uri 'none'; frame-ancestors ${shop.origins.join(" ")} https://${shop.domain} https://admin.shopify.com https://online-store-web.shopifyapps.com`,
+        "Content-Security-Policy": `default-src 'none';${scriptNonce ? ` script-src 'nonce-${scriptNonce}';` : ""} style-src 'unsafe-inline'; form-action 'self'; frame-src https://www.openstreetmap.org; base-uri 'none'; frame-ancestors ${storefrontOrigins.join(" ")} https://admin.shopify.com https://online-store-web.shopifyapps.com`,
         "Referrer-Policy": "no-referrer",
         "X-Content-Type-Options": "nosniff",
         "X-Robots-Tag": "noindex, nofollow",

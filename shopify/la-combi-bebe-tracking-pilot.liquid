@@ -17,10 +17,33 @@
   (() => {
     const frame = document.currentScript?.previousElementSibling;
     if (!(frame instanceof HTMLIFrameElement) || window.Shopify?.designMode) return;
-    const number = new URLSearchParams(window.location.search).get("nums")?.trim();
-    if (!number || !/^[a-z0-9 _-]{3,128}$/i.test(number)) return;
-    const url = new URL(frame.src);
-    url.searchParams.set("nums", number);
-    frame.src = url.href;
+    const frameUrl = new URL(frame.src);
+    const numberPattern = /^[a-z0-9 _-]{3,128}$/i;
+
+    window.addEventListener("message", ({ source, origin, data }) => {
+      if (source !== frame.contentWindow || origin !== frameUrl.origin ||
+          data?.type !== "handlefast:tracking:result") return;
+      const { number } = data;
+      const pageUrl = new URL(window.location.href);
+      if (number === null) {
+        if (!pageUrl.searchParams.has("nums")) return;
+        pageUrl.searchParams.delete("nums");
+      } else {
+        if (typeof number !== "string" || !numberPattern.test(number) ||
+            pageUrl.searchParams.get("nums") === number) return;
+        pageUrl.searchParams.set("nums", number);
+      }
+      window.history.replaceState(window.history.state, "", pageUrl.href);
+    });
+
+    frame.addEventListener("load", () => {
+      frame.contentWindow?.postMessage("handlefast:tracking:request", frameUrl.origin);
+    });
+
+    const sharedNumber = new URLSearchParams(window.location.search).get("nums")?.trim();
+    if (sharedNumber && numberPattern.test(sharedNumber)) {
+      frameUrl.searchParams.set("nums", sharedNumber);
+      frame.src = frameUrl.href;
+    }
   })();
 </script>
