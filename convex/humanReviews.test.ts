@@ -799,3 +799,97 @@ test("ticket activity distinguishes separate human accounts from AI and protects
     "Forbidden",
   );
 });
+
+test("suggests the relevant step and reuses its draft after an agent validates it", async () => {
+  const f = await fixture();
+  model.mockResolvedValueOnce({
+    ...proposal,
+    version: 2,
+    procedureId: "returned_to_sender",
+    recommendation: { action: "reply", stepId: "address", afterReply: "waiting_customer" },
+    draftReply: "Pouvez-vous confirmer votre adresse de livraison ?",
+  });
+  const receiptId = f.receiptId;
+  await f.t.action(internal.humanReviewProcessing.process, { receiptId, token: f.token });
+  const view = await f.shop.client.query(api.savPlaybook.forTicket, { receiptId });
+  expect(view).toMatchObject({
+    workflow: null,
+    suggestedId: "returned_to_sender",
+    suggestedStepId: "address",
+  });
+  expect(
+    (await f.shop.client.query(api.humanReviews.get, { receiptId }))?.suggestedStepPending,
+  ).toBe(true);
+  await f.shop.client.mutation(api.savPlaybook.setStep, {
+    receiptId,
+    procedureId: "returned_to_sender",
+    stepId: "address",
+    confirmed: false,
+    expectedRevision: 0,
+    expectedProposalAt: view?.suggestedAt ?? undefined,
+  });
+  const review = await f.shop.client.query(api.humanReviews.get, { receiptId });
+  expect(review).toMatchObject({
+    stale: false,
+    suggestedStepPending: false,
+    review: { proposal: { draftReply: "Pouvez-vous confirmer votre adresse de livraison ?" } },
+  });
+  expect(review?.review?.job).toBeUndefined();
+  expect(await f.t.run((ctx) => ctx.db.query("automaticReplies").first())).toBeNull();
+});
+
+test("suggests a refund confirmation step while withholding its draft until the team confirms", async () => {
+  const f = await fixture();
+  const receiptId = f.receiptId;
+  model.mockResolvedValueOnce({
+    ...proposal,
+    version: 2,
+    procedureId: "stalled_parcel",
+    recommendation: { action: "reply", stepId: "refunded", afterReply: "resolved" },
+    draftReply: "Nous avons remboursé votre commande.",
+  });
+  await f.t.action(internal.humanReviewProcessing.process, { receiptId, token: f.token });
+  const view = await f.shop.client.query(api.savPlaybook.forTicket, { receiptId });
+  expect(view?.suggestedStepId).toBe("refunded");
+  expect((await current(f))?.humanReview?.proposal?.draftReply).toBe("");
+  const input = {
+    receiptId,
+    procedureId: "stalled_parcel",
+    stepId: "refunded",
+    expectedRevision: 0,
+    expectedProposalAt: view?.suggestedAt ?? undefined,
+  };
+  await expect(
+    f.shop.client.mutation(api.savPlaybook.setStep, { ...input, confirmed: false }),
+  ).rejects.toThrow("SavStepUnavailable");
+  await f.shop.client.mutation(api.savPlaybook.setStep, { ...input, confirmed: true });
+  const contextInput = JSON.parse((await context(f)).prompt);
+  expect(contextInput.playbook.selectedStep.verifiedAction).toContain("remboursement");
+  expect((await current(f))?.humanReview?.job).toBeDefined();
+});
+
+test("waiting is suggested without silently changing the official ticket status", async () => {
+  const f = await fixture();
+  const receiptId = f.receiptId;
+  model.mockResolvedValueOnce({
+    ...proposal,
+    version: 2,
+    recommendation: { action: "wait_customer" },
+  });
+  await f.t.action(internal.humanReviewProcessing.process, { receiptId, token: f.token });
+  const review = (await current(f))?.humanReview;
+  expect(review).toMatchObject({
+    status: "open",
+    proposal: { draftReply: "", recommendation: { action: "wait_customer" } },
+  });
+  const args = {
+    receiptId,
+    status: "waiting_customer" as const,
+    expectedProposalAt: review?.generatedAt,
+  };
+  await expect(
+    f.shop.client.mutation(api.humanReviews.setStatus, { ...args, expectedProposalAt: -1 }),
+  ).rejects.toThrow("SavProposalChanged");
+  await f.shop.client.mutation(api.humanReviews.setStatus, args);
+  expect((await current(f))?.humanReview?.status).toBe("waiting_customer");
+});

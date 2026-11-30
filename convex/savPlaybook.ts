@@ -4,6 +4,7 @@ import { type MutationCtx, mutation, type QueryCtx, query } from "./_generated/s
 import { cancelAutomaticReply } from "./automaticReplies";
 import { ensureHumanReview } from "./humanReviews";
 import { assertCanManageOrganization, requireShopMembership } from "./lib/authorization";
+import { humanReviewContext } from "./lib/humanReviewContext";
 import {
   defaultSavProfile,
   effectiveSavProcedures,
@@ -148,10 +149,19 @@ export const forTicket = query({
     if (!data) return null;
     const settings = await shopSettings(ctx, data.receipt.shopId);
     const profile = settings.savProfile ?? defaultSavProfile;
+    const review = data.receipt.humanReview;
+    const currentProposal =
+      review?.proposal &&
+      !review.job &&
+      review.contextKey === (await humanReviewContext(ctx, data.receipt)).contextKey
+        ? review.proposal
+        : undefined;
     return {
       canManage: data.latest && data.auth.membership.role !== "viewer",
       workflow: data.conversation.savWorkflow ?? null,
-      suggestedId: data.receipt.humanReview?.proposal?.procedureId ?? null,
+      suggestedId: currentProposal?.procedureId ?? null,
+      suggestedStepId: currentProposal?.recommendation?.stepId ?? null,
+      suggestedAt: currentProposal ? (review?.generatedAt ?? null) : null,
       procedures: effectiveSavProcedures(settings.savProcedures)
         .filter((item) => item.enabled)
         .map((procedure) => ({
@@ -178,9 +188,13 @@ export const setStep = mutation({
     stepId: v.string(),
     confirmed: v.boolean(),
     expectedRevision: v.number(),
+    expectedProposalAt: v.optional(v.number()),
   },
   returns: v.null(),
-  handler: async (ctx, { receiptId, procedureId, stepId, confirmed, expectedRevision }) => {
+  handler: async (
+    ctx,
+    { receiptId, procedureId, stepId, confirmed, expectedRevision, expectedProposalAt },
+  ) => {
     const data = await ticket(ctx, receiptId);
     if (!data?.latest || data.auth.membership.role === "viewer")
       throw new ConvexError("SavTicketUnavailable");
@@ -197,6 +211,18 @@ export const setStep = mutation({
       (step.confirmation && !confirmed && stepId !== "investigate")
     )
       throw new ConvexError("SavStepUnavailable");
+
+    const review = data.receipt.humanReview;
+    const proposal = review?.proposal;
+    if (
+      expectedProposalAt !== undefined &&
+      (review?.generatedAt !== expectedProposalAt ||
+        review.job ||
+        proposal?.procedureId !== procedureId ||
+        proposal.recommendation?.stepId !== stepId ||
+        review.contextKey !== (await humanReviewContext(ctx, data.receipt)).contextKey)
+    )
+      throw new ConvexError("SavProposalChanged");
 
     const actionConfirmed = Boolean(step.confirmation && confirmed);
     const sameStep =
@@ -220,6 +246,7 @@ export const setStep = mutation({
       savWorkflow: {
         procedureId,
         stepId,
+        receiptId,
         confirmed: actionConfirmed,
         updatedAt: Date.now(),
         updatedBy: data.auth.profile._id,
@@ -227,13 +254,24 @@ export const setStep = mutation({
       },
     });
     if (automatic && automatic.status !== "sent") await cancelAutomaticReply(ctx, receiptId);
-    if (data.receipt.humanReview?.status === "waiting_customer") {
+    const useExistingDraft = Boolean(
+      expectedProposalAt !== undefined &&
+        proposal?.draftReply &&
+        proposal.recommendation?.action === "reply" &&
+        !step.confirmation,
+    );
+    const currentReview = (await ctx.db.get(receiptId))?.humanReview;
+    if (currentReview && (currentReview.status === "waiting_customer" || useExistingDraft)) {
       await ctx.db.patch(receiptId, {
         humanReview: {
-          ...data.receipt.humanReview,
-          status: "in_progress",
+          ...currentReview,
+          status:
+            currentReview.status === "waiting_customer" ? "in_progress" : currentReview.status,
           updatedAt: Date.now(),
           updatedBy: data.auth.profile._id,
+          contextKey: useExistingDraft
+            ? (await humanReviewContext(ctx, data.receipt)).contextKey
+            : currentReview.contextKey,
         },
       });
     }
@@ -244,7 +282,7 @@ export const setStep = mutation({
       humanActor(data.auth.profile._id),
       `${procedure?.label ?? procedureId} · ${step.label}${actionConfirmed ? " · Action confirmée" : ""}`,
     );
-    await ensureHumanReview(ctx, receiptId, true, true);
+    if (!useExistingDraft) await ensureHumanReview(ctx, receiptId, true, true);
     return null;
   },
 });

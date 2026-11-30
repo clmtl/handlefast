@@ -16,9 +16,11 @@ import {
   humanReviewValidator,
   proposalValidator,
   REVIEW_TIMEOUT,
+  REVIEW_VERSION,
   reviewFallback,
   reviewStatus,
   reviewStatuses,
+  suggestedStatus,
   warningValidator,
 } from "./lib/humanReviewPolicy";
 import { manualReplyTarget } from "./lib/manualReply";
@@ -26,14 +28,22 @@ import { supportedEmailLanguage } from "./lib/shopLanguage";
 
 import { aiActor, humanActor, recordTicketActivity } from "./lib/ticketActivity";
 
+function canFollowUp(reply: Doc<"automaticReplies"> | null, workflowRevision?: number) {
+  return Boolean(
+    reply?.status === "sent" &&
+      workflowRevision &&
+      workflowRevision > (reply.workflowRevision ?? 0),
+  );
+}
+
 function blocksReview(reply: Doc<"automaticReplies"> | null, workflowRevision?: number) {
   return Boolean(
     reply &&
       activeAutoReply.has(reply.status) &&
+      !canFollowUp(reply, workflowRevision) &&
       !(
         reply.status === "sent" &&
-        workflowRevision &&
-        workflowRevision > (reply.workflowRevision ?? 0)
+        (!reply.ticketStatusAfterReply || reply.ticketStatusAfterReply === "in_progress")
       ),
   );
 }
@@ -113,12 +123,39 @@ export const request = mutation({
   },
 });
 
-export const setStatus = mutation({
-  args: { receiptId: v.id("emailReceipts"), status: reviewStatus },
+export const refreshIfNeeded = mutation({
+  args: { receiptId: v.id("emailReceipts") },
   returns: v.null(),
-  handler: async (ctx, { receiptId, status }) => {
+  handler: async (ctx, { receiptId }) => {
+    const { receipt } = await editableReview(ctx, receiptId);
+    const review = receipt.humanReview;
+    if (
+      (review?.proposal?.version ?? 0) < REVIEW_VERSION ||
+      review?.contextKey !== (await humanReviewContext(ctx, receipt)).contextKey
+    )
+      await ensureHumanReview(ctx, receiptId, true);
+    return null;
+  },
+});
+
+export const setStatus = mutation({
+  args: {
+    receiptId: v.id("emailReceipts"),
+    status: reviewStatus,
+    expectedProposalAt: v.optional(v.number()),
+  },
+  returns: v.null(),
+  handler: async (ctx, { receiptId, status, expectedProposalAt }) => {
     const { receipt, profile } = await editableReview(ctx, receiptId);
     if (!receipt.humanReview) throw new ConvexError("ReviewUnavailable");
+    if (
+      expectedProposalAt !== undefined &&
+      (receipt.humanReview.generatedAt !== expectedProposalAt ||
+        receipt.humanReview.job ||
+        suggestedStatus(receipt.humanReview.proposal?.recommendation?.action) !== status ||
+        receipt.humanReview.contextKey !== (await humanReviewContext(ctx, receipt)).contextKey)
+    )
+      throw new ConvexError("SavProposalChanged");
     if (receipt.humanReview.status === status) return null;
     await ctx.db.patch(receiptId, {
       humanReview: {
@@ -169,6 +206,7 @@ export const get = query({
       stale: v.boolean(),
       sendTarget: v.union(v.null(), v.object({ to: v.string(), from: v.string() })),
       draftLanguageMatches: v.boolean(),
+      suggestedStepPending: v.boolean(),
       workflowRevision: v.optional(v.number()),
       suggestedDraft: v.union(v.string(), v.null()),
       signatureName: v.union(v.string(), v.null()),
@@ -189,7 +227,7 @@ export const get = query({
     if (blocksReview(automatic, context.workflowRevision)) return null;
     const target =
       membership.role !== "viewer" &&
-      (!automatic || automatic.attempts === 0 || automatic.status === "sent")
+      (!automatic || automatic.attempts === 0 || canFollowUp(automatic, context.workflowRevision))
         ? await manualReplyTarget(ctx, receipt, automatic?.status === "sent")
         : null;
     const language = supportedEmailLanguage(
@@ -198,13 +236,22 @@ export const get = query({
         : undefined) ?? context.customerLocale,
     );
     const signature = shop.supportSignatureName ?? shop.name;
-    const suggestedDraft =
+    const proposal = receipt.humanReview?.proposal;
+    const recommendation = proposal?.recommendation;
+    const proposalIsCurrent = receipt.humanReview?.contextKey === context.contextKey;
+    const canSuggestDraft =
       !context.workflowActive &&
+      language &&
+      (!proposalIsCurrent ||
+        !recommendation ||
+        (recommendation.action === "reply" && !recommendation.stepId));
+    const suggestedDraft =
+      canSuggestDraft &&
       language &&
       context.identityMismatch &&
       ["order_status", "delivery_issue"].includes(receipt.classification?.category ?? "")
         ? orderIdentityDraft(language, signature)
-        : !context.workflowActive && context.missingReference && language
+        : canSuggestDraft && context.missingReference && language
           ? renderAutomaticReply({ intent: "reference", confidence: 1 }, language, "order_status", {
               statuses: [],
               preparing: false,
@@ -215,6 +262,12 @@ export const get = query({
           : null;
     return {
       suggestedDraft,
+      suggestedStepPending: Boolean(
+        proposalIsCurrent &&
+          recommendation?.stepId &&
+          (context.selectedStep?.id !== recommendation.stepId ||
+            context.selectedStep.procedureId !== proposal?.procedureId),
+      ),
       signatureName: shop.supportSignatureName ?? null,
       sendTarget: target ? { to: target.to, from: target.from } : null,
       review: receipt.humanReview ?? null,
@@ -414,16 +467,37 @@ export const complete = internalMutation({
     }
     const context = await humanReviewContext(ctx, receipt);
     const currentContext = context.contextKey === contextKey;
+    const candidate = context.candidates.find((item) => item.id === proposal.procedureId);
+    const step = candidate?.steps.find((item) => item.id === proposal.recommendation?.stepId);
+    const selected = context.selectedStep;
+    const validStep = selected
+      ? selected.id === step?.id && selected.procedureId === candidate?.id
+      : Boolean(step);
+    const recommendation =
+      proposal.recommendation && proposal.source === "ai" && (proposal.confidence ?? 0) >= 0.8
+        ? {
+            action: proposal.recommendation.action,
+            stepId: validStep ? step?.id : undefined,
+            afterReply:
+              proposal.recommendation.action === "reply"
+                ? proposal.recommendation.afterReply
+                : undefined,
+          }
+        : undefined;
+    const canDraft =
+      proposal.customerLocale &&
+      (!recommendation || recommendation.action === "reply") &&
+      (!proposal.recommendation?.stepId || validStep) &&
+      (!step?.confirmation || Boolean(selected?.verifiedAction) || selected?.id === "investigate");
     await saveProposal(
       ctx,
       receipt,
       currentContext
         ? {
             ...proposal,
-            procedureId: context.procedureIds.includes(proposal.procedureId ?? "")
-              ? proposal.procedureId
-              : undefined,
-            draftReply: proposal.customerLocale
+            procedureId: candidate?.id,
+            recommendation,
+            draftReply: canDraft
               ? proposal.draftReply
                   .replaceAll("{{ORDER_STATUS_URL}}", context.orderStatusUrl ?? "")
                   .replace(
@@ -445,7 +519,7 @@ export const complete = internalMutation({
         receipt,
         "draft_generated",
         aiActor,
-        proposal.draftReply && proposal.customerLocale
+        canDraft && proposal.draftReply
           ? `Brouillon · ${proposal.customerLocale}`
           : "Résumé et proposition",
       );

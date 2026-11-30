@@ -578,6 +578,7 @@ export const savProcedureOverride = v.object({
 export const savWorkflow = v.object({
   procedureId: v.string(),
   stepId: v.string(),
+  receiptId: v.optional(v.id("emailReceipts")),
   confirmed: v.boolean(),
   updatedAt: v.number(),
   updatedBy: v.id("profiles"),
