@@ -91,13 +91,21 @@ const roles = {
 export const Route = createFileRoute("/dashboard")({
   validateSearch: (
     search: Record<string, unknown>,
-  ): { view?: Section; shop?: string; review?: "in_progress"; email?: Id<"emailReceipts"> } => ({
+  ): {
+    view?: Section;
+    shop?: string;
+    review?: "in_progress" | "waiting_customer";
+    email?: Id<"emailReceipts">;
+  } => ({
     view:
       typeof search.view === "string" && Object.hasOwn(sections, search.view)
         ? (search.view as Section)
         : undefined,
     shop: typeof search.shop === "string" ? search.shop : undefined,
-    review: search.review === "in_progress" ? search.review : undefined,
+    review:
+      search.review === "in_progress" || search.review === "waiting_customer"
+        ? search.review
+        : undefined,
     email:
       typeof search.email === "string" && /^[a-z0-9]{32}$/.test(search.email)
         ? (search.email as Id<"emailReceipts">)
@@ -413,7 +421,7 @@ function DashboardView({
   section: Section;
   shopId: Id<"shops">;
   shop?: string;
-  review?: "in_progress";
+  review?: "in_progress" | "waiting_customer";
   openEmail: (id: Id<"emailReceipts">) => void;
 }) {
   switch (section) {
@@ -504,7 +512,7 @@ function Overview({
   ];
   return (
     <div className="space-y-6">
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         {[
           {
             label: "À traiter",
@@ -519,6 +527,13 @@ function Overview({
             icon: Clock3,
             view: "reviews" as const,
             tone: "bg-amber-50 text-amber-800",
+          },
+          {
+            label: "En attente du client",
+            value: counts ? `${counts.waiting}${counts.waitingMore ? "+" : ""}` : null,
+            icon: Clock3,
+            view: "reviews" as const,
+            tone: "bg-sky-50 text-sky-800",
           },
           {
             label: "Réception email",
@@ -541,7 +556,12 @@ function Overview({
             search={{
               view: metric.view,
               shop,
-              review: metric.label === "En cours" ? "in_progress" : undefined,
+              review:
+                metric.label === "En cours"
+                  ? "in_progress"
+                  : metric.label === "En attente du client"
+                    ? "waiting_customer"
+                    : undefined,
             }}
             className="group min-w-0 rounded-xl outline-offset-2"
           >
@@ -570,7 +590,7 @@ function Overview({
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
         <Card className="min-w-0 gap-0 py-0">
           <CardHeader className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-4 sm:px-5">
-            <h2 className="font-semibold">Derniers emails SAV</h2>
+            <h2 className="font-semibold">Derniers tickets SAV</h2>
             <Button asChild variant="ghost" size="sm">
               <Link to="/dashboard" search={{ view: "inbox", shop }}>
                 Ouvrir la boîte <ChevronRight />

@@ -500,7 +500,7 @@ test("freezes recipient, thread headers, subject and response; dispatch is claim
     providerId: "resend-test",
   });
   expect((await requireRow(f)).status).toBe("sent");
-  expect((await receipt(f))?.humanReview?.status).toBe("resolved");
+  expect((await receipt(f))?.humanReview?.status).toBe("waiting_customer");
   expect((await receipt(f))?.ticketVisible).toBe(true);
   await expect(
     f.shop.client.mutation(api.automaticReplies.cancel, { receiptId: f.receiptId }),

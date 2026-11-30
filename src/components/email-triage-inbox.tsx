@@ -9,7 +9,9 @@ import {
   type Priority,
   priorities,
 } from "../../convex/lib/emailClassificationPolicy";
+import { reviewStatuses } from "../../convex/lib/humanReviewPolicy";
 import { ClassificationBadges } from "./email-classification";
+import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card } from "./ui/card";
 import {
@@ -174,7 +176,16 @@ function TriageList({
                 <Mail className="size-4" aria-hidden="true" />
               </span>
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm font-semibold">{email.subject}</span>
+                <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="min-w-0 truncate text-sm font-semibold">{email.subject}</span>
+                  {bucket === "sav" && email.ticketStatus && (
+                    <Badge
+                      variant={email.ticketStatus === "waiting_customer" ? "secondary" : "outline"}
+                    >
+                      {reviewStatuses[email.ticketStatus]}
+                    </Badge>
+                  )}
+                </span>
                 <span className="mt-0.5 block truncate text-xs text-muted-foreground">
                   {email.from}
                 </span>
