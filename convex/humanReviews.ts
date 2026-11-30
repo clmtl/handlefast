@@ -4,16 +4,13 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx, mutation, query } from "./_generated/server";
 import { requireShopMembership } from "./lib/authorization";
-import {
-  activeAutoReply,
-  orderIdentityDraft,
-  renderAutomaticReply,
-} from "./lib/automaticReplyPolicy";
+import { activeAutoReply } from "./lib/automaticReplyPolicy";
 import { categoryValidator, priorityValidator } from "./lib/emailClassificationPolicy";
-import { humanReviewContext } from "./lib/humanReviewContext";
+import { humanReviewContext, reviewReplyContext } from "./lib/humanReviewContext";
 import {
   blockReason,
   humanReviewValidator,
+  type PostReplyStatus,
   proposalValidator,
   REVIEW_TIMEOUT,
   REVIEW_VERSION,
@@ -24,7 +21,6 @@ import {
   warningValidator,
 } from "./lib/humanReviewPolicy";
 import { manualReplyTarget } from "./lib/manualReply";
-import { supportedEmailLanguage } from "./lib/shopLanguage";
 
 import { aiActor, humanActor, recordTicketActivity } from "./lib/ticketActivity";
 
@@ -207,6 +203,7 @@ export const get = query({
       sendTarget: v.union(v.null(), v.object({ to: v.string(), from: v.string() })),
       draftLanguageMatches: v.boolean(),
       suggestedStepPending: v.boolean(),
+      stepRequiresConfirmation: v.boolean(),
       workflowRevision: v.optional(v.number()),
       suggestedDraft: v.union(v.string(), v.null()),
       signatureName: v.union(v.string(), v.null()),
@@ -225,49 +222,27 @@ export const get = query({
       .first();
     const context = await humanReviewContext(ctx, receipt);
     if (blocksReview(automatic, context.workflowRevision)) return null;
+    const reply = reviewReplyContext(
+      receipt.humanReview,
+      context,
+      receipt.classification,
+      shop.supportSignatureName ?? shop.name,
+    );
     const target =
       membership.role !== "viewer" &&
-      (!automatic || automatic.attempts === 0 || canFollowUp(automatic, context.workflowRevision))
+      (!automatic ||
+        automatic.attempts === 0 ||
+        canFollowUp(automatic, context.workflowRevision) ||
+        (automatic.status === "sent" &&
+          reply.proposal?.recommendation?.action === "reply" &&
+          reply.pendingStep &&
+          !reply.stepRequiresConfirmation))
         ? await manualReplyTarget(ctx, receipt, automatic?.status === "sent")
         : null;
-    const language = supportedEmailLanguage(
-      (receipt.humanReview?.contextKey === context.contextKey
-        ? receipt.humanReview?.draftLocale
-        : undefined) ?? context.customerLocale,
-    );
-    const signature = shop.supportSignatureName ?? shop.name;
-    const proposal = receipt.humanReview?.proposal;
-    const recommendation = proposal?.recommendation;
-    const proposalIsCurrent = receipt.humanReview?.contextKey === context.contextKey;
-    const canSuggestDraft =
-      !context.workflowActive &&
-      language &&
-      (!proposalIsCurrent ||
-        !recommendation ||
-        (recommendation.action === "reply" && !recommendation.stepId));
-    const suggestedDraft =
-      canSuggestDraft &&
-      language &&
-      context.identityMismatch &&
-      ["order_status", "delivery_issue"].includes(receipt.classification?.category ?? "")
-        ? orderIdentityDraft(language, signature)
-        : canSuggestDraft && context.missingReference && language
-          ? renderAutomaticReply({ intent: "reference", confidence: 1 }, language, "order_status", {
-              statuses: [],
-              preparing: false,
-              missingOrder: true,
-              hasReference: false,
-              shopName: signature,
-            })
-          : null;
     return {
-      suggestedDraft,
-      suggestedStepPending: Boolean(
-        proposalIsCurrent &&
-          recommendation?.stepId &&
-          (context.selectedStep?.id !== recommendation.stepId ||
-            context.selectedStep.procedureId !== proposal?.procedureId),
-      ),
+      suggestedDraft: reply.suggestedDraft,
+      suggestedStepPending: Boolean(reply.pendingStep),
+      stepRequiresConfirmation: reply.stepRequiresConfirmation,
       signatureName: shop.supportSignatureName ?? null,
       sendTarget: target ? { to: target.to, from: target.from } : null,
       review: receipt.humanReview ?? null,
@@ -440,12 +415,24 @@ async function saveProposal(
   proposal: InferProposal,
   contextKey: string,
   draftLocale?: string,
+  automaticStatus?: PostReplyStatus,
 ) {
   const review = receipt.humanReview;
   if (!review) return;
   const { job: _, ...rest } = review;
   await ctx.db.patch(receipt._id, {
-    humanReview: { ...rest, proposal, contextKey, draftLocale, generatedAt: Date.now() },
+    humanReview: {
+      ...rest,
+      ...(automaticStatus && {
+        status: automaticStatus,
+        updatedAt: Date.now(),
+        updatedBy: undefined,
+      }),
+      proposal,
+      contextKey,
+      draftLocale,
+      generatedAt: Date.now(),
+    },
   });
 }
 type InferProposal = NonNullable<NonNullable<Doc<"emailReceipts">["humanReview"]>["proposal"]>;
@@ -460,7 +447,9 @@ export const complete = internalMutation({
   returns: v.null(),
   handler: async (ctx, { receiptId, token, contextKey, proposal }) => {
     const receipt = await ctx.db.get(receiptId);
-    if (!receipt || receipt.humanReview?.job?.token !== token) return null;
+    const review = receipt?.humanReview;
+    const job = review?.job;
+    if (!receipt || !review || job?.token !== token) return null;
     if (receipt.triage?.bucket !== "sav" || receipt.expiresAt <= Date.now()) {
       await ctx.db.patch(receiptId, { humanReview: undefined });
       return null;
@@ -489,6 +478,31 @@ export const complete = internalMutation({
       (!recommendation || recommendation.action === "reply") &&
       (!proposal.recommendation?.stepId || validStep) &&
       (!step?.confirmation || Boolean(selected?.verifiedAction) || selected?.id === "investigate");
+    const nextStatus = suggestedStatus(recommendation?.action);
+    const conversation = context.conversation;
+    const automaticStatus =
+      nextStatus &&
+      currentContext &&
+      conversation?.ticketReceiptId === receiptId &&
+      review.status !== "resolved" &&
+      review.status !== nextStatus &&
+      !(review.updatedBy && review.updatedAt > job.requestedAt) &&
+      !blocksReview(context.automatic, context.workflowRevision) &&
+      (nextStatus === "in_progress" ||
+        (context.hasOutbound &&
+          (!proposal.recommendation?.stepId || (validStep && selected?.id === step?.id)) &&
+          !review.editedDraft?.trim() &&
+          (proposal.confidence ?? 0) >= 0.9 &&
+          !context.warnings.some((warning) =>
+            [
+              "classification_uncertain",
+              "truncated_input",
+              "attachments_not_read",
+              "identity_mismatch",
+            ].includes(warning),
+          )))
+        ? nextStatus
+        : undefined;
     await saveProposal(
       ctx,
       receipt,
@@ -512,6 +526,7 @@ export const complete = internalMutation({
           ),
       contextKey,
       currentContext ? proposal.customerLocale : undefined,
+      automaticStatus,
     );
     if (currentContext && proposal.source === "ai")
       await recordTicketActivity(
@@ -523,6 +538,24 @@ export const complete = internalMutation({
           ? `Brouillon · ${proposal.customerLocale}`
           : "Résumé et proposition",
       );
+    if (automaticStatus && conversation) {
+      await ctx.db.patch(conversation._id, {
+        status:
+          automaticStatus === "resolved"
+            ? "closed"
+            : automaticStatus === "waiting_customer"
+              ? "pending"
+              : "open",
+        updatedAt: Date.now(),
+      });
+      await recordTicketActivity(
+        ctx,
+        receipt,
+        "status_changed",
+        aiActor,
+        reviewStatuses[automaticStatus],
+      );
+    }
     return null;
   },
 });
