@@ -12,8 +12,8 @@ import {
   normalizeEmailAddress,
   resolveInboundEmailRoute,
 } from "./lib/inboundEmailRoutes";
-
 import { shopifyContactAddress } from "./lib/shopifyContact";
+import { latestSavReceipt, refreshTicket } from "./savTickets";
 
 const maxBodyLength = 12_000;
 const maxHeaderCount = 40;
@@ -154,10 +154,27 @@ export const ingestFromWorker = internalMutation({
     const references = normalizeReferences(args.references);
     const delay = await delayReplyRoute(ctx, envelopeTo);
     const proactive = delay?.notice.payload?.to[0] === customerEmail ? delay.notice : null;
+    const thread = {
+      route,
+      customerEmail,
+      subject,
+      inReplyTo,
+      references,
+      now,
+      receivedAt,
+      replyAddress: envelopeTo,
+    };
+    const existing = await findReferencedConversation(ctx, thread);
+    const followUp =
+      receipt &&
+      existing &&
+      args.triage?.bucket === "review" &&
+      !suppressAutoResponse(args.headers) &&
+      (await latestSavReceipt(ctx, existing));
     const decision =
       receipt?.triage?.source === "manual"
         ? receipt.triage
-        : proactive
+        : proactive || followUp
           ? {
               bucket: "sav" as const,
               reason: "post_purchase",
@@ -167,16 +184,7 @@ export const ingestFromWorker = internalMutation({
           : args.triage;
     const conversationId =
       !decision || decision.bucket === "sav"
-        ? await getOrCreateConversationId(ctx, {
-            customerEmail,
-            inReplyTo,
-            now,
-            receivedAt,
-            references,
-            route,
-            replyAddress: envelopeTo,
-            subject,
-          })
+        ? (existing ?? (await createConversation(ctx, thread)))
         : undefined;
 
     const deliveryFields = {
@@ -272,6 +280,8 @@ export const ingestFromWorker = internalMutation({
           ? { triage: decision, automaticTriage: args.triage, triageUpdatedAt: now }
           : {}),
       });
+      if (decision?.bucket === "sav" && conversationId)
+        await refreshTicket(ctx, conversationId, receipt._id);
       if (decision?.bucket === "sav" && !receipt.classification)
         await queueClassification(ctx, receipt._id);
       if (decision?.bucket === "sav") await routeSupportReply(ctx, receipt._id, true);
@@ -324,19 +334,22 @@ export const ingestFromWorker = internalMutation({
   },
 });
 
-export async function getOrCreateConversationId(
-  ctx: MutationCtx,
-  args: {
-    route: Doc<"inboundEmailRoutes">;
-    replyAddress?: string;
-    customerEmail: string;
-    subject: string | null;
-    inReplyTo: string | null;
-    references: string[];
-    now: number;
-    receivedAt: number;
-  },
-) {
+type ConversationInput = {
+  route: Doc<"inboundEmailRoutes">;
+  replyAddress?: string;
+  customerEmail: string;
+  subject: string | null;
+  inReplyTo: string | null;
+  references: string[];
+  now: number;
+  receivedAt: number;
+};
+
+export async function getOrCreateConversationId(ctx: MutationCtx, args: ConversationInput) {
+  return (await findReferencedConversation(ctx, args)) ?? (await createConversation(ctx, args));
+}
+
+async function findReferencedConversation(ctx: MutationCtx, args: ConversationInput) {
   const proactive = args.replyAddress ? await delayReplyRoute(ctx, args.replyAddress) : null;
   if (
     proactive?.route._id === args.route._id &&
@@ -354,17 +367,13 @@ export async function getOrCreateConversationId(
     const conversation = await ctx.db.get(outgoing.reply.conversationId);
     if (conversation?.customerEmail === args.customerEmail) return conversation._id;
   }
-  const referencedMessageId = await getConversationIdByReferences(
-    ctx,
-    args.route.shopId,
-    args.customerEmail,
-    [args.inReplyTo, ...[...args.references].reverse()],
-  );
+  return await getConversationIdByReferences(ctx, args.route.shopId, args.customerEmail, [
+    args.inReplyTo,
+    ...[...args.references].reverse(),
+  ]);
+}
 
-  if (referencedMessageId) {
-    return referencedMessageId;
-  }
-
+async function createConversation(ctx: MutationCtx, args: ConversationInput) {
   return await ctx.db.insert("supportConversations", {
     organizationId: args.route.organizationId,
     shopId: args.route.shopId,

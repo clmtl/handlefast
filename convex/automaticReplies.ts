@@ -27,6 +27,7 @@ import { manualReplyTarget } from "./lib/manualReply";
 import { supportedEmailLanguage } from "./lib/shopLanguage";
 import { verifiedShopSender } from "./lib/shopSender";
 import { cachedOrderContext } from "./orderContext";
+import { markTicketAnswered } from "./savTickets";
 
 async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision: number) {
   if (env.REQUIRE_EMAIL_APPROVAL === "true") return { blocked: "approval_required" } as const;
@@ -542,10 +543,11 @@ export const sent = internalMutation({
       reason: undefined,
     });
     const receipt = await ctx.db.get(row.receiptId);
-    if (receipt) await ctx.db.patch(receipt._id, { humanReview: undefined });
+    if (receipt) await markTicketAnswered(ctx, receipt);
     const conversation = await ctx.db.get(row.conversationId);
     if (conversation)
-      await ctx.db.patch(conversation._id, { status: "pending", updatedAt: Date.now() });
+      if (!conversation.ticketReceiptId || conversation.ticketReceiptId === row.receiptId)
+        await ctx.db.patch(conversation._id, { status: "pending", updatedAt: Date.now() });
     return null;
   },
 });

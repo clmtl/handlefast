@@ -11,6 +11,7 @@ import {
   priorityValidator,
 } from "./lib/emailClassificationPolicy";
 import { TRIAGE_VERSION, triageBucket } from "./lib/emailTriagePolicy";
+import { refreshTicket } from "./savTickets";
 
 export const context = internalQuery({
   args: {
@@ -71,12 +72,14 @@ export const list = query({
     category: v.optional(categoryValidator),
     priority: v.optional(priorityValidator),
     asOf: v.number(),
+    ticketsOnly: v.optional(v.boolean()),
     paginationOpts: paginationOptsValidator,
   },
   returns: v.object({
     page: v.array(
       v.object({
         id: v.id("emailReceipts"),
+        conversationId: v.optional(v.id("supportConversations")),
         from: v.string(),
         subject: v.string(),
         snippet: v.string(),
@@ -90,11 +93,40 @@ export const list = query({
     isDone: v.boolean(),
     continueCursor: v.string(),
   }),
-  handler: async (ctx, { shopId, bucket, category, priority, asOf, paginationOpts }) => {
+  handler: async (
+    ctx,
+    { shopId, bucket, category, priority, asOf, paginationOpts, ticketsOnly },
+  ) => {
     await requireShopMembership(ctx, shopId);
     const receipts = ctx.db.query("emailReceipts");
-    const filtered =
-      category && priority
+    const grouped = bucket === "sav" && ticketsOnly;
+    const filtered = grouped
+      ? category && priority
+        ? receipts.withIndex("by_shop_ticket_category_priority_date", (q) =>
+            q
+              .eq("shopId", shopId)
+              .eq("ticketVisible", true)
+              .eq("classification.category", category)
+              .eq("classification.priority", priority),
+          )
+        : category
+          ? receipts.withIndex("by_shop_ticket_category_date", (q) =>
+              q
+                .eq("shopId", shopId)
+                .eq("ticketVisible", true)
+                .eq("classification.category", category),
+            )
+          : priority
+            ? receipts.withIndex("by_shop_ticket_priority_date", (q) =>
+                q
+                  .eq("shopId", shopId)
+                  .eq("ticketVisible", true)
+                  .eq("classification.priority", priority),
+              )
+            : receipts.withIndex("by_shop_ticket_date", (q) =>
+                q.eq("shopId", shopId).eq("ticketVisible", true),
+              )
+      : category && priority
         ? receipts.withIndex("by_shop_bucket_category_priority_receivedAt", (q) =>
             q
               .eq("shopId", shopId)
@@ -131,6 +163,7 @@ export const list = query({
         .first();
       page.push({
         id: receipt._id,
+        conversationId: message?.conversationId,
         from: message?.from.address ?? receipt.envelopeFrom,
         subject: message?.subject ?? "(sans objet)",
         snippet: message?.snippet ?? "",
@@ -175,6 +208,7 @@ export const reclassify = mutation({
     const route = await ctx.db.get(receipt.routeId);
     if (!message || !route) throw new ConvexError("EmailUnavailable");
     const now = Date.now();
+    let ticketConversation = message.conversationId;
     await cancelAutomaticReply(ctx, receiptId);
     if (bucket === "sav" && !message.conversationId) {
       const conversationId = await getOrCreateConversationId(ctx, {
@@ -187,6 +221,7 @@ export const reclassify = mutation({
         now,
         receivedAt: message.receivedAt,
       });
+      ticketConversation = conversationId;
       await ctx.db.patch(message._id, { conversationId, updatedAt: now });
       const conversation = await ctx.db.get(conversationId);
       await ctx.db.patch(conversationId, {
@@ -209,15 +244,16 @@ export const reclassify = mutation({
         await ctx.db.patch(conversationId, {
           lastMessageAt: remaining.receivedAt,
           subject: remaining.subject,
-          customerEmail: remaining.from.address,
           updatedAt: now,
         });
     }
     await ctx.db.patch(receiptId, {
+      ...(bucket !== "sav" ? { ticketVisible: false } : {}),
       triage: { bucket, reason: "manual", source: "manual", version: TRIAGE_VERSION },
       triageUpdatedAt: now,
       triageUpdatedBy: profile._id,
     });
+    if (ticketConversation) await refreshTicket(ctx, ticketConversation);
     if (bucket === "sav" && !receipt.classification) await queueClassification(ctx, receiptId);
     else if (bucket !== "sav" && receipt.classificationJob)
       await ctx.db.patch(receiptId, { classificationJob: undefined });

@@ -119,7 +119,7 @@ function TriageList({
   const [asOf] = useState(Date.now);
   const { results, status, loadMore } = usePaginatedQuery(
     api.emailTriage.list,
-    { shopId, bucket, asOf, category, priority },
+    { shopId, bucket, asOf, category, priority, ticketsOnly: true },
     { initialNumItems: 25 },
   );
   const permissions = useQuery(api.emailTriage.permissions, { shopId });
@@ -153,13 +153,18 @@ function TriageList({
         !results.length && (
           <div className="grid justify-items-center gap-2 p-12 text-center">
             <Inbox className="size-6 text-muted-foreground" aria-hidden="true" />
-            <p className="text-sm text-muted-foreground">Aucun email dans cette vue.</p>
+            <p className="text-sm text-muted-foreground">
+              {bucket === "sav" ? "Aucun ticket dans cette vue." : "Aucun email dans cette vue."}
+            </p>
           </div>
         )
       )}
       <ul className="divide-y">
         {results.map((email) => (
-          <li key={email.id} className="flex items-center px-3 hover:bg-muted/40 sm:px-5">
+          <li
+            key={bucket === "sav" ? (email.conversationId ?? email.id) : email.id}
+            className="flex items-center px-3 hover:bg-muted/40 sm:px-5"
+          >
             <button
               type="button"
               onClick={() => openEmail(email.id)}
