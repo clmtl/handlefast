@@ -18,6 +18,7 @@ import {
   REVIEW_TIMEOUT,
   reviewFallback,
   reviewStatus,
+  type reviewStatuses,
   warningValidator,
 } from "./lib/humanReviewPolicy";
 import { manualReplyTarget } from "./lib/manualReply";
@@ -196,7 +197,7 @@ export const get = query({
 function reviewList(
   ctx: import("./_generated/server").QueryCtx,
   shopId: Id<"shops">,
-  status: "open" | "in_progress" | "resolved",
+  status: keyof typeof reviewStatuses,
   ticketsOnly?: boolean,
 ) {
   const receipts = ctx.db.query("emailReceipts");
@@ -216,24 +217,29 @@ export const overview = query({
   returns: v.object({
     open: v.number(),
     inProgress: v.number(),
+    waiting: v.number(),
     openMore: v.boolean(),
     inProgressMore: v.boolean(),
+    waitingMore: v.boolean(),
   }),
   handler: async (ctx, { shopId, asOf, ticketsOnly }) => {
     await requireShopMembership(ctx, shopId);
     const now = Math.max(asOf, Date.now());
-    const [open, progress] = await Promise.all(
-      (["open", "in_progress"] as const).map((status) =>
+    const [open, progress, waiting] = await Promise.all(
+      (["open", "in_progress", "waiting_customer"] as const).map((status) =>
         reviewList(ctx, shopId, status, ticketsOnly).take(51),
       ),
     );
     const countOpen = open.filter((r) => r.expiresAt > now).length,
-      countProgress = progress.filter((r) => r.expiresAt > now).length;
+      countProgress = progress.filter((r) => r.expiresAt > now).length,
+      countWaiting = waiting.filter((r) => r.expiresAt > now).length;
     return {
       open: Math.min(50, countOpen),
       inProgress: Math.min(50, countProgress),
+      waiting: Math.min(50, countWaiting),
       openMore: countOpen > 50,
       inProgressMore: countProgress > 50,
+      waitingMore: countWaiting > 50,
     };
   },
 });

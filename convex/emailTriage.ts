@@ -11,6 +11,7 @@ import {
   priorityValidator,
 } from "./lib/emailClassificationPolicy";
 import { TRIAGE_VERSION, triageBucket } from "./lib/emailTriagePolicy";
+import { reviewStatus } from "./lib/humanReviewPolicy";
 import { refreshTicket } from "./savTickets";
 
 export const context = internalQuery({
@@ -88,6 +89,7 @@ export const list = query({
         receivedAt: v.number(),
         classification: v.union(classificationValidator, v.null()),
         classificationPending: v.boolean(),
+        ticketStatus: v.optional(reviewStatus),
       }),
     ),
     isDone: v.boolean(),
@@ -171,6 +173,7 @@ export const list = query({
         manual: receipt.triage?.source === "manual",
         receivedAt: receipt.receivedAt,
         classification: bucket === "sav" ? (receipt.classification ?? null) : null,
+        ticketStatus: bucket === "sav" ? receipt.humanReview?.status : undefined,
         classificationPending: bucket === "sav" && Boolean(receipt.classificationJob),
       });
     }

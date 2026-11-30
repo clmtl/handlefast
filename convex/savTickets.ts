@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
 
@@ -63,7 +63,7 @@ export async function markTicketAnswered(ctx: MutationCtx, receipt: Doc<"emailRe
   const review = receipt.humanReview;
   await ctx.db.patch(receipt._id, {
     humanReview: {
-      status: "resolved",
+      status: "waiting_customer",
       reason: review?.reason ?? "auto_reply_disabled",
       createdAt: review?.createdAt ?? now,
       updatedAt: now,
@@ -100,14 +100,67 @@ export const backfill = internalMutation({
       }
       if (!message?.conversationId && !receipt.ticketVisible)
         await ctx.db.patch(receipt._id, { ticketVisible: true });
-      if (!latest.humanReview) {
+      const review = latest.humanReview;
+      if (!review || review.status === "resolved") {
         const reply = await ctx.db
           .query("automaticReplies")
           .withIndex("by_receiptId", (q) => q.eq("receiptId", latest._id))
           .first();
-        if (reply?.status === "sent") await markTicketAnswered(ctx, latest);
+        if (
+          reply?.status === "sent" &&
+          reply.sentAt &&
+          (!review || review.updatedAt === reply.sentAt)
+        )
+          await markTicketAnswered(ctx, latest);
       }
     }
     return { nextCursor: page.isDone ? null : page.continueCursor };
+  },
+});
+
+// Used for a single incoming email confirmed to be a continuation sent under a new subject.
+export const mergeSingleMessageTicket = internalMutation({
+  args: { sourceId: v.id("supportConversations"), targetId: v.id("supportConversations") },
+  returns: v.boolean(),
+  handler: async (ctx, { sourceId, targetId }) => {
+    if (sourceId === targetId) return false;
+    const [source, target] = await Promise.all([ctx.db.get(sourceId), ctx.db.get(targetId)]);
+    if (
+      !source ||
+      !target ||
+      source.shopId !== target.shopId ||
+      source.customerEmail !== target.customerEmail ||
+      source.orderGid
+    )
+      throw new ConvexError("TicketsDoNotMatch");
+    const messages = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_conversationId_and_receivedAt", (q) => q.eq("conversationId", sourceId))
+      .take(2);
+    if (!messages.length) return false;
+    const [message] = messages;
+    const relatedReply = await ctx.db
+      .query("automaticReplies")
+      .withIndex("by_conversationId_and_status", (q) => q.eq("conversationId", sourceId))
+      .first();
+    if (
+      messages.length !== 1 ||
+      message.direction !== "inbound" ||
+      !message.receiptId ||
+      relatedReply ||
+      !(await latestSavReceipt(ctx, targetId))
+    )
+      throw new ConvexError("TicketMergeUnavailable");
+    const receipt = await ctx.db.get(message.receiptId);
+    if (receipt?.triage?.bucket !== "sav") throw new ConvexError("TicketMergeUnavailable");
+    const now = Date.now();
+    await ctx.db.patch(message._id, { conversationId: targetId, updatedAt: now });
+    await ctx.db.patch(targetId, {
+      lastMessageAt: Math.max(target.lastMessageAt, message.receivedAt),
+      updatedAt: now,
+    });
+    await refreshTicket(ctx, sourceId);
+    await refreshTicket(ctx, targetId);
+    return true;
   },
 });

@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "convex/react";
-import { Check, Reply, RotateCcw } from "lucide-react";
+import { Check, Clock3, Reply, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
@@ -52,6 +52,7 @@ export function HumanReviewPanel({ receiptId }: { receiptId: Id<"emailReceipts">
   const { review, canManage, sendTarget, draftLanguageMatches, suggestedDraft, signatureName } =
     value;
   const resolved = review.status === "resolved";
+  const waiting = review.status === "waiting_customer";
   const draft =
     text ??
     review.editedDraft ??
@@ -65,7 +66,12 @@ export function HumanReviewPanel({ receiptId }: { receiptId: Id<"emailReceipts">
         {resolved && (
           <span className="mr-auto text-sm font-medium text-muted-foreground">Traitée</span>
         )}
-        {canManage && !resolved && !editing && (
+        {waiting && (
+          <span className="mr-auto text-sm font-medium text-muted-foreground">
+            En attente du client
+          </span>
+        )}
+        {canManage && !resolved && !waiting && !editing && (
           <Button
             onClick={() => {
               setNotice("");
@@ -73,6 +79,21 @@ export function HumanReviewPanel({ receiptId }: { receiptId: Id<"emailReceipts">
             }}
           >
             <Reply aria-hidden="true" /> {draft ? "Ouvrir le brouillon" : "Répondre"}
+          </Button>
+        )}
+        {canManage && !resolved && !editing && (
+          <Button
+            variant="ghost"
+            disabled={busy}
+            onClick={() =>
+              void perform(
+                () => setStatus({ receiptId, status: waiting ? "open" : "waiting_customer" }),
+                "Impossible de changer le statut.",
+              )
+            }
+          >
+            {waiting ? <RotateCcw aria-hidden="true" /> : <Clock3 aria-hidden="true" />}
+            {waiting ? "Reprendre" : "Mettre en attente du client"}
           </Button>
         )}
         {canManage && !editing && (
