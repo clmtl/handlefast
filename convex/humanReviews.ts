@@ -193,29 +193,38 @@ export const get = query({
   },
 });
 
+function reviewList(
+  ctx: import("./_generated/server").QueryCtx,
+  shopId: Id<"shops">,
+  status: "open" | "in_progress" | "resolved",
+  ticketsOnly?: boolean,
+) {
+  const receipts = ctx.db.query("emailReceipts");
+  return (
+    ticketsOnly
+      ? receipts.withIndex("by_shop_ticket_status_date", (q) =>
+          q.eq("shopId", shopId).eq("ticketVisible", true).eq("humanReview.status", status),
+        )
+      : receipts.withIndex("by_shop_bucket_reviewStatus_receivedAt", (q) =>
+          q.eq("shopId", shopId).eq("triage.bucket", "sav").eq("humanReview.status", status),
+        )
+  ).order("desc");
+}
+
 export const overview = query({
-  args: { shopId: v.id("shops"), asOf: v.number() },
+  args: { shopId: v.id("shops"), asOf: v.number(), ticketsOnly: v.optional(v.boolean()) },
   returns: v.object({
     open: v.number(),
     inProgress: v.number(),
     openMore: v.boolean(),
     inProgressMore: v.boolean(),
   }),
-  handler: async (ctx, { shopId, asOf }) => {
+  handler: async (ctx, { shopId, asOf, ticketsOnly }) => {
     await requireShopMembership(ctx, shopId);
     const now = Math.max(asOf, Date.now());
     const [open, progress] = await Promise.all(
-      ["open", "in_progress"].map((status) =>
-        ctx.db
-          .query("emailReceipts")
-          .withIndex("by_shop_bucket_reviewStatus_receivedAt", (q) =>
-            q
-              .eq("shopId", shopId)
-              .eq("triage.bucket", "sav")
-              .eq("humanReview.status", status as "open" | "in_progress"),
-          )
-          .order("desc")
-          .take(51),
+      (["open", "in_progress"] as const).map((status) =>
+        reviewList(ctx, shopId, status, ticketsOnly).take(51),
       ),
     );
     const countOpen = open.filter((r) => r.expiresAt > now).length,
@@ -233,6 +242,7 @@ export const list = query({
   args: {
     shopId: v.id("shops"),
     status: reviewStatus,
+    ticketsOnly: v.optional(v.boolean()),
     asOf: v.number(),
     paginationOpts: paginationOptsValidator,
   },
@@ -240,6 +250,7 @@ export const list = query({
     page: v.array(
       v.object({
         receiptId: v.id("emailReceipts"),
+        conversationId: v.optional(v.id("supportConversations")),
         subject: v.string(),
         from: v.string(),
         receivedAt: v.number(),
@@ -252,15 +263,12 @@ export const list = query({
     isDone: v.boolean(),
     continueCursor: v.string(),
   }),
-  handler: async (ctx, { shopId, status, asOf, paginationOpts }) => {
+  handler: async (ctx, { shopId, status, asOf, paginationOpts, ticketsOnly }) => {
     await requireShopMembership(ctx, shopId);
-    const result = await ctx.db
-      .query("emailReceipts")
-      .withIndex("by_shop_bucket_reviewStatus_receivedAt", (q) =>
-        q.eq("shopId", shopId).eq("triage.bucket", "sav").eq("humanReview.status", status),
-      )
-      .order("desc")
-      .paginate({ ...paginationOpts, numItems: Math.min(50, paginationOpts.numItems) });
+    const result = await reviewList(ctx, shopId, status, ticketsOnly).paginate({
+      ...paginationOpts,
+      numItems: Math.min(50, paginationOpts.numItems),
+    });
     const page = [];
     for (const receipt of result.page) {
       if (receipt.expiresAt <= Math.max(asOf, Date.now())) continue;
@@ -270,6 +278,7 @@ export const list = query({
         .unique();
       page.push({
         receiptId: receipt._id,
+        conversationId: message?.conversationId,
         subject: message?.subject ?? "(sans objet)",
         from: message?.from.address ?? receipt.envelopeFrom,
         receivedAt: receipt.receivedAt,

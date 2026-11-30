@@ -150,6 +150,32 @@ export default defineSchema({
       "classificationJob.requestedAt",
       "expiresAt",
     ])
+    .index("by_shop_ticket_date", ["shopId", "ticketVisible", "receivedAt"])
+    .index("by_shop_ticket_status_date", [
+      "shopId",
+      "ticketVisible",
+      "humanReview.status",
+      "receivedAt",
+    ])
+    .index("by_shop_ticket_category_date", [
+      "shopId",
+      "ticketVisible",
+      "classification.category",
+      "receivedAt",
+    ])
+    .index("by_shop_ticket_priority_date", [
+      "shopId",
+      "ticketVisible",
+      "classification.priority",
+      "receivedAt",
+    ])
+    .index("by_shop_ticket_category_priority_date", [
+      "shopId",
+      "ticketVisible",
+      "classification.category",
+      "classification.priority",
+      "receivedAt",
+    ])
     .index("by_shopId_and_triage_bucket_and_receivedAt", ["shopId", "triage.bucket", "receivedAt"])
     .index("by_shop_bucket_reviewStatus_receivedAt", [
       "shopId",
@@ -322,6 +348,7 @@ export default defineSchema({
     customerEmail: v.string(),
     orderGid: v.optional(v.string()),
     autoReplyReservedAt: v.optional(v.number()),
+    ticketReceiptId: v.optional(v.id("emailReceipts")),
     subject: v.optional(v.string()),
     status: supportConversationStatusValidator,
     lastMessageAt: v.number(),

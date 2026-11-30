@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx } from "./_generated/server";
 import { emailExpiresAt, RAW_EMAIL_CONTENT_TYPE } from "./lib/emailPolicy";
+import { refreshTicket } from "./savTickets";
 
 async function removeMessage(ctx: MutationCtx, messageId: Id<"supportMessages">) {
   const message = await ctx.db.get(messageId);
@@ -37,6 +38,7 @@ async function removeMessage(ctx: MutationCtx, messageId: Id<"supportMessages">)
       lastMessageAt: sibling.receivedAt,
       updatedAt: Date.now(),
     });
+  if (sibling) await refreshTicket(ctx, message.conversationId);
 }
 
 export const expireReceipt = internalMutation({

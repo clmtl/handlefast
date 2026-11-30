@@ -322,7 +322,10 @@ function DashboardSidebar({
 }) {
   const { setOpenMobile } = useSidebar();
   const [asOf] = useState(Date.now);
-  const counts = useQuery(api.humanReviews.overview, shopId ? { shopId, asOf } : "skip");
+  const counts = useQuery(
+    api.humanReviews.overview,
+    shopId ? { shopId, asOf, ticketsOnly: true } : "skip",
+  );
   return (
     <Sidebar collapsible="icon" aria-label="Navigation principale">
       <SidebarHeader className="h-16 justify-center border-b border-sidebar-border px-3 group-data-[collapsible=icon]:px-2">
@@ -441,10 +444,11 @@ function Overview({
   openEmail: (id: Id<"emailReceipts">) => void;
 }) {
   const [asOf] = useState(Date.now);
-  const counts = useQuery(api.humanReviews.overview, { shopId, asOf });
+  const counts = useQuery(api.humanReviews.overview, { shopId, asOf, ticketsOnly: true });
   const inbox = useQuery(api.emailTriage.list, {
     shopId,
     bucket: "sav",
+    ticketsOnly: true,
     asOf,
     paginationOpts: { numItems: 5, cursor: null },
   });
@@ -582,7 +586,7 @@ function Overview({
             ) : inbox.page.length ? (
               <ul className="divide-y">
                 {inbox.page.map((item) => (
-                  <li key={item.id}>
+                  <li key={item.conversationId ?? item.id}>
                     <button
                       type="button"
                       onClick={() => openEmail(item.id)}

@@ -7,6 +7,7 @@ import { assertCanManageOrganization, requireShopMembership } from "./lib/author
 import { suppressAutoResponse, validMailbox } from "./lib/automaticReplyPolicy";
 import { emailExpiresAt } from "./lib/emailPolicy";
 import { shopifyContactAddress } from "./lib/shopifyContact";
+import { refreshTicket } from "./savTickets";
 
 const identity = v.object({ address: v.string(), name: v.optional(v.string()) });
 const field = v.optional(v.string());
@@ -242,7 +243,10 @@ export const commit = internalMutation({
           });
       }
     }
-    if (incoming && !automatic) await queueClassification(ctx, receiptId);
+    if (incoming && !automatic) {
+      if (conversationId) await refreshTicket(ctx, conversationId, receiptId);
+      await queueClassification(ctx, receiptId);
+    }
     return "imported";
   },
 });

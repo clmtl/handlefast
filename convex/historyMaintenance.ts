@@ -1,8 +1,8 @@
 import { ConvexError, v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx } from "./_generated/server";
-
 import { shopifyContactAddress } from "./lib/shopifyContact";
+import { refreshTicket } from "./savTickets";
 
 const cursor = v.union(v.string(), v.null());
 const result = v.object({ nextCursor: cursor, changed: v.number() });
@@ -161,6 +161,8 @@ async function reconnect(
   await ctx.db.patch(sent._id, { conversationId: parent._id, updatedAt: now });
   if (sent.receivedAt > parent.lastMessageAt)
     await ctx.db.patch(parent._id, { lastMessageAt: sent.receivedAt, updatedAt: now });
+  if (sent.conversationId) await refreshTicket(ctx, sent.conversationId);
+  await refreshTicket(ctx, parent._id);
 }
 
 async function mergeShopifyThread(
@@ -192,5 +194,7 @@ async function mergeShopifyThread(
     await ctx.db.patch(message._id, { conversationId: target._id, updatedAt: now });
   if (source.lastMessageAt > target.lastMessageAt)
     await ctx.db.patch(target._id, { lastMessageAt: source.lastMessageAt, updatedAt: now });
+  await refreshTicket(ctx, source._id);
+  await refreshTicket(ctx, target._id);
   return messages.length;
 }
