@@ -5,6 +5,7 @@ import { effectiveReplyPolicy, matchesRule } from "./automaticReplyPolicy";
 import { emailOrderReferences } from "./commerceModel";
 import { type ReviewWarning, replyBlockReason } from "./humanReviewPolicy";
 import { defaultSavProfile, effectiveSavProcedures, stepAvailable } from "./savPlaybook";
+import { shopifyContactAddress } from "./shopifyContact";
 import { shopLocale } from "./shopLanguage";
 
 export async function humanReviewContext(
@@ -52,6 +53,7 @@ export async function humanReviewContext(
       ))
   )
     warnings.push("stale_tracking");
+  const contact = message ? (shopifyContactAddress(message) ?? message.from.address) : null;
   let previous = "";
   if (message)
     for (const reference of [message.inReplyTo, ...[...message.references].reverse()]
@@ -66,7 +68,7 @@ export async function humanReviewContext(
       if (
         earlier &&
         earlier._id !== message._id &&
-        earlier.from.address === message.from.address &&
+        (shopifyContactAddress(earlier) ?? earlier.from.address) === contact &&
         (earlier.expiresAt ?? 0) > Date.now()
       ) {
         previous = `${earlier.subject ?? ""}\n${earlier.text ?? earlier.snippet ?? ""}`.slice(
@@ -90,7 +92,7 @@ export async function humanReviewContext(
     const earlier = recent.find(
       (entry) =>
         entry._id !== message._id &&
-        entry.from.address === message.from.address &&
+        (shopifyContactAddress(entry) ?? entry.from.address) === contact &&
         (entry.expiresAt ?? 0) > Date.now(),
     );
     if (earlier)
@@ -125,32 +127,111 @@ export async function humanReviewContext(
   const step = procedure?.steps.find(
     (item) => item.id === workflow?.stepId && stepAvailable(procedure.id, item.id, profile),
   );
-  const selectedStep = step
-    ? {
-        procedureId: workflow?.procedureId,
-        label: step.label,
-        instructions: step.instructions,
-        template: step.template,
-        verifiedAction: workflow?.confirmed ? step.confirmation : null,
-      }
-    : null;
+  const conversationId = message?.conversationId;
+  const [thread, sent] = conversationId
+    ? await Promise.all([
+        ctx.db
+          .query("supportMessages")
+          .withIndex("by_conversationId_and_receivedAt", (q) =>
+            q.eq("conversationId", conversationId),
+          )
+          .order("desc")
+          .take(8),
+        ctx.db
+          .query("automaticReplies")
+          .withIndex("by_conversationId_and_status", (q) =>
+            q.eq("conversationId", conversationId).eq("status", "sent"),
+          )
+          .order("desc")
+          .take(5),
+      ])
+    : [[], []];
+  const relatedSent = sent.filter(
+    (reply) => reply.shopId === receipt.shopId && reply.payload?.to[0] === contact,
+  );
+  const lastSentHere = relatedSent.find((reply) => reply.receiptId === receipt._id);
+  const history = [
+    ...thread
+      .filter(
+        (entry) =>
+          entry._id !== message?._id &&
+          entry.shopId === receipt.shopId &&
+          (entry.expiresAt ?? 0) > Date.now() &&
+          (entry.direction === "inbound"
+            ? (shopifyContactAddress(entry) ?? entry.from.address) === contact
+            : entry.to.some(({ address }) => address === contact)),
+      )
+      .map((entry) => ({
+        id: entry._id,
+        at: entry.receivedAt,
+        direction: entry.direction,
+        text: (entry.text || entry.snippet || "").slice(0, 1000),
+        hasAttachment: entry.attachmentCount > 0,
+      })),
+    ...relatedSent
+      .filter((reply) => reply.sentAt && reply.expiresAt > Date.now() && reply.payload)
+      .map((reply) => ({
+        id: reply._id,
+        at: reply.sentAt ?? 0,
+        direction: "outbound" as const,
+        text: reply.payload?.text.slice(0, 1000) ?? "",
+        hasAttachment: false,
+      })),
+  ]
+    .sort((a, b) => b.at - a.at)
+    .slice(0, 8)
+    .reverse();
+  const matchesInbound =
+    workflow &&
+    (workflow.receiptId
+      ? workflow.receiptId === receipt._id
+      : workflow.updatedAt >= receipt.receivedAt);
+  const currentStep = Boolean(
+    matchesInbound && (!lastSentHere || workflow.revision > (lastSentHere.workflowRevision ?? 0)),
+  );
+  const selectedStep =
+    step && currentStep
+      ? {
+          procedureId: workflow?.procedureId,
+          id: step.id,
+          label: step.label,
+          instructions: step.instructions,
+          template: step.template,
+          verifiedAction: workflow?.confirmed ? step.confirmation : null,
+        }
+      : null;
+  const previousStep =
+    step && !currentStep
+      ? { procedureId: workflow?.procedureId, id: step.id, label: step.label }
+      : null;
   const candidates = procedures
     .filter(
       (item) =>
         item.enabled &&
         !item.id.startsWith("notify_") &&
-        item.categories.some(
-          (category) => category === (receipt.classification?.category ?? "other"),
-        ),
+        (item.id === workflow?.procedureId ||
+          item.categories.includes(receipt.classification?.category ?? "other")),
     )
     .map(({ id, label, steps }) => ({
       id,
       label,
-      steps: steps
-        .filter((item) => !item.confirmation && stepAvailable(id, item.id, profile))
-        .map(({ label, template }) => ({ label, template: template.slice(0, 750) })),
+      steps: steps.filter((item) => stepAvailable(id, item.id, profile)),
     }));
-  const playbook = { profile, selectedStep, candidates };
+  const playbook = {
+    profile,
+    selectedStep,
+    previousStep,
+    candidates: candidates.map((candidate) => ({
+      ...candidate,
+      steps: candidate.steps.map(({ id, label, template, instructions, confirmation }) => ({
+        id,
+        label,
+        template,
+        instructions: instructions.slice(0, 250),
+        requiresConfirmation: Boolean(confirmation),
+      })),
+    })),
+  };
   const customerLocale = usable?.customerLocale ?? null;
   // Capture only the chosen order, never broad candidates or private delivery addresses.
   const input = {
@@ -158,6 +239,7 @@ export async function humanReviewContext(
     customerLocale,
     shopName: conversation ? ((await ctx.db.get(receipt.shopId))?.name ?? null) : null,
     playbook,
+    history: history.map(({ id: _id, ...entry }) => entry),
     email: { subject: message?.subject?.slice(0, 500) ?? "", body: body.slice(0, 6000), previous },
     classification: receipt.classification
       ? {
@@ -199,6 +281,7 @@ export async function humanReviewContext(
     replyLocale,
     customerLocale,
     workflow: workflow ? [workflow.procedureId, workflow.stepId, workflow.revision] : null,
+    history: history.map(({ id, at }) => [id, at]),
     savSettings: settings?.savRevision ?? 0,
     classification: receipt.classification ?? null,
     classificationUpdatedAt: receipt.classificationUpdatedAt ?? null,
@@ -235,10 +318,10 @@ export async function humanReviewContext(
     workflowRevision: procedure && step ? workflow?.revision : undefined,
     orderStatusUrl: usable?.customerStatusUrl,
     trackingNumbers: shipments.map((shipment) => shipment.number),
-    procedureIds: candidates.map((item) => item.id),
+    candidates,
     warnings,
     empty: !body,
-    tooLarge: new TextEncoder().encode(prompt).length > 48_000,
+    tooLarge: new TextEncoder().encode(prompt).length > 96_000,
     orderSyncedAt: usable?.syncedAt ?? null,
     identityMismatch: Boolean(cached?.selected && !cached.identityMatches),
     missingReference: Boolean(

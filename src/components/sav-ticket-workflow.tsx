@@ -15,12 +15,34 @@ export function SavTicketWorkflow({ receiptId }: { receiptId: Id<"emailReceipts"
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
   if (!value) return null;
-  const { workflow, procedures, suggestedId, canManage } = value;
-  const procedureId = selection?.procedureId ?? workflow?.procedureId ?? suggestedId ?? "";
+  const { workflow, procedures, suggestedId, suggestedStepId, suggestedAt, canManage } = value;
+  const proposedStep = Boolean(
+    suggestedId &&
+      suggestedStepId &&
+      (!workflow ||
+        workflow.procedureId !== suggestedId ||
+        workflow.stepId !== suggestedStepId ||
+        workflow.receiptId !== receiptId),
+  );
+  const procedureId =
+    selection?.procedureId ??
+    (proposedStep ? suggestedId : workflow?.procedureId) ??
+    suggestedId ??
+    "";
   const procedure = procedures.find((item) => item.id === procedureId);
-  const stepId = selection?.stepId ?? workflow?.stepId ?? procedure?.steps[0]?.id;
+  const stepId =
+    selection?.stepId ??
+    (proposedStep ? suggestedStepId : workflow?.stepId) ??
+    procedure?.steps[0]?.id;
   const step = procedure?.steps.find((item) => item.id === stepId) ?? procedure?.steps[0];
-  const confirmation = confirmed ?? Boolean(workflow?.confirmed && !selection);
+  const acceptingSuggestion = Boolean(
+    !selection &&
+      proposedStep &&
+      procedure?.id === suggestedId &&
+      step?.id === suggestedStepId &&
+      suggestedAt !== null,
+  );
+  const confirmation = confirmed ?? Boolean(workflow?.confirmed && !selection && !proposedStep);
   const change = (next: { procedureId: string; stepId: string }) => {
     setSelection(next);
     setConfirmed(false);
@@ -30,8 +52,8 @@ export function SavTicketWorkflow({ receiptId }: { receiptId: Id<"emailReceipts"
   return (
     <section aria-label="Process SAV" className="space-y-3 rounded-xl border bg-card p-4">
       <h2 className="text-sm font-semibold">Process SAV</h2>
-      {!workflow && suggestedId && procedure?.id === suggestedId && (
-        <p className="text-xs text-muted-foreground">Scénario suggéré pour ce ticket</p>
+      {acceptingSuggestion && (
+        <p className="text-xs text-muted-foreground">Étape proposée par l’IA</p>
       )}
       <label htmlFor={procedureSelectId} className="block text-sm">
         Scénario
@@ -108,10 +130,13 @@ export function SavTicketWorkflow({ receiptId }: { receiptId: Id<"emailReceipts"
                     stepId: step.id,
                     confirmed: confirmation,
                     expectedRevision: workflow?.revision ?? 0,
+                    expectedProposalAt: acceptingSuggestion
+                      ? (suggestedAt ?? undefined)
+                      : undefined,
                   });
                   setSelection(undefined);
                   setConfirmed(undefined);
-                  setNotice("Étape enregistrée. Brouillon en préparation.");
+                  setNotice("Étape validée. Consulte la proposition dans le ticket.");
                 } catch {
                   setNotice("Impossible d’enregistrer cette étape. Vérifie l’état du ticket.");
                 } finally {
@@ -119,7 +144,7 @@ export function SavTicketWorkflow({ receiptId }: { receiptId: Id<"emailReceipts"
                 }
               }}
             >
-              Préparer le brouillon
+              {acceptingSuggestion ? "Valider l’étape proposée" : "Préparer le brouillon"}
             </Button>
           )}
         </>

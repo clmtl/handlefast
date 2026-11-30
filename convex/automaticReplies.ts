@@ -22,6 +22,7 @@ import {
 } from "./lib/automaticReplyPolicy";
 import { emailOrderReferences } from "./lib/commerceModel";
 import { humanReviewContext } from "./lib/humanReviewContext";
+import { postReplyStatus } from "./lib/humanReviewPolicy";
 import { replyAlias } from "./lib/inboundEmailRoutes";
 import { manualReplyTarget } from "./lib/manualReply";
 import { normalizeCustomerLocale, supportedEmailLanguage } from "./lib/shopLanguage";
@@ -255,10 +256,11 @@ export const approveManual = mutation({
     to: v.string(),
     from: v.string(),
     workflowRevision: v.optional(v.number()),
+    ticketStatusAfterReply: v.optional(postReplyStatus),
   },
 
   returns: v.null(),
-  handler: async (ctx, { receiptId, text, to, from, workflowRevision }) => {
+  handler: async (ctx, { receiptId, text, to, from, workflowRevision, ticketStatusAfterReply }) => {
     const receipt = await ctx.db.get(receiptId);
     if (!receipt) throw new ConvexError("EmailUnavailable");
     const { membership, profile, shop } = await requireShopMembership(ctx, receipt.shopId);
@@ -309,6 +311,7 @@ export const approveManual = mutation({
               body,
         ),
       workflowRevision,
+      ticketStatusAfterReply,
       status: "ready" as const,
       revision: 0,
       createdAt: now,
@@ -622,12 +625,23 @@ export const sent = internalMutation({
         row.generatedDraft ? "À partir d’un brouillon de l’IA" : undefined,
         row._id,
       );
-      await markTicketAnswered(ctx, receipt);
+      await markTicketAnswered(ctx, receipt, row.ticketStatusAfterReply, row.approvedBy);
     }
     const conversation = await ctx.db.get(row.conversationId);
-    if (conversation)
-      if (!conversation.ticketReceiptId || conversation.ticketReceiptId === row.receiptId)
-        await ctx.db.patch(conversation._id, { status: "pending", updatedAt: Date.now() });
+    if (
+      conversation &&
+      (!conversation.ticketReceiptId || conversation.ticketReceiptId === row.receiptId)
+    ) {
+      const status =
+        row.ticketStatusAfterReply === "resolved"
+          ? "closed"
+          : row.ticketStatusAfterReply === "in_progress"
+            ? "open"
+            : "pending";
+      await ctx.db.patch(conversation._id, { status, updatedAt: Date.now() });
+      if (row.ticketStatusAfterReply === "in_progress")
+        await ensureHumanReview(ctx, row.receiptId, true);
+    }
     return null;
   },
 });
