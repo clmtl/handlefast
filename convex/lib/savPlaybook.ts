@@ -309,8 +309,8 @@ export const savProcedures: Procedure[] = [
       reply(
         "evidence",
         "Demander une photo ou vidéo",
-        "Demander une preuve du défaut et la préférence du client entre renvoi et remboursement.",
-        "Bonjour [prénom], je suis désolé que votre article soit arrivé dans cet état. Pourriez-vous nous envoyer une photo ou une courte vidéo montrant le défaut, et nous indiquer si vous préférez un remplacement ou un remboursement ? Ces éléments nous aideront à traiter votre demande.",
+        "Demander une preuve du défaut et vérifier les options prévues. Présenter le renvoi si c’est une solution adaptée et autorisée. Respecter le choix du client et le remboursement prévu par la procédure.",
+        "Bonjour [prénom], je suis désolé que votre article soit arrivé dans cet état. Pourriez-vous nous envoyer une photo ou une courte vidéo montrant le défaut ? [Présenter uniquement la solution applicable selon la procédure et le choix du client.]",
       ),
       reply(
         "reshipped",

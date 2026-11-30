@@ -3,7 +3,7 @@ import { env, type MutationCtx, type QueryCtx } from "../_generated/server";
 import { cachedOrderContext } from "../orderContext";
 import { effectiveReplyPolicy, matchesRule } from "./automaticReplyPolicy";
 import { emailOrderReferences } from "./commerceModel";
-import { type ReviewWarning, replyBlockReason } from "./humanReviewPolicy";
+import { REVIEW_VERSION, type ReviewWarning, replyBlockReason } from "./humanReviewPolicy";
 import { defaultSavProfile, effectiveSavProcedures, stepAvailable } from "./savPlaybook";
 import { shopifyContactAddress } from "./shopifyContact";
 import { shopLocale } from "./shopLanguage";
@@ -278,6 +278,7 @@ export async function humanReviewContext(
   };
   const prompt = JSON.stringify(input);
   const contextKey = JSON.stringify({
+    reviewVersion: REVIEW_VERSION,
     replyLocale,
     customerLocale,
     workflow: workflow ? [workflow.procedureId, workflow.stepId, workflow.revision] : null,
