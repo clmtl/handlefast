@@ -8,11 +8,13 @@ export const REVIEW_TIMEOUT = 120_000;
 export const reviewStatuses = {
   open: "À traiter",
   in_progress: "En cours",
+  waiting_customer: "En attente du client",
   resolved: "Traité",
 } as const;
 export const reviewStatus = v.union(
   v.literal("open"),
   v.literal("in_progress"),
+  v.literal("waiting_customer"),
   v.literal("resolved"),
 );
 export const blockReasons = {

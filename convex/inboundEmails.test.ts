@@ -619,7 +619,7 @@ describe("inbound email regression coverage", () => {
       if (result.status !== "received") throw new Error("Expected a SAV reply");
       return { receiptId, conversationId: result.conversationId };
     }
-    const list = (status: "open" | "in_progress" | "resolved") =>
+    const list = (status: "open" | "in_progress" | "waiting_customer" | "resolved") =>
       workspace.client.query(api.humanReviews.list, {
         shopId: workspace.shopId,
         asOf: now,
@@ -682,6 +682,42 @@ describe("inbound email regression coverage", () => {
       third.receiptId,
     ]);
     expect((await list("resolved")).page).toEqual([]);
+
+    await workspace.client.mutation(api.humanReviews.setStatus, {
+      receiptId: third.receiptId,
+      status: "waiting_customer",
+    });
+    expect((await list("waiting_customer")).page.map((item) => item.receiptId)).toEqual([
+      third.receiptId,
+    ]);
+    expect(
+      await workspace.client.query(api.humanReviews.overview, {
+        shopId: workspace.shopId,
+        asOf: now,
+        ticketsOnly: true,
+      }),
+    ).toMatchObject({ open: 1, waiting: 1 });
+    const reply = await receive(5, 3);
+    expect(reply.conversationId).toBe(first.conversationId);
+    expect((await list("waiting_customer")).page).toEqual([]);
+    expect((await list("open")).page.map((item) => item.receiptId)).toEqual([
+      reply.receiptId,
+      unrelated.receiptId,
+    ]);
+
+    expect(
+      await t.mutation(internal.savTickets.mergeSingleMessageTicket, {
+        sourceId: unrelated.conversationId,
+        targetId: first.conversationId,
+      }),
+    ).toBe(true);
+    expect((await list("open")).page.map((item) => item.receiptId)).toEqual([reply.receiptId]);
+    expect(
+      await workspace.client.query(api.emailConversations.timeline, {
+        receiptId: reply.receiptId,
+        includeOlder: false,
+      }),
+    ).toHaveLength(5);
   });
 
   test("keeps unrelated messages from the same customer in separate conversations", async () => {

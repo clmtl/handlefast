@@ -29,7 +29,10 @@ export function HumanReviewInbox({
     <Card className="gap-0 py-0" aria-label="Demandes à traiter">
       <Tabs value={status} onValueChange={(value) => setStatus(value as Status)} className="gap-0">
         <div className="border-b p-4 sm:px-5">
-          <TabsList aria-label="État des demandes">
+          <TabsList
+            aria-label="État des demandes"
+            className="h-auto max-w-full flex-wrap justify-start"
+          >
             {Object.entries(reviewStatuses).map(([value, label]) => (
               <TabsTrigger key={value} value={value}>
                 {label}
@@ -37,7 +40,9 @@ export function HumanReviewInbox({
                   <span className="ml-1 text-xs text-muted-foreground">
                     {value === "open"
                       ? `${counts.open}${counts.openMore ? "+" : ""}`
-                      : `${counts.inProgress}${counts.inProgressMore ? "+" : ""}`}
+                      : value === "waiting_customer"
+                        ? `${counts.waiting}${counts.waitingMore ? "+" : ""}`
+                        : `${counts.inProgress}${counts.inProgressMore ? "+" : ""}`}
                   </span>
                 )}
               </TabsTrigger>
