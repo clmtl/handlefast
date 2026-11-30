@@ -5,6 +5,8 @@ const aiLabels = {
   reply: "Répondu par l’IA",
   generated: "Généré par l’IA",
   processed: "Traité par l’IA",
+  classified: "Classé par l’IA",
+  triaged: "Trié par l’IA",
 };
 
 export function AttributionBadge({
