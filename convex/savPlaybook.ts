@@ -14,6 +14,8 @@ import {
   trackingNoticeMode,
 } from "./lib/savPlaybook";
 
+import { humanActor, recordTicketActivity } from "./lib/ticketActivity";
+
 async function shopSettings(ctx: QueryCtx | MutationCtx, shopId: Id<"shops">) {
   const settings = await ctx.db
     .query("shopSettings")
@@ -235,6 +237,13 @@ export const setStep = mutation({
         },
       });
     }
+    await recordTicketActivity(
+      ctx,
+      data.receipt,
+      "workflow_changed",
+      humanActor(data.auth.profile._id),
+      `${procedure?.label ?? procedureId} · ${step.label}${actionConfirmed ? " · Action confirmée" : ""}`,
+    );
     await ensureHumanReview(ctx, receiptId, true, true);
     return null;
   },

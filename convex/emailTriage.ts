@@ -12,6 +12,14 @@ import {
 } from "./lib/emailClassificationPolicy";
 import { TRIAGE_VERSION, triageBucket } from "./lib/emailTriagePolicy";
 import { reviewStatus } from "./lib/humanReviewPolicy";
+import {
+  attribute,
+  attribution,
+  humanActor,
+  recordTicketActivity,
+  replyActor,
+  triageLabels,
+} from "./lib/ticketActivity";
 import { refreshTicket } from "./savTickets";
 
 export const context = internalQuery({
@@ -89,6 +97,8 @@ export const list = query({
         receivedAt: v.number(),
         classification: v.union(classificationValidator, v.null()),
         classificationPending: v.boolean(),
+        replyBy: v.optional(attribution),
+        triagedByAi: v.boolean(),
         ticketStatus: v.optional(reviewStatus),
       }),
     ),
@@ -163,6 +173,14 @@ export const list = query({
         .query("supportMessages")
         .withIndex("by_receiptId", (q) => q.eq("receiptId", receipt._id))
         .first();
+      const reply =
+        bucket === "sav"
+          ? await ctx.db
+              .query("automaticReplies")
+              .withIndex("by_receiptId", (q) => q.eq("receiptId", receipt._id))
+              .order("desc")
+              .first()
+          : null;
       page.push({
         id: receipt._id,
         conversationId: message?.conversationId,
@@ -171,6 +189,11 @@ export const list = query({
         snippet: message?.snippet ?? "",
         reason: receipt.triage?.reason ?? "unclear",
         manual: receipt.triage?.source === "manual",
+        triagedByAi: receipt.triage?.source === "ai",
+        replyBy:
+          reply?.status === "sent"
+            ? await attribute(ctx, receipt.organizationId, replyActor(reply))
+            : undefined,
         receivedAt: receipt.receivedAt,
         classification: bucket === "sav" ? (receipt.classification ?? null) : null,
         ticketStatus: bucket === "sav" ? receipt.humanReview?.status : undefined,
@@ -256,6 +279,13 @@ export const reclassify = mutation({
       triageUpdatedAt: now,
       triageUpdatedBy: profile._id,
     });
+    await recordTicketActivity(
+      ctx,
+      receipt,
+      "triage",
+      humanActor(profile._id),
+      triageLabels[bucket],
+    );
     if (ticketConversation) await refreshTicket(ctx, ticketConversation);
     if (bucket === "sav" && !receipt.classification) await queueClassification(ctx, receiptId);
     else if (bucket !== "sav" && receipt.classificationJob)

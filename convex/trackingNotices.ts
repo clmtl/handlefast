@@ -2,12 +2,13 @@ import { v } from "convex/values";
 import { env, internalMutation, query } from "./_generated/server";
 import { requireShopMembership } from "./lib/authorization";
 import { trackingScenario } from "./lib/savPlaybook";
+import { attribute, humanActor, systemActor } from "./lib/ticketActivity";
 import { inspectTrackingNotice, saveTrackingNoticeDraft } from "./lib/trackingNotice";
 
 export const list = query({
   args: { shopId: v.id("shops"), scenario: trackingScenario },
   handler: async (ctx, { shopId, scenario }) => {
-    const { membership } = await requireShopMembership(ctx, shopId);
+    const { membership, shop } = await requireShopMembership(ctx, shopId);
     const rows = await ctx.db
       .query("delayNotices")
       .withIndex("by_shopId_and_trackingScenario_and_updatedAt", (q) =>
@@ -25,6 +26,13 @@ export const list = query({
         text: row.payload?.text ?? null,
         to: row.payload?.to[0] ?? null,
         subject: row.payload?.subject ?? null,
+        sentBy: row.sentAt
+          ? await attribute(
+              ctx,
+              shop.organizationId,
+              row.approvedBy ? humanActor(row.approvedBy) : systemActor,
+            )
+          : null,
         canApprove:
           membership.role === "owner" &&
           row.status === "none" &&

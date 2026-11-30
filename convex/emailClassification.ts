@@ -8,12 +8,22 @@ import {
   CLASSIFICATION_TIMEOUT_MS,
   CLASSIFICATION_VERSION,
   type Classification,
+  categories,
   categoryValidator,
   classificationFallback,
   classificationPrompt,
   classificationValidator,
+  priorities,
   priorityValidator,
 } from "./lib/emailClassificationPolicy";
+
+import {
+  aiActor,
+  attribute,
+  attribution,
+  humanActor,
+  recordTicketActivity,
+} from "./lib/ticketActivity";
 
 // Scheduling is transactional with ingestion; no Shopify/17TRACK operation is involved.
 export async function queueClassification(
@@ -109,7 +119,7 @@ export const correct = mutation({
   },
   returns: v.null(),
   handler: async (ctx, { receiptId, category, priority }) => {
-    const { profile } = await editableReceipt(ctx, receiptId);
+    const { profile, receipt } = await editableReceipt(ctx, receiptId);
     await cancelAutomaticReply(ctx, receiptId);
     await ctx.db.patch(receiptId, {
       classification: {
@@ -123,6 +133,13 @@ export const correct = mutation({
       classificationUpdatedAt: Date.now(),
       classificationUpdatedBy: profile._id,
     });
+    await recordTicketActivity(
+      ctx,
+      receipt,
+      "classification",
+      humanActor(profile._id),
+      `${categories[category]} · Importance ${priorities[priority].toLowerCase()}`,
+    );
     await routeSupportReply(ctx, receiptId);
     return null;
   },
@@ -136,6 +153,7 @@ export const get = query({
       classification: v.union(classificationValidator, v.null()),
       pending: v.boolean(),
       canCorrect: v.boolean(),
+      actor: v.optional(attribution),
     }),
   ),
   handler: async (ctx, { receiptId }) => {
@@ -143,7 +161,15 @@ export const get = query({
     if (!receipt || receipt.expiresAt <= Date.now()) return null;
     const { membership } = await requireShopMembership(ctx, receipt.shopId);
     if (receipt.triage?.bucket !== "sav" || receipt.status !== "processed") return null;
+    const classifier = receipt.classification?.source;
+    const actor =
+      classifier === "ai"
+        ? aiActor
+        : classifier === "manual" && receipt.classificationUpdatedBy
+          ? humanActor(receipt.classificationUpdatedBy)
+          : undefined;
     return {
+      actor: actor ? await attribute(ctx, receipt.organizationId, actor) : undefined,
       classification: receipt.classification ?? null,
       pending: Boolean(receipt.classificationJob),
       canCorrect: membership.role !== "viewer",
@@ -231,6 +257,14 @@ async function saveAutomatic(
           classificationUpdatedBy: undefined,
         }),
   });
+  if (value.source === "ai" && receipt.classification?.source !== "manual")
+    await recordTicketActivity(
+      ctx,
+      receipt,
+      "classification",
+      aiActor,
+      `${categories[value.category]} · Importance ${priorities[value.priority].toLowerCase()}`,
+    );
   if (!receipt.classificationJob?.classifyOnly) await routeSupportReply(ctx, receipt._id);
 }
 

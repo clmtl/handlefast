@@ -988,5 +988,40 @@ test("an invited agent can approve a manual SAV reply without enabling automatic
     ...review.sendTarget,
     text: "Réponse validée par Nico.",
   });
-  expect(await row(f)).toMatchObject({ status: "ready", approvedBy: agent.profileId });
+  const queued = await row(f);
+  expect(queued).toMatchObject({ status: "ready", approvedBy: agent.profileId });
+  if (!queued) throw new Error("Missing manual reply");
+  const input = await f.t.mutation(internal.automaticReplies.claimSend, { id: queued._id });
+  if (!input) throw new Error("Missing manual send claim");
+  await f.t.mutation(internal.automaticReplies.sent, {
+    id: queued._id,
+    token: input.token,
+    providerId: "test-accepted",
+  });
+  const timeline = await f.shop.client.query(api.emailConversations.timeline, {
+    receiptId: f.receiptId,
+    includeOlder: false,
+  });
+  expect(timeline.find((message) => message.id === queued._id)).toMatchObject({
+    actor: { type: "human", name: "Nico" },
+  });
+});
+
+test("a provider-accepted AI reply is attributed once in the ticket and transcript", async () => {
+  const f = await fixture();
+  const reply = await ready(f);
+  const input = await f.t.mutation(internal.automaticReplies.claimSend, { id: reply._id });
+  if (!input) throw new Error("Missing send claim");
+  const args = { id: reply._id, token: input.token, providerId: "test-accepted" };
+  await f.t.mutation(internal.automaticReplies.sent, args);
+  await f.t.mutation(internal.automaticReplies.sent, args);
+  const activity = await f.shop.client.query(api.ticketActivity.list, { receiptId: f.receiptId });
+  expect(activity.filter((entry) => entry.action === "reply_sent")).toMatchObject([
+    { actor: { type: "ai" } },
+  ]);
+  const transcript = await f.shop.client.query(api.emailConversations.timeline, {
+    receiptId: f.receiptId,
+    includeOlder: false,
+  });
+  expect(transcript.find((item) => item.id === reply._id)).toMatchObject({ actor: { type: "ai" } });
 });

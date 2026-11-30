@@ -11,6 +11,8 @@ import {
   priorities,
 } from "../../convex/lib/emailClassificationPolicy";
 
+import type { Attribution } from "../../convex/lib/ticketActivityPolicy";
+import { AttributionBadge } from "./attribution-badge";
 import { Button } from "./ui/button";
 import { NativeSelect, NativeSelectOption } from "./ui/native-select";
 
@@ -24,9 +26,13 @@ const priorityStyle: Record<Priority, string> = {
 export function ClassificationBadges({
   classification,
   pending,
+  actor,
+  showSource = true,
 }: {
   classification: Classification | null;
   pending: boolean;
+  actor?: Attribution;
+  showSource?: boolean;
 }) {
   return (
     <fieldset
@@ -48,11 +54,18 @@ export function ClassificationBadges({
               À vérifier
             </span>
           )}
-          {classification.source === "manual" && (
-            <span className="rounded-full border border-slate-500 px-2.5 py-1">
-              Corrigé manuellement
-            </span>
-          )}
+          {showSource &&
+            (actor ? (
+              <AttributionBadge actor={actor} />
+            ) : classification.source === "ai" ? (
+              <AttributionBadge actor={{ type: "ai" }} />
+            ) : (
+              classification.source === "manual" && (
+                <span className="rounded-full border border-slate-500 px-2.5 py-1">
+                  Corrigé manuellement
+                </span>
+              )
+            ))}
         </>
       ) : (
         !pending && (
@@ -93,7 +106,7 @@ export function EmailClassification({ receiptId }: { receiptId: Id<"emailReceipt
     }
   }
 
-  const { classification, pending, canCorrect } = value;
+  const { classification, pending, canCorrect, actor } = value;
   return (
     <section className="rounded-xl border bg-card p-4" aria-label="Catégorie et importance">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -177,7 +190,7 @@ export function EmailClassification({ receiptId }: { receiptId: Id<"emailReceipt
           )}
         </form>
       ) : classification ? (
-        <ClassificationBadges classification={classification} pending={pending} />
+        <ClassificationBadges classification={classification} pending={pending} actor={actor} />
       ) : (
         <p className="mt-2 text-xs text-muted-foreground" role="status">
           {pending ? "Classement en cours…" : "Classement automatique en attente"}

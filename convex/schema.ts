@@ -7,6 +7,7 @@ import { receiptFields } from "./lib/emailReceiptValidators";
 import { translation } from "./lib/emailTranslationPolicy";
 import { savProcedureOverride, savProfileValidator, savWorkflow } from "./lib/savPlaybook";
 import { guidedFields } from "./lib/shopifyGuidedModel";
+import { activityAction, activityActor } from "./lib/ticketActivityPolicy";
 
 export const roleValidator = v.union(
   v.literal("owner"),
@@ -58,6 +59,7 @@ export default defineSchema({
     "effectiveAt",
   ]),
   delayNotices: defineTable(noticeFields)
+    .index("by_conversationId", ["conversationId"])
     .index("by_shopId_and_orderGid", ["shopId", "orderGid"])
     .index("by_shopId_and_orderGid_and_trackingScenario", [
       "shopId",
@@ -225,6 +227,14 @@ export default defineSchema({
       "receivedAt",
     ])
     .index("by_expiresAt", ["expiresAt"]),
+  ticketActivity: defineTable({
+    receiptId: v.id("emailReceipts"),
+    action: activityAction,
+    actor: activityActor,
+    detail: v.optional(v.string()),
+    referenceId: v.optional(v.string()),
+    at: v.number(),
+  }).index("by_receiptId", ["receiptId"]),
   emailMaintenance: defineTable({ key: v.string(), cursor: v.union(v.string(), v.null()) }).index(
     "by_key",
     ["key"],
