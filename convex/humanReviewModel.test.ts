@@ -25,7 +25,9 @@ test("human assistance always requests gpt-6-luna, strict bounded output, no too
               text: JSON.stringify({
                 resumeEnFrancais: "Le client demande un remboursement.",
                 solutionEnFrancais: "Vérifier la demande et les conditions applicables.",
-                brouillonLangueBoutique: "Bonjour, nous allons examiner votre demande.",
+                brouillonLangueBoutique: "Hallo, wir prüfen Ihre Anfrage.",
+                langueClient: "de-AT",
+                procedureId: "return_request",
                 informationsManquantesEnFrancais: ["Référence de commande"],
                 confidence: 0.95,
               }),
@@ -45,7 +47,14 @@ test("human assistance always requests gpt-6-luna, strict bounded output, no too
     "receipt",
     ["missing_order"],
   );
-  expect(result).toMatchObject({ source: "ai", model: "gpt-6-luna", warnings: ["missing_order"] });
+  expect(result).toMatchObject({
+    source: "ai",
+    model: "gpt-6-luna",
+    warnings: ["missing_order"],
+    customerLocale: "de-AT",
+    procedureId: "return_request",
+    draftReply: "Hallo, wir prüfen Ihre Anfrage.",
+  });
   expect(request).toMatchObject({
     model: "gpt-6-luna",
     reasoning: { effort: "low" },

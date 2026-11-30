@@ -4,7 +4,8 @@ import { cachedOrderContext } from "../orderContext";
 import { effectiveReplyPolicy, matchesRule } from "./automaticReplyPolicy";
 import { emailOrderReferences } from "./commerceModel";
 import { type ReviewWarning, replyBlockReason } from "./humanReviewPolicy";
-import { shopLocale, supportedEmailLanguage } from "./shopLanguage";
+import { defaultSavProfile, effectiveSavProcedures, stepAvailable } from "./savPlaybook";
+import { shopLocale } from "./shopLanguage";
 
 export async function humanReviewContext(
   ctx: MutationCtx | QueryCtx,
@@ -75,10 +76,34 @@ export async function humanReviewContext(
         break;
       }
     }
+  if (!previous && message?.conversationId) {
+    const recent = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_conversationId_and_direction_and_receivedAt", (q) =>
+        q
+          .eq("conversationId", message.conversationId)
+          .eq("direction", "inbound")
+          .lte("receivedAt", message.receivedAt),
+      )
+      .order("desc")
+      .take(5);
+    const earlier = recent.find(
+      (entry) =>
+        entry._id !== message._id &&
+        entry.from.address === message.from.address &&
+        (entry.expiresAt ?? 0) > Date.now(),
+    );
+    if (earlier)
+      previous = `${earlier.subject ?? ""}\n${earlier.text ?? earlier.snippet ?? ""}`.slice(
+        0,
+        1500,
+      );
+  }
   const automatic = await ctx.db
     .query("automaticReplies")
     .withIndex("by_receiptId", (q) => q.eq("receiptId", receipt._id))
-    .unique();
+    .order("desc")
+    .first();
   const policy = effectiveReplyPolicy(settings);
   const ruleReason =
     automatic && ["failed", "uncertain", "cancelled"].includes(automatic.status)
@@ -91,13 +116,48 @@ export async function humanReviewContext(
           matchesRule(policy.rules, receipt.classification),
         );
   const replyLocale = await shopLocale(ctx, receipt.shopId);
-  const reason =
-    ruleReason === "automatic_rule" && !supportedEmailLanguage(replyLocale)
-      ? "automatic_unavailable"
-      : ruleReason;
+  const reason = ruleReason;
+  const conversation = message?.conversationId ? await ctx.db.get(message.conversationId) : null;
+  const workflow = conversation?.savWorkflow;
+  const profile = settings?.savProfile ?? defaultSavProfile;
+  const procedures = effectiveSavProcedures(settings?.savProcedures);
+  const procedure = procedures.find((item) => item.enabled && item.id === workflow?.procedureId);
+  const step = procedure?.steps.find(
+    (item) => item.id === workflow?.stepId && stepAvailable(procedure.id, item.id, profile),
+  );
+  const selectedStep = step
+    ? {
+        procedureId: workflow?.procedureId,
+        label: step.label,
+        instructions: step.instructions,
+        template: step.template,
+        verifiedAction: workflow?.confirmed ? step.confirmation : null,
+      }
+    : null;
+  const candidates = procedures
+    .filter(
+      (item) =>
+        item.enabled &&
+        !item.id.startsWith("notify_") &&
+        item.categories.some(
+          (category) => category === (receipt.classification?.category ?? "other"),
+        ),
+    )
+    .map(({ id, label, steps }) => ({
+      id,
+      label,
+      steps: steps
+        .filter((item) => !item.confirmation && stepAvailable(id, item.id, profile))
+        .map(({ label, template }) => ({ label, template: template.slice(0, 750) })),
+    }));
+  const playbook = { profile, selectedStep, candidates };
+  const customerLocale = usable?.customerLocale ?? null;
   // Capture only the chosen order, never broad candidates or private delivery addresses.
-  const prompt = JSON.stringify({
+  const input = {
     replyLocale,
+    customerLocale,
+    shopName: conversation ? ((await ctx.db.get(receipt.shopId))?.name ?? null) : null,
+    playbook,
     email: { subject: message?.subject?.slice(0, 500) ?? "", body: body.slice(0, 6000), previous },
     classification: receipt.classification
       ? {
@@ -119,17 +179,27 @@ export async function humanReviewContext(
           items: usable.items
             .slice(0, 5)
             .map((item) => ({ title: item.title.slice(0, 200), quantity: item.quantity })),
-          shipments: shipments.map((s) => ({
+          statusUrlPlaceholder: usable.customerStatusUrl ? "{{ORDER_STATUS_URL}}" : null,
+          shipments: shipments.map((s, index) => ({
             status: s.status,
+            trackingNumberPlaceholder: `{{TRACKING_${index + 1}}}`,
+            lastMovementAt: s.events.find((event) => event.time)?.time ?? null,
+            daysWithoutMovement: s.events[0]?.time
+              ? Math.floor((Date.now() - s.events[0].time) / 86_400_000)
+              : null,
             syncedAt: s.syncedAt ?? null,
             lastEvent: s.events[0]?.description.slice(0, 300) ?? null,
           })),
         }
       : null,
     warnings,
-  });
+  };
+  const prompt = JSON.stringify(input);
   const contextKey = JSON.stringify({
     replyLocale,
+    customerLocale,
+    workflow: workflow ? [workflow.procedureId, workflow.stepId, workflow.revision] : null,
+    savSettings: settings?.savRevision ?? 0,
     classification: receipt.classification ?? null,
     classificationUpdatedAt: receipt.classificationUpdatedAt ?? null,
     reason,
@@ -149,12 +219,26 @@ export async function humanReviewContext(
   });
   return {
     prompt,
+    automaticPrompt: JSON.stringify({
+      email: input.email,
+      classification: input.classification,
+      hasOrder: Boolean(usable),
+      hasReference: Boolean(message && emailOrderReferences(message).length),
+      shipmentStatuses: shipments.map((shipment) => shipment.status),
+    }),
     contextKey,
     replyLocale,
     reason,
+    customerLocale,
+    selectedStep,
+    workflowActive: Boolean(procedure && step),
+    workflowRevision: procedure && step ? workflow?.revision : undefined,
+    orderStatusUrl: usable?.customerStatusUrl,
+    trackingNumbers: shipments.map((shipment) => shipment.number),
+    procedureIds: candidates.map((item) => item.id),
     warnings,
     empty: !body,
-    tooLarge: new TextEncoder().encode(prompt).length > 32_000,
+    tooLarge: new TextEncoder().encode(prompt).length > 48_000,
     orderSyncedAt: usable?.syncedAt ?? null,
     identityMismatch: Boolean(cached?.selected && !cached.identityMatches),
     missingReference: Boolean(

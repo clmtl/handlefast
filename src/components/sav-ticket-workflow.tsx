@@ -1,0 +1,134 @@
+import { useMutation, useQuery } from "convex/react";
+import { useId, useState } from "react";
+import { api } from "../../convex/_generated/api";
+import type { Id } from "../../convex/_generated/dataModel";
+import { Button } from "./ui/button";
+import { NativeSelect, NativeSelectOption } from "./ui/native-select";
+
+export function SavTicketWorkflow({ receiptId }: { receiptId: Id<"emailReceipts"> }) {
+  const procedureSelectId = useId();
+  const stepSelectId = useId();
+  const value = useQuery(api.savPlaybook.forTicket, { receiptId });
+  const setStep = useMutation(api.savPlaybook.setStep);
+  const [selection, setSelection] = useState<{ procedureId: string; stepId: string }>();
+  const [confirmed, setConfirmed] = useState<boolean>();
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState("");
+  if (!value) return null;
+  const { workflow, procedures, suggestedId, canManage } = value;
+  const procedureId = selection?.procedureId ?? workflow?.procedureId ?? suggestedId ?? "";
+  const procedure = procedures.find((item) => item.id === procedureId);
+  const stepId = selection?.stepId ?? workflow?.stepId ?? procedure?.steps[0]?.id;
+  const step = procedure?.steps.find((item) => item.id === stepId) ?? procedure?.steps[0];
+  const confirmation = confirmed ?? Boolean(workflow?.confirmed && !selection);
+  const change = (next: { procedureId: string; stepId: string }) => {
+    setSelection(next);
+    setConfirmed(false);
+    setNotice("");
+  };
+
+  return (
+    <section aria-label="Process SAV" className="space-y-3 rounded-xl border bg-card p-4">
+      <h2 className="text-sm font-semibold">Process SAV</h2>
+      {!workflow && suggestedId && procedure?.id === suggestedId && (
+        <p className="text-xs text-muted-foreground">Scénario suggéré pour ce ticket</p>
+      )}
+      <label htmlFor={procedureSelectId} className="block text-sm">
+        Scénario
+        <NativeSelect
+          className="mt-1 w-full"
+          disabled={!canManage || saving}
+          id={procedureSelectId}
+          value={procedure?.id ?? ""}
+          onChange={(event) => change({ procedureId: event.target.value, stepId: "" })}
+        >
+          <NativeSelectOption value="">Choisir un scénario</NativeSelectOption>
+          {[...new Set(procedures.map((item) => item.group))].map((group) => (
+            <optgroup key={group} label={group}>
+              {procedures
+                .filter((item) => item.group === group)
+                .map((item) => (
+                  <NativeSelectOption key={item.id} value={item.id}>
+                    {item.label}
+                  </NativeSelectOption>
+                ))}
+            </optgroup>
+          ))}
+        </NativeSelect>
+      </label>
+      {procedure && step && (
+        <>
+          <label htmlFor={stepSelectId} className="block text-sm">
+            Étape
+            <NativeSelect
+              className="mt-1 w-full"
+              disabled={!canManage || saving}
+              id={stepSelectId}
+              value={step.id}
+              onChange={(event) =>
+                change({ procedureId: procedure.id, stepId: event.target.value })
+              }
+            >
+              {procedure.steps.map((item) => (
+                <NativeSelectOption key={item.id} value={item.id}>
+                  {item.label}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </label>
+          <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">
+            {step.instructions}
+          </p>
+          {step.confirmation && (
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={confirmation}
+                disabled={!canManage || saving}
+                onChange={(event) => setConfirmed(event.target.checked)}
+              />
+              {step.confirmation}
+            </label>
+          )}
+          {canManage && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={
+                saving || (Boolean(step.confirmation) && !confirmation && step.id !== "investigate")
+              }
+              onClick={async () => {
+                setSaving(true);
+                setNotice("");
+                try {
+                  await setStep({
+                    receiptId,
+                    procedureId: procedure.id,
+                    stepId: step.id,
+                    confirmed: confirmation,
+                    expectedRevision: workflow?.revision ?? 0,
+                  });
+                  setSelection(undefined);
+                  setConfirmed(undefined);
+                  setNotice("Étape enregistrée. Brouillon en préparation.");
+                } catch {
+                  setNotice("Impossible d’enregistrer cette étape. Vérifie l’état du ticket.");
+                } finally {
+                  setSaving(false);
+                }
+              }}
+            >
+              Préparer le brouillon
+            </Button>
+          )}
+        </>
+      )}
+      {notice && (
+        <p role="status" className="text-xs">
+          {notice}
+        </p>
+      )}
+    </section>
+  );
+}

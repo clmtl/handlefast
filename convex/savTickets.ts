@@ -105,6 +105,7 @@ export const backfill = internalMutation({
         const reply = await ctx.db
           .query("automaticReplies")
           .withIndex("by_receiptId", (q) => q.eq("receiptId", latest._id))
+          .order("desc")
           .first();
         if (
           reply?.status === "sent" &&

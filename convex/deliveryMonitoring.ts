@@ -22,6 +22,7 @@ import {
 import { replyAlias } from "./lib/inboundEmailRoutes";
 import { shopLocale, supportedEmailLanguage } from "./lib/shopLanguage";
 import { verifiedShopSender } from "./lib/shopSender";
+import { approveTrackingNotice, inspectTrackingNotice } from "./lib/trackingNotice";
 
 async function startScan(
   ctx: MutationCtx,
@@ -224,13 +225,13 @@ export const list = query({
     const result = await (history
       ? ctx.db
           .query("delayNotices")
-          .withIndex("by_shopId_and_wasOverdue_and_updatedAt", (q) =>
-            q.eq("shopId", shopId).eq("wasOverdue", true),
+          .withIndex("by_shopId_and_wasOverdue_and_trackingScenario_and_updatedAt", (q) =>
+            q.eq("shopId", shopId).eq("wasOverdue", true).eq("trackingScenario", undefined),
           )
       : ctx.db
           .query("delayNotices")
-          .withIndex("by_shopId_and_attention_and_updatedAt", (q) =>
-            q.eq("shopId", shopId).eq("attention", true),
+          .withIndex("by_shopId_and_attention_and_trackingScenario_and_updatedAt", (q) =>
+            q.eq("shopId", shopId).eq("attention", true).eq("trackingScenario", undefined),
           )
     )
       .order("desc")
@@ -239,7 +240,11 @@ export const list = query({
     const shop = await ctx.db.get(shopId);
     const canSend = Boolean(verifiedShopSender(shop));
     for (const row of result.page) {
-      if (row.expiresAt <= Date.now()) continue;
+      if (row.expiresAt <= Date.now() || !row.promise) continue;
+      const order = await ctx.db.get(row.orderId);
+      const rowLanguage = order?.customerLocale
+        ? supportedEmailLanguage(order.customerLocale)
+        : language;
       page.push({
         id: row._id,
         orderName: row.orderName,
@@ -254,8 +259,8 @@ export const list = query({
         sentAt: row.sentAt ?? null,
         text:
           (row.status !== "cancelled" || row.attempts > 0 ? row.payload?.text : undefined) ??
-          (language
-            ? delayEmail(language, row.orderName, shop?.supportSignatureName ?? shop?.name ?? "")
+          (rowLanguage
+            ? delayEmail(rowLanguage, row.orderName, shop?.supportSignatureName ?? shop?.name ?? "")
                 .text
             : ""),
         canApprove:
@@ -269,7 +274,7 @@ export const list = query({
           row.attempts === 0 &&
           !row.cancelledBy &&
           ["eligible", "approval_required"].includes(row.reason) &&
-          Boolean(language),
+          Boolean(rowLanguage),
         canCancel: membership.role !== "viewer" && ["queued", "retrying"].includes(row.status),
       });
     }
@@ -403,7 +408,10 @@ export const cancel = mutation({
     if (membership.role === "viewer") throw new ConvexError("Forbidden");
     if (row.status === "sending" || row.status === "sent")
       throw new ConvexError("SendAlreadyStarted");
-    if (["queued", "retrying"].includes(row.status)) {
+    if (
+      ["queued", "retrying"].includes(row.status) ||
+      (row.trackingScenario && row.status === "none" && row.reason === "approval_required")
+    ) {
       await stop(ctx, row, "human_takeover");
       await ctx.db.patch(id, { cancelledBy: profile._id });
     }
@@ -479,6 +487,10 @@ export const approve = mutation({
     if (!row) throw new ConvexError("NotificationUnavailable");
     const { membership, profile } = await requireShopMembership(ctx, row.shopId);
     if (membership.role !== "owner") throw new ConvexError("Forbidden");
+    if (row.trackingScenario) {
+      await approveTrackingNotice(ctx, row, profile._id, to, text);
+      return null;
+    }
     const policy = await ctx.db
       .query("deliveryPolicies")
       .withIndex("by_shopId", (q) => q.eq("shopId", row.shopId))
@@ -538,32 +550,40 @@ export const claimSend = internalMutation({
       await stop(ctx, row, "approval_required");
       return null;
     }
-    const policy = await ctx.db
-      .query("deliveryPolicies")
-      .withIndex("by_shopId", (q) => q.eq("shopId", row.shopId))
-      .unique();
-    if (
-      policy?.mode !== "live" ||
-      policy.revision !== row.revision ||
-      row.estimated ||
-      row.placedAt < (policy.liveFrom ?? Infinity) ||
-      row.cancelledBy
-    ) {
-      await stop(ctx, row, "policy_changed");
-      return null;
-    }
     if ((row.sendDeadline ?? 0) <= Date.now() || row.expiresAt <= Date.now() || row.attempts >= 3) {
       await stop(ctx, row, "expired");
       return null;
     }
-    const info = await inspectDelivery(ctx, row);
-    if (
-      info.reason !== "eligible" ||
-      info.contextKey !== row.contextKey ||
-      verifiedShopSender(info.shop ?? null) !== row.payload.from
-    ) {
-      await stop(ctx, row, info.reason !== "eligible" ? info.reason : "context_changed");
-      return null;
+    if (row.trackingScenario) {
+      const current = await inspectTrackingNotice(ctx, row);
+      if (!current || current.contextKey !== row.contextKey || current.from !== row.payload.from) {
+        await stop(ctx, row, "context_changed");
+        return null;
+      }
+    } else {
+      const policy = await ctx.db
+        .query("deliveryPolicies")
+        .withIndex("by_shopId", (q) => q.eq("shopId", row.shopId))
+        .unique();
+      if (
+        policy?.mode !== "live" ||
+        policy.revision !== row.revision ||
+        row.estimated ||
+        row.placedAt < (policy.liveFrom ?? Infinity) ||
+        row.cancelledBy
+      ) {
+        await stop(ctx, row, "policy_changed");
+        return null;
+      }
+      const info = await inspectDelivery(ctx, row);
+      if (
+        info.reason !== "eligible" ||
+        info.contextKey !== row.contextKey ||
+        verifiedShopSender(info.shop ?? null) !== row.payload.from
+      ) {
+        await stop(ctx, row, info.reason !== "eligible" ? info.reason : "context_changed");
+        return null;
+      }
     }
     const token = crypto.randomUUID();
     await ctx.db.patch(id, {

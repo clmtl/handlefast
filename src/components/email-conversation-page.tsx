@@ -9,6 +9,7 @@ import { AutomaticReplyPanel } from "./automatic-replies";
 import { EmailClassification } from "./email-classification";
 import { HumanReviewPanel } from "./human-review-panel";
 import { OrderContext } from "./order-context";
+import { SavTicketWorkflow } from "./sav-ticket-workflow";
 import { Button } from "./ui/button";
 import { Skeleton } from "./ui/skeleton";
 
@@ -137,6 +138,7 @@ export function EmailConversationPage({
                   </div>
                 )}
               </details>
+              <SavTicketWorkflow key={incoming.receiptId} receiptId={incoming.receiptId} />
               <AutomaticReplyPanel receiptId={incoming.receiptId} showSent={false} />
             </aside>
           )}

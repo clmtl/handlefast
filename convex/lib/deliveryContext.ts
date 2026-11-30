@@ -8,8 +8,8 @@ import { supportedEmailLanguage } from "./shopLanguage";
 export async function ensureDeliveryPromise(ctx: MutationCtx, order: Doc<"shopifyOrders">) {
   const existing = await ctx.db
     .query("delayNotices")
-    .withIndex("by_shopId_and_orderGid", (q) =>
-      q.eq("shopId", order.shopId).eq("orderGid", order.gid),
+    .withIndex("by_shopId_and_orderGid_and_trackingScenario", (q) =>
+      q.eq("shopId", order.shopId).eq("orderGid", order.gid).eq("trackingScenario", undefined),
     )
     .unique();
   if (existing) {
@@ -139,7 +139,7 @@ export async function inspectDelivery(ctx: MutationCtx | QueryCtx, notice: Doc<"
     shop = await ctx.db.get(notice.shopId);
   let reason: DeliveryReason = "eligible";
   const connection = order ? await ctx.db.get(order.connectionId) : null;
-  const language = supportedEmailLanguage(connection?.primaryLocale);
+  const language = supportedEmailLanguage(order?.customerLocale ?? connection?.primaryLocale);
   const route = await ctx.db
     .query("inboundEmailRoutes")
     .withIndex("by_shopId_and_status", (q) => q.eq("shopId", notice.shopId).eq("status", "active"))
