@@ -5,10 +5,13 @@ import PostalMime, { type Email } from "postal-mime";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
+import { AttributionBadge } from "./attribution-badge";
 import { AutomaticReplyPanel } from "./automatic-replies";
 import { EmailClassification } from "./email-classification";
 import { HumanReviewPanel } from "./human-review-panel";
 import { OrderContext } from "./order-context";
+import { SavTicketWorkflow } from "./sav-ticket-workflow";
+import { TicketActivity } from "./ticket-activity";
 import { Button } from "./ui/button";
 import { Skeleton } from "./ui/skeleton";
 
@@ -137,7 +140,9 @@ export function EmailConversationPage({
                   </div>
                 )}
               </details>
+              <SavTicketWorkflow key={incoming.receiptId} receiptId={incoming.receiptId} />
               <AutomaticReplyPanel receiptId={incoming.receiptId} showSent={false} />
+              <TicketActivity receiptId={incoming.receiptId} />
             </aside>
           )}
         </div>
@@ -187,8 +192,10 @@ function MessageCard({ message, expanded }: { message: Message; expanded: boolea
         </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium">{message.sender}</span>
-          <span className="block text-xs text-muted-foreground">
+          <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
             {outbound ? "Envoyé" : "Reçu"}
+            {message.actor && <AttributionBadge actor={message.actor} kind="reply" />}
+            {message.generatedDraft && <AttributionBadge actor={{ type: "ai" }} kind="generated" />}
           </span>
         </span>
         <time
@@ -213,7 +220,7 @@ function MessageCard({ message, expanded }: { message: Message; expanded: boolea
             <div className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
               <Languages aria-hidden="true" className="size-3.5 text-muted-foreground" />
               <span className="font-medium text-muted-foreground">
-                {showOriginal ? "Texte original" : "Traduit en français"}
+                {showOriginal ? "Texte original" : "Traduit en français par l’IA"}
               </span>
               <button
                 type="button"

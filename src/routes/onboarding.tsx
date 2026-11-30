@@ -19,7 +19,7 @@ function Onboarding() {
   const bootstrap = useMutation(api.onboarding.bootstrap);
   const attempted = useRef(false);
   const [failed, setFailed] = useState(false);
-  const ready = viewer?.hasCompletedOnboarding;
+  const ready = viewer ? viewer.hasCompletedOnboarding && !viewer.hasPendingInvitation : undefined;
 
   useEffect(() => {
     if (ready) {
@@ -37,7 +37,7 @@ function Onboarding() {
       subtitle="Relance la création pour accéder à ton dashboard."
     >
       <div className="grid gap-4">
-        <FieldError>Ton espace n’a pas pu être créé.</FieldError>
+        <FieldError>Ton accès n’a pas pu être préparé.</FieldError>
         <Button
           onClick={() => {
             setFailed(false);

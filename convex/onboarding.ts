@@ -2,7 +2,7 @@ import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { mutation } from "./_generated/server";
-import { getProfileByAuthUserId, requireAuthContext } from "./lib/authorization";
+import { getMembership, getProfileByAuthUserId, requireAuthContext } from "./lib/authorization";
 import { ensureInboundEmailRouteForShop } from "./lib/inboundEmailRoutes";
 import { slugify } from "./lib/slugs";
 
@@ -52,18 +52,50 @@ export const bootstrap = mutation({
       throw new Error("Failed to create profile");
     }
 
+    const pending = email
+      ? await ctx.db
+          .query("teamInvitations")
+          .withIndex("by_email_and_state_and_expiresAt", (q) =>
+            q.eq("email", email.trim().toLowerCase()).eq("state", "pending").gt("expiresAt", now),
+          )
+          .take(20)
+      : [];
+    let invitedOrganization: Id<"organizations"> | undefined;
+    for (const invitation of pending) {
+      if (!(await ctx.db.get(invitation.organizationId))) continue;
+      if (!(await getMembership(ctx, invitation.organizationId, profile._id))) {
+        await ctx.db.insert("memberships", {
+          organizationId: invitation.organizationId,
+          profileId: profile._id,
+          role: "agent",
+          displayName: invitation.displayName || undefined,
+          createdAt: now,
+          updatedAt: now,
+        });
+        invitedOrganization ??= invitation.organizationId;
+      }
+      await ctx.db.patch(invitation._id, { acceptedBy: profile._id, state: "accepted" });
+    }
+    if (invitedOrganization)
+      await ctx.db.patch(profile._id, { activeOrganizationId: invitedOrganization });
+
     const existingMembership = await ctx.db
       .query("memberships")
       .withIndex("by_profileId", (q) => q.eq("profileId", profile._id))
       .take(1);
 
     if (existingMembership.length > 0) {
+      const activeOrganization =
+        profile.activeOrganizationId &&
+        (await getMembership(ctx, profile.activeOrganizationId, profile._id));
+      const organizationId =
+        invitedOrganization ??
+        activeOrganization?.organizationId ??
+        existingMembership[0].organizationId;
       const existingShop = await ctx.db
         .query("shops")
         .withIndex("by_organizationId_and_shopifyImportDomain", (q) =>
-          q
-            .eq("organizationId", existingMembership[0].organizationId)
-            .eq("shopifyImportDomain", undefined),
+          q.eq("organizationId", organizationId).eq("shopifyImportDomain", undefined),
         )
         .take(1);
       const inboundEmailRoute = existingShop[0]
@@ -77,7 +109,7 @@ export const bootstrap = mutation({
 
       return {
         profileId: profile._id,
-        organizationId: existingMembership[0].organizationId,
+        organizationId,
         ...(existingShop[0] ? { shopId: existingShop[0]._id } : {}),
         ...(inboundEmailRoute ? { inboundEmailRouteId: inboundEmailRoute._id } : {}),
         created: false,

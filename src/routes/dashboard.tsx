@@ -1,5 +1,5 @@
 import { createFileRoute, Link, useNavigate, useRouter } from "@tanstack/react-router";
-import { useQuery } from "convex/react";
+import { useMutation, useQuery } from "convex/react";
 import {
   ArrowUpRight,
   Bot,
@@ -15,6 +15,7 @@ import {
   ShoppingBag,
   Store,
   Truck,
+  UsersRound,
   Zap,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -25,8 +26,10 @@ import { EmailConversationPage } from "@/components/email-conversation-page";
 import { EmailTriageInbox } from "@/components/email-triage-inbox";
 import { HumanReviewInbox } from "@/components/human-review-inbox";
 import { InboundEmailSettings } from "@/components/inbound-email-settings";
+import { SavPlaybookSettings } from "@/components/sav-playbook-settings";
 import { ShopifyGuidedConnect } from "@/components/shopify-guided-connect";
 import { ShopifySettings } from "@/components/shopify-settings";
+import { TeamSettings } from "@/components/team-settings";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
@@ -64,13 +67,14 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { authClient } from "@/lib/auth-client";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
-import { supportedEmailLanguage } from "../../convex/lib/shopLanguage";
 
 const sections = {
   overview: { label: "Vue d’ensemble", icon: LayoutDashboard },
   inbox: { label: "Boîte SAV", icon: Inbox },
   reviews: { label: "À traiter", icon: ListChecks },
   replies: { label: "Réponses automatiques", icon: Bot },
+  team: { label: "Équipe", icon: UsersRound },
+  playbook: { label: "Process et modèles SAV", icon: ListChecks },
   deliveries: { label: "Retards de livraison", icon: Truck },
   email: { label: "Réception email", icon: Mail },
   shopify: { label: "Shopify et suivi", icon: ShoppingBag },
@@ -79,6 +83,7 @@ type Section = keyof typeof sections;
 const groups: { label: string; items: Section[] }[] = [
   { label: "Espace de travail", items: ["overview", "inbox", "reviews"] },
   { label: "Automatisations", items: ["replies", "deliveries"] },
+  { label: "Paramètres", items: ["playbook", "team"] },
   { label: "Connexions", items: ["email", "shopify"] },
 ];
 const roles = {
@@ -120,6 +125,8 @@ export const Route = createFileRoute("/dashboard")({
 
 function Dashboard() {
   const viewer = useQuery(api.viewer.me);
+  const selectOrganization = useMutation(api.team.selectOrganization);
+  const [workspaceError, setWorkspaceError] = useState("");
   const navigate = useNavigate({ from: Route.fullPath });
   const router = useRouter();
   const search = Route.useSearch();
@@ -149,15 +156,18 @@ function Dashboard() {
   }
 
   useEffect(() => {
-    if (viewer && !viewer.hasCompletedOnboarding)
+    if (viewer && (!viewer.hasCompletedOnboarding || viewer.hasPendingInvitation))
       void navigate({ to: "/onboarding", replace: true });
   }, [viewer, navigate]);
 
-  if (!viewer?.hasCompletedOnboarding) return <LoadingScreen label="Chargement de ton espace…" />;
+  if (!viewer?.hasCompletedOnboarding || viewer.hasPendingInvitation)
+    return <LoadingScreen label="Chargement de ton espace…" />;
   const shop = viewer.shops.find((item) => item._id === search.shop) ?? viewer.shops[0];
   const profile = viewer.profile;
-  const organizationId = shop?.organizationId ?? viewer.organizations[0]?._id;
-  const role = viewer.memberships.find((member) => member.organizationId === organizationId)?.role;
+  const organizationId = viewer.activeOrganizationId;
+  const membership = viewer.memberships.find((member) => member.organizationId === organizationId);
+  const role = membership?.role;
+  const displayName = membership?.displayName || profile?.name || profile?.email;
 
   return (
     <SidebarProvider
@@ -182,6 +192,32 @@ function Dashboard() {
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+            {viewer.organizations.length > 1 && (
+              <NativeSelect
+                aria-label="Espace actif"
+                value={organizationId}
+                className="max-w-32 sm:max-w-48"
+                onChange={async (event) => {
+                  const active = viewer.organizations.find(
+                    (item) => item._id === event.target.value,
+                  );
+                  if (!active) return;
+                  setWorkspaceError("");
+                  try {
+                    await selectOrganization({ organizationId: active._id });
+                    await navigate({ search: { view: search.view } });
+                  } catch {
+                    setWorkspaceError("Impossible de changer d’espace.");
+                  }
+                }}
+              >
+                {viewer.organizations.map((item) => (
+                  <NativeSelectOption key={item._id} value={item._id}>
+                    {item.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            )}
             {shop &&
               (viewer.shops.length > 1 ? (
                 <NativeSelect
@@ -214,14 +250,12 @@ function Dashboard() {
                   className="rounded-full bg-primary/10 text-primary hover:bg-primary/15"
                   aria-label="Menu du compte"
                 >
-                  {(profile?.name || profile?.email || "H").slice(0, 1).toUpperCase()}
+                  {(displayName || "H").slice(0, 1).toUpperCase()}
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="min-w-48">
                 <div className="px-2 py-1.5">
-                  <p className="text-sm font-medium">
-                    {profile?.name || profile?.email || "Mon compte"}
-                  </p>
+                  <p className="text-sm font-medium">{displayName || "Mon compte"}</p>
                   {role && <p className="text-xs text-muted-foreground">{roles[role]}</p>}
                 </div>
                 <DropdownMenuItem onSelect={() => void signOut()}>
@@ -232,6 +266,11 @@ function Dashboard() {
           </div>
         </header>
         <div className="mx-auto w-full max-w-[1460px] px-4 py-7 sm:px-7 lg:px-9 lg:py-9">
+          {workspaceError && (
+            <p role="alert" className="mb-3 text-sm text-destructive">
+              {workspaceError}
+            </p>
+          )}
           {shop && search.email && (
             <EmailConversationPage
               key={search.email}
@@ -251,7 +290,8 @@ function Dashboard() {
                 </h1>
                 {section === "overview" && (
                   <p className="mt-1 text-sm text-muted-foreground">
-                    {shop?.name ?? viewer.organizations[0]?.name}
+                    {shop?.name ??
+                      viewer.organizations.find((item) => item._id === organizationId)?.name}
                   </p>
                 )}
               </div>
@@ -262,7 +302,9 @@ function Dashboard() {
                   <ImportShop organizationId={organizationId} />
                 )}
             </div>
-            {shop ? (
+            {section === "team" && organizationId ? (
+              <TeamSettings key={organizationId} organizationId={organizationId} />
+            ) : shop ? (
               <DashboardView
                 key={`${shop._id}:${section}:${search.review ?? ""}`}
                 shopId={shop._id}
@@ -431,6 +473,8 @@ function DashboardView({
       return <HumanReviewInbox shopId={shopId} initialStatus={review} openEmail={openEmail} />;
     case "replies":
       return <AutomaticReplySettings shopId={shopId} />;
+    case "playbook":
+      return <SavPlaybookSettings key={shopId} shopId={shopId} />;
     case "deliveries":
       return <DeliveryMonitoring shopId={shopId} />;
     case "email":
@@ -487,7 +531,7 @@ function Overview({
       status: reply
         ? reply.approvalRequired
           ? "Validation manuelle"
-          : reply.enabled && reply.configured && supportedEmailLanguage(commerce?.primaryLocale)
+          : reply.enabled && reply.configured
             ? "Actives"
             : reply.enabled
               ? "À configurer"

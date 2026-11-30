@@ -10,6 +10,16 @@ export function normalizeShopLocale(value: string) {
   }
 }
 
+export function normalizeCustomerLocale(value: string) {
+  const locale = normalizeShopLocale(value);
+  const language = locale?.split("-")[0];
+  return language &&
+    /^[a-z]{2,3}$/.test(language) &&
+    !["und", "mul", "mis", "zxx"].includes(language)
+    ? locale
+    : null;
+}
+
 export function supportedEmailLanguage(
   locale: string | null | undefined,
 ): "fr" | "en" | "es" | "de" | null {

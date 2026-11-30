@@ -5,7 +5,9 @@ import { connectionFields, orderFields, shipmentFields } from "./lib/commerceMod
 import { noticeFields, policyFields, versionFields } from "./lib/deliveryPolicy";
 import { receiptFields } from "./lib/emailReceiptValidators";
 import { translation } from "./lib/emailTranslationPolicy";
+import { savProcedureOverride, savProfileValidator, savWorkflow } from "./lib/savPlaybook";
 import { guidedFields } from "./lib/shopifyGuidedModel";
+import { activityAction, activityActor } from "./lib/ticketActivityPolicy";
 
 export const roleValidator = v.union(
   v.literal("owner"),
@@ -57,9 +59,31 @@ export default defineSchema({
     "effectiveAt",
   ]),
   delayNotices: defineTable(noticeFields)
+    .index("by_conversationId", ["conversationId"])
     .index("by_shopId_and_orderGid", ["shopId", "orderGid"])
-    .index("by_shopId_and_attention_and_updatedAt", ["shopId", "attention", "updatedAt"])
-    .index("by_shopId_and_wasOverdue_and_updatedAt", ["shopId", "wasOverdue", "updatedAt"])
+    .index("by_shopId_and_orderGid_and_trackingScenario", [
+      "shopId",
+      "orderGid",
+      "trackingScenario",
+    ])
+    .index("by_shopId_and_trackingScenario_and_updatedAt", [
+      "shopId",
+      "trackingScenario",
+      "updatedAt",
+    ])
+    .index("by_shipmentId_and_trackingScenario", ["shipmentId", "trackingScenario"])
+    .index("by_shopId_and_attention_and_trackingScenario_and_updatedAt", [
+      "shopId",
+      "attention",
+      "trackingScenario",
+      "updatedAt",
+    ])
+    .index("by_shopId_and_wasOverdue_and_trackingScenario_and_updatedAt", [
+      "shopId",
+      "wasOverdue",
+      "trackingScenario",
+      "updatedAt",
+    ])
     .index("by_status_and_nextAttemptAt", ["status", "nextAttemptAt"])
     .index("by_replyToken", ["replyToken"])
     .index("by_expiresAt", ["expiresAt"]),
@@ -203,6 +227,14 @@ export default defineSchema({
       "receivedAt",
     ])
     .index("by_expiresAt", ["expiresAt"]),
+  ticketActivity: defineTable({
+    receiptId: v.id("emailReceipts"),
+    action: activityAction,
+    actor: activityActor,
+    detail: v.optional(v.string()),
+    referenceId: v.optional(v.string()),
+    at: v.number(),
+  }).index("by_receiptId", ["receiptId"]),
   emailMaintenance: defineTable({ key: v.string(), cursor: v.union(v.string(), v.null()) }).index(
     "by_key",
     ["key"],
@@ -228,6 +260,7 @@ export default defineSchema({
   profiles: defineTable({
     authUserId: v.string(),
     authTokenIdentifier: v.string(),
+    activeOrganizationId: v.optional(v.id("organizations")),
     email: v.optional(v.string()),
     name: v.optional(v.string()),
     image: v.optional(v.string()),
@@ -251,6 +284,7 @@ export default defineSchema({
     organizationId: v.id("organizations"),
     profileId: v.id("profiles"),
     role: roleValidator,
+    displayName: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
@@ -259,6 +293,20 @@ export default defineSchema({
     .index("by_organizationId_and_profileId", ["organizationId", "profileId"])
     .index("by_profileId_and_organizationId", ["profileId", "organizationId"])
     .index("by_organizationId_and_role", ["organizationId", "role"]),
+
+  teamInvitations: defineTable({
+    organizationId: v.id("organizations"),
+    email: v.string(),
+    displayName: v.string(),
+    state: v.union(v.literal("pending"), v.literal("accepted"), v.literal("revoked")),
+    invitedBy: v.id("profiles"),
+    acceptedBy: v.optional(v.id("profiles")),
+    expiresAt: v.number(),
+    createdAt: v.number(),
+  })
+    .index("by_organizationId_and_email", ["organizationId", "email"])
+    .index("by_organizationId_and_state", ["organizationId", "state"])
+    .index("by_email_and_state_and_expiresAt", ["email", "state", "expiresAt"]),
 
   shops: defineTable({
     organizationId: v.id("organizations"),
@@ -289,6 +337,9 @@ export default defineSchema({
     autoReplyActivatedAt: v.optional(v.number()),
     autoReplyUpdatedBy: v.optional(v.id("profiles")),
     escalationEmail: v.optional(v.string()),
+    savProfile: v.optional(savProfileValidator),
+    savRevision: v.optional(v.number()),
+    savProcedures: v.optional(v.array(savProcedureOverride)),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
@@ -349,6 +400,7 @@ export default defineSchema({
     orderGid: v.optional(v.string()),
     autoReplyReservedAt: v.optional(v.number()),
     ticketReceiptId: v.optional(v.id("emailReceipts")),
+    savWorkflow: v.optional(savWorkflow),
     subject: v.optional(v.string()),
     status: supportConversationStatusValidator,
     lastMessageAt: v.number(),

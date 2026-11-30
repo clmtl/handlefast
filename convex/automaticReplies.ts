@@ -24,8 +24,15 @@ import { emailOrderReferences } from "./lib/commerceModel";
 import { humanReviewContext } from "./lib/humanReviewContext";
 import { replyAlias } from "./lib/inboundEmailRoutes";
 import { manualReplyTarget } from "./lib/manualReply";
-import { supportedEmailLanguage } from "./lib/shopLanguage";
+import { normalizeCustomerLocale, supportedEmailLanguage } from "./lib/shopLanguage";
 import { verifiedShopSender } from "./lib/shopSender";
+import {
+  attribute,
+  attribution,
+  humanActor,
+  recordTicketActivity,
+  replyActor,
+} from "./lib/ticketActivity";
 import { cachedOrderContext } from "./orderContext";
 import { markTicketAnswered } from "./savTickets";
 
@@ -36,6 +43,7 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     receipt.proactiveNoticeId ||
     receipt.status !== "processed" ||
     receipt.triage?.bucket !== "sav" ||
+    receipt.triage.reason === "presales" ||
     receipt.expiresAt <= Date.now()
   )
     return { blocked: "email_unavailable" } as const;
@@ -109,8 +117,7 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     .first();
   if (latest?._id !== message._id) return { blocked: "newer_message" } as const;
   const context = await humanReviewContext(ctx, receipt);
-  const language = supportedEmailLanguage(context.replyLocale);
-  if (!language) return { blocked: "shop_language_unavailable" } as const;
+  if (context.workflowActive) return { blocked: "human_takeover" } as const;
   if (context.orderSyncedAt !== null && context.orderSyncedAt < Date.now() - 24 * 3600_000)
     return { blocked: "stale_order" } as const;
   if (
@@ -126,7 +133,7 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     )
   )
     return { blocked: "incomplete_context" } as const;
-  return { blocked: null, from, shop, route, settings, message, classification, context, language };
+  return { blocked: null, from, shop, route, settings, message, classification, context };
 }
 
 export async function routeSupportReply(
@@ -159,7 +166,8 @@ export async function routeSupportReply(
   const existing = await ctx.db
     .query("automaticReplies")
     .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
-    .unique();
+    .order("desc")
+    .first();
   if (existing) {
     if (!activeAutoReply.has(existing.status)) await ensureHumanReview(ctx, receiptId);
     return;
@@ -211,7 +219,8 @@ export async function cancelAutomaticReply(ctx: MutationCtx, receiptId: Id<"emai
   const row = await ctx.db
     .query("automaticReplies")
     .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
-    .unique();
+    .order("desc")
+    .first();
   if (row && activeAutoReply.has(row.status) && row.status !== "sent")
     await stop(ctx, row, "human_takeover");
 }
@@ -222,39 +231,59 @@ export const cancel = mutation({
   handler: async (ctx, { receiptId }) => {
     const receipt = await ctx.db.get(receiptId);
     if (!receipt || receipt.expiresAt <= Date.now()) throw new ConvexError("EmailUnavailable");
-    const { membership } = await requireShopMembership(ctx, receipt.shopId);
+    const { membership, profile } = await requireShopMembership(ctx, receipt.shopId);
     if (membership.role === "viewer") throw new ConvexError("Forbidden");
     const row = await ctx.db
       .query("automaticReplies")
       .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
-      .unique();
+      .order("desc")
+      .first();
     if (row?.status === "sending" || row?.status === "sent")
       throw new ConvexError("SendAlreadyStarted");
-    if (row && activeAutoReply.has(row.status)) await stop(ctx, row, "human_takeover");
+    if (row && activeAutoReply.has(row.status)) {
+      await stop(ctx, row, "human_takeover");
+      await recordTicketActivity(ctx, receipt, "reply_cancelled", humanActor(profile._id));
+    }
     return null;
   },
 });
 
 export const approveManual = mutation({
-  args: { receiptId: v.id("emailReceipts"), text: v.string(), to: v.string(), from: v.string() },
+  args: {
+    receiptId: v.id("emailReceipts"),
+    text: v.string(),
+    to: v.string(),
+    from: v.string(),
+    workflowRevision: v.optional(v.number()),
+  },
+
   returns: v.null(),
-  handler: async (ctx, { receiptId, text, to, from }) => {
+  handler: async (ctx, { receiptId, text, to, from, workflowRevision }) => {
     const receipt = await ctx.db.get(receiptId);
     if (!receipt) throw new ConvexError("EmailUnavailable");
     const { membership, profile, shop } = await requireShopMembership(ctx, receipt.shopId);
-    if (membership.role !== "owner") throw new ConvexError("Forbidden");
-    const target = await manualReplyTarget(ctx, receipt);
+    if (membership.role === "viewer") throw new ConvexError("Forbidden");
+    const existing = await ctx.db
+      .query("automaticReplies")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+      .order("desc")
+      .first();
+    const target = await manualReplyTarget(ctx, receipt, existing?.status === "sent");
     const body = text.trim();
     if (!target || !body || body.length > 6000 || target.to !== to || target.from !== from)
       throw new ConvexError("ManualReplyUnavailable");
     if (signSupportReply(body, shop.supportSignatureName) !== body)
       throw new ConvexError("SignatureChanged");
-    const existing = await ctx.db
-      .query("automaticReplies")
-      .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
-      .unique();
-    if (existing && (existing.attempts > 0 || existing.status !== "cancelled"))
+    if ((await humanReviewContext(ctx, receipt)).workflowRevision !== workflowRevision)
+      throw new ConvexError("SavStepChanged");
+    const followUp = Boolean(
+      existing?.status === "sent" &&
+        workflowRevision &&
+        workflowRevision > (existing.workflowRevision ?? 0),
+    );
+    if (existing && !followUp && (existing.attempts > 0 || existing.status !== "cancelled"))
       throw new ConvexError("ReplyAlreadyQueued");
+    const replaceId = !followUp ? existing?._id : undefined;
     const replyToken = crypto.randomUUID();
     const messageId = target.message.messageId;
     const headers: Record<string, string> = validMessageId(messageId)
@@ -272,6 +301,14 @@ export const approveManual = mutation({
       shopId: receipt.shopId,
       conversationId: target.conversationId,
       approvedBy: profile._id,
+      generatedDraft:
+        receipt.humanReview?.proposal?.source === "ai" &&
+        Boolean(
+          receipt.humanReview.proposal.draftReply &&
+            signSupportReply(receipt.humanReview.proposal.draftReply, shop.supportSignatureName) ===
+              body,
+        ),
+      workflowRevision,
       status: "ready" as const,
       revision: 0,
       createdAt: now,
@@ -291,8 +328,16 @@ export const approveManual = mutation({
         headers,
       },
     };
-    if (existing) await ctx.db.replace(existing._id, values);
-    const id = existing?._id ?? (await ctx.db.insert("automaticReplies", values));
+    if (replaceId) await ctx.db.replace(replaceId, values);
+    const id = replaceId ?? (await ctx.db.insert("automaticReplies", values));
+    await recordTicketActivity(
+      ctx,
+      receipt,
+      "reply_approved",
+      humanActor(profile._id),
+      undefined,
+      id,
+    );
     await ctx.scheduler.runAfter(0, internal.automaticReplyProcessing.send, { id });
     return null;
   },
@@ -305,6 +350,7 @@ export const forEmail = query({
     v.object({
       status: autoReplyStatus,
       manual: v.boolean(),
+      actor: attribution,
       text: v.union(v.string(), v.null()),
       to: v.union(v.string(), v.null()),
       sentAt: v.union(v.number(), v.null()),
@@ -319,11 +365,13 @@ export const forEmail = query({
     const row = await ctx.db
       .query("automaticReplies")
       .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
-      .unique();
+      .order("desc")
+      .first();
     if (!row) return null;
     return {
       status: row.status,
       manual: Boolean(row.approvedBy),
+      actor: await attribute(ctx, receipt.organizationId, replyActor(row)),
       text: row.payload?.text ?? null,
       to: row.payload?.to[0] ?? null,
       sentAt: row.sentAt ?? null,
@@ -365,7 +413,7 @@ export const claimPreparation = internalMutation({
     return {
       token,
       receiptId: receipt._id,
-      prompt: info.context.prompt,
+      prompt: info.context.automaticPrompt,
       contextKey: info.context.contextKey,
     };
   },
@@ -408,8 +456,29 @@ export const prepared = internalMutation({
       await stop(ctx, row, "tracking_unavailable");
       return null;
     }
-    const text = renderAutomaticReply(plan, info.language, info.classification.category, {
+    const locale =
+      plan.customerLocale === undefined
+        ? info.context.replyLocale // queued plans from before customer language detection
+        : plan.customerLocale === null
+          ? info.context.customerLocale
+          : normalizeCustomerLocale(plan.customerLocale);
+    const language = supportedEmailLanguage(locale);
+    const procedureId =
+      plan.intent === "tracking"
+        ? "order_tracking"
+        : plan.intent === "reference"
+          ? "order_lookup"
+          : null;
+    if (
+      !language ||
+      info.settings?.savProcedures?.some((procedure) => procedure.id === procedureId)
+    ) {
+      await stop(ctx, row, "human_required");
+      return null;
+    }
+    const text = renderAutomaticReply(plan, language, info.classification.category, {
       orderName: order?.name,
+      statusUrl: order?.customerStatusUrl,
       statuses: cached?.shipments.filter((s) => s.active).map((s) => s.status) ?? [],
       preparing,
       missingOrder: !order,
@@ -495,12 +564,13 @@ export const claimSend = internalMutation({
       return null;
     }
     if (row.approvedBy) {
-      const target = await manualReplyTarget(ctx, receipt);
+      const target = await manualReplyTarget(ctx, receipt, Boolean(row.workflowRevision));
       if (
         !target ||
         target.from !== row.payload.from ||
         target.to !== row.payload.to[0] ||
-        target.conversationId !== row.conversationId
+        target.conversationId !== row.conversationId ||
+        (row.workflowRevision && target.workflow?.revision !== row.workflowRevision)
       ) {
         await stop(ctx, row, "context_or_deadline_changed");
         return null;
@@ -543,7 +613,17 @@ export const sent = internalMutation({
       reason: undefined,
     });
     const receipt = await ctx.db.get(row.receiptId);
-    if (receipt) await markTicketAnswered(ctx, receipt);
+    if (receipt) {
+      await recordTicketActivity(
+        ctx,
+        receipt,
+        "reply_sent",
+        replyActor(row),
+        row.generatedDraft ? "À partir d’un brouillon de l’IA" : undefined,
+        row._id,
+      );
+      await markTicketAnswered(ctx, receipt);
+    }
     const conversation = await ctx.db.get(row.conversationId);
     if (conversation)
       if (!conversation.ticketReceiptId || conversation.ticketReceiptId === row.receiptId)

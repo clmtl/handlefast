@@ -412,9 +412,12 @@ test.each([
   expect(await row(f)).toMatchObject({ status: "cancelled" });
 });
 
-test.each([null, "it"])("hands off when the shop language %s has no template", async (locale) => {
-  const f = await fixture({ locale });
-  expect(await row(f)).toBeNull();
+test.each([
+  null,
+  "it",
+])("hands off when the customer language %s is unusable for automatic copy", async (customerLocale) => {
+  const f = await fixture({ locale: "fr" });
+  expect(await ready(f, { ...plan, customerLocale })).toMatchObject({ status: "cancelled" });
   expect((await receipt(f))?.humanReview).toMatchObject({ status: "open" });
 });
 
@@ -908,4 +911,117 @@ test("a later definitive error cannot erase an earlier unknown sending outcome",
   await f.t.action(internal.automaticReplyProcessing.send, { id: r._id });
   expect(await requireRow(f)).toMatchObject({ status: "uncertain", acceptanceUncertain: true });
   expect((await receipt(f))?.humanReview?.status).toBe("open");
+});
+
+test("uses the language of the customer even when the Shopify storefront is in French", async () => {
+  const f = await fixture({ locale: "fr" });
+  const reply = await ready(f, { ...plan, customerLocale: "es-MX" });
+  expect(reply.payload?.text).toContain("¿Podrías enviarnos");
+  expect(reply.payload?.text).not.toContain("Bonjour");
+});
+
+test("a new guided step permits a follow-up after sending on the same ticket", async () => {
+  const f = await fixture();
+  const first = await ready(f);
+  const claimed = await f.t.mutation(internal.automaticReplies.claimSend, { id: first._id });
+  if (!claimed) throw new Error("Missing first delivery");
+  await f.t.mutation(internal.automaticReplies.sent, {
+    id: first._id,
+    token: claimed.token,
+    providerId: "initial",
+  });
+  await f.shop.client.mutation(api.savPlaybook.setStep, {
+    receiptId: f.receiptId,
+    procedureId: "stalled_parcel",
+    stepId: "reshipped",
+    confirmed: true,
+    expectedRevision: 0,
+  });
+  const review = await f.shop.client.query(api.humanReviews.get, { receiptId: f.receiptId });
+  if (!review?.sendTarget) throw new Error("Missing follow-up recipient");
+  const args = {
+    receiptId: f.receiptId,
+    ...review.sendTarget,
+    text: "Un nouvel envoi a été lancé.",
+  };
+  await expect(f.shop.client.mutation(api.automaticReplies.approveManual, args)).rejects.toThrow(
+    "SavStepChanged",
+  );
+  await f.shop.client.mutation(api.automaticReplies.approveManual, {
+    ...args,
+    workflowRevision: review.workflowRevision,
+  });
+  await expect(
+    f.shop.client.mutation(api.automaticReplies.approveManual, {
+      ...args,
+      workflowRevision: review.workflowRevision,
+    }),
+  ).rejects.toThrow("ReplyAlreadyQueued");
+  const rows = await f.t.run((ctx) =>
+    ctx.db
+      .query("automaticReplies")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", f.receiptId))
+      .take(3),
+  );
+  expect(rows.map((reply) => reply.status)).toEqual(["sent", "ready"]);
+  const followUp = await f.t.mutation(internal.automaticReplies.claimSend, { id: rows[1]._id });
+  expect(followUp?.payload.text).toBe(args.text);
+});
+
+test("an invited agent can approve a manual SAV reply without enabling automatic replies", async () => {
+  const f = await fixture();
+  const agent = await workspace(f.t, "staff-agent");
+  await f.shop.client.mutation(api.team.invite, {
+    organizationId: f.shop.organizationId,
+    email: "staff-agent@example.com",
+    name: "Nico",
+  });
+  await agent.client.mutation(api.onboarding.bootstrap, {});
+  vi.stubEnv("REQUIRE_EMAIL_APPROVAL", "true");
+  const pending = await row(f);
+  if (pending)
+    await f.shop.client.mutation(api.automaticReplies.cancel, { receiptId: f.receiptId });
+  const review = await agent.client.query(api.humanReviews.get, { receiptId: f.receiptId });
+  if (!review?.sendTarget) throw new Error("Missing agent send target");
+  await agent.client.mutation(api.automaticReplies.approveManual, {
+    receiptId: f.receiptId,
+    ...review.sendTarget,
+    text: "Réponse validée par Nico.",
+  });
+  const queued = await row(f);
+  expect(queued).toMatchObject({ status: "ready", approvedBy: agent.profileId });
+  if (!queued) throw new Error("Missing manual reply");
+  const input = await f.t.mutation(internal.automaticReplies.claimSend, { id: queued._id });
+  if (!input) throw new Error("Missing manual send claim");
+  await f.t.mutation(internal.automaticReplies.sent, {
+    id: queued._id,
+    token: input.token,
+    providerId: "test-accepted",
+  });
+  const timeline = await f.shop.client.query(api.emailConversations.timeline, {
+    receiptId: f.receiptId,
+    includeOlder: false,
+  });
+  expect(timeline.find((message) => message.id === queued._id)).toMatchObject({
+    actor: { type: "human", name: "Nico" },
+  });
+});
+
+test("a provider-accepted AI reply is attributed once in the ticket and transcript", async () => {
+  const f = await fixture();
+  const reply = await ready(f);
+  const input = await f.t.mutation(internal.automaticReplies.claimSend, { id: reply._id });
+  if (!input) throw new Error("Missing send claim");
+  const args = { id: reply._id, token: input.token, providerId: "test-accepted" };
+  await f.t.mutation(internal.automaticReplies.sent, args);
+  await f.t.mutation(internal.automaticReplies.sent, args);
+  const activity = await f.shop.client.query(api.ticketActivity.list, { receiptId: f.receiptId });
+  expect(activity.filter((entry) => entry.action === "reply_sent")).toMatchObject([
+    { actor: { type: "ai" } },
+  ]);
+  const transcript = await f.shop.client.query(api.emailConversations.timeline, {
+    receiptId: f.receiptId,
+    includeOlder: false,
+  });
+  expect(transcript.find((item) => item.id === reply._id)).toMatchObject({ actor: { type: "ai" } });
 });

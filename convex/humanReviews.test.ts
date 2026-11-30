@@ -12,6 +12,7 @@ import {
   replyBlockReason,
   reviewFallback,
 } from "./lib/humanReviewPolicy";
+import { defaultSavProfile } from "./lib/savPlaybook";
 import schema from "./schema";
 
 vi.mock("./lib/humanReviewModel", () => ({ prepareHumanReview: vi.fn() }));
@@ -29,6 +30,7 @@ const proposal: Proposal = {
   summary: "Le client signale une livraison en retard.",
   solution: "Vérifier la livraison avant de proposer une solution.",
   draftReply: "Bonjour, nous allons vérifier les informations de livraison.",
+  customerLocale: "fr",
   missingInformation: [],
   warnings: [],
   source: "ai",
@@ -179,7 +181,7 @@ async function fixture(
     token: receipt?.humanReview?.job?.token ?? "",
   };
 }
-test("a pending tracking request without a reference gets a signed, localized draft without sending", async () => {
+test("a tracking request without a reference gets a signed draft in the detected language", async () => {
   const f = await fixture("sav", true, "Bonjour, où en est ma commande ?");
   await f.shop.client.mutation(api.automaticReplySettings.saveSignature, {
     shopId: f.shop.shopId,
@@ -192,6 +194,12 @@ test("a pending tracking request without a reference gets a signed, localized dr
       .unique();
     if (!message) throw new Error("Missing message");
     await ctx.db.patch(message._id, { subject: "Suivi de commande" });
+  });
+  const pending = await f.shop.client.query(api.humanReviews.get, { receiptId: f.receiptId });
+  expect(pending?.suggestedDraft).toBeNull();
+  await f.t.action(internal.humanReviewProcessing.process, {
+    receiptId: f.receiptId,
+    token: f.token,
   });
   const review = await f.shop.client.query(api.humanReviews.get, { receiptId: f.receiptId });
   expect(review?.suggestedDraft).toContain("communiquer son numéro");
@@ -288,12 +296,12 @@ test("creates a visible alert before AI/classification and hands off after class
   expect(await f.t.run((ctx) => ctx.db.query("supportMessages").take(10))).toHaveLength(1);
 });
 
-test("human support prompts use the shop locale and suppress drafts until it is known", async () => {
+test("human support suppresses a draft without customer language and ignores the shop locale", async () => {
   const f = await fixture("sav", true, "Where is my order?", "es-MX");
   const input = await context(f);
   expect(JSON.parse(input.prompt)).toMatchObject({ replyLocale: "es-MX" });
 
-  await f.t.run((ctx) => ctx.db.patch(f.connectionId, { primaryLocale: undefined }));
+  model.mockResolvedValueOnce({ ...proposal, customerLocale: undefined });
   await f.t.action(internal.humanReviewProcessing.process, {
     receiptId: f.receiptId,
     token: f.token,
@@ -466,6 +474,10 @@ test("ambiguous or mismatched identities never expose another order to the model
   const ids = await seedOrder(f, "different@example.com");
   expect((await context(f)).warnings).toContain("identity_mismatch");
   expect(JSON.parse((await context(f)).prompt).cachedOrder).toBeNull();
+  await f.t.action(internal.humanReviewProcessing.process, {
+    receiptId: f.receiptId,
+    token: f.token,
+  });
   const draft = await f.shop.client.query(api.humanReviews.get, { receiptId: f.receiptId });
   expect(draft?.suggestedDraft).toContain("confirmer l’adresse email");
   expect(draft?.suggestedDraft).not.toContain("different@example.com");
@@ -695,5 +707,95 @@ test("a cache refresh with unchanged facts does not make the proposal stale", as
   });
   expect((await f.shop.client.query(api.humanReviews.get, { receiptId: f.receiptId }))?.stale).toBe(
     false,
+  );
+});
+
+test("shop policy and human confirmation drive the selected ticket step", async () => {
+  const f = await fixture();
+  const other = await workspace(f.t, "other");
+  await expect(
+    other.client.query(api.savPlaybook.settings, { shopId: f.shop.shopId }),
+  ).rejects.toThrow();
+  await f.shop.client.mutation(api.savPlaybook.saveProfile, {
+    shopId: f.shop.shopId,
+    profile: { ...defaultSavProfile, stalledDays: 10 },
+  });
+  const settings = await f.shop.client.query(api.savPlaybook.settings, { shopId: f.shop.shopId });
+  const procedure = settings.procedures.find((item) => item.id === "stalled_parcel");
+  if (!procedure) throw new Error("Missing procedure");
+  await f.shop.client.mutation(api.savPlaybook.saveProcedure, {
+    shopId: f.shop.shopId,
+    procedure: {
+      id: procedure.id,
+      enabled: true,
+      steps: procedure.steps.map(({ id, instructions, template }) => ({
+        id,
+        instructions,
+        template: id === "refunded" ? "Exemple personnalisé" : template,
+      })),
+    },
+  });
+  const args = {
+    receiptId: f.receiptId,
+    procedureId: "stalled_parcel",
+    stepId: "refunded",
+    expectedRevision: 0,
+  };
+  await expect(
+    f.shop.client.mutation(api.savPlaybook.setStep, { ...args, confirmed: false }),
+  ).rejects.toThrow("SavStepUnavailable");
+  await f.shop.client.mutation(api.savPlaybook.setStep, { ...args, confirmed: true });
+  await expect(
+    f.shop.client.mutation(api.savPlaybook.setStep, { ...args, confirmed: true }),
+  ).rejects.toThrow("SavStepChanged");
+  expect(JSON.parse((await context(f)).prompt).playbook).toMatchObject({
+    profile: { stalledDays: 10 },
+    selectedStep: {
+      template: "Exemple personnalisé",
+      verifiedAction: "J’ai vérifié la rupture de stock et le remboursement.",
+    },
+  });
+  expect((await current(f))?.humanReview?.job?.token).not.toBe(f.token);
+});
+
+test("ticket activity distinguishes separate human accounts from AI and protects the workspace", async () => {
+  const f = await fixture();
+  const colleague = await workspace(f.t, "nico");
+  const outsider = await workspace(f.t, "outsider");
+  await f.t.run(async (ctx) => {
+    await ctx.db.patch(f.shop.profileId, { name: "Clément" });
+    await ctx.db.patch(colleague.profileId, { name: "Nico" });
+    await ctx.db.insert("memberships", {
+      organizationId: f.shop.organizationId,
+      profileId: colleague.profileId,
+      role: "agent",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+  });
+  const receiptId = f.receiptId;
+  await f.t.action(internal.humanReviewProcessing.process, { receiptId, token: f.token });
+  vi.advanceTimersByTime(1);
+  await f.shop.client.mutation(api.humanReviews.setStatus, { receiptId, status: "in_progress" });
+  vi.advanceTimersByTime(1);
+  await colleague.client.mutation(api.humanReviews.saveDraft, {
+    receiptId,
+    draft: "Réponse préparée.",
+  });
+  vi.advanceTimersByTime(1);
+  await colleague.client.mutation(api.humanReviews.setStatus, { receiptId, status: "resolved" });
+  const events = await f.shop.client.query(api.ticketActivity.list, { receiptId });
+  expect(
+    events.filter((event) =>
+      ["draft_generated", "status_changed", "draft_edited"].includes(event.action),
+    ),
+  ).toMatchObject([
+    { action: "status_changed", actor: { type: "human", name: "Nico" }, detail: "Traité" },
+    { action: "draft_edited", actor: { type: "human", name: "Nico" } },
+    { action: "status_changed", actor: { type: "human", name: "Clément" }, detail: "En cours" },
+    { action: "draft_generated", actor: { type: "ai" } },
+  ]);
+  await expect(outsider.client.query(api.ticketActivity.list, { receiptId })).rejects.toThrow(
+    "Forbidden",
   );
 });

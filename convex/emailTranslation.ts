@@ -9,6 +9,7 @@ import { messageText, translationTarget } from "./emailConversations";
 import { requireShopMembership } from "./lib/authorization";
 import { clipEmailText, emailBodyText } from "./lib/emailTranslationPolicy";
 import { TRIAGE_MODEL } from "./lib/emailTriagePolicy";
+import { aiActor, recordTicketActivity } from "./lib/ticketActivity";
 
 export const claim = internalMutation({
   args: { id: translationTarget },
@@ -58,10 +59,15 @@ export const complete = internalMutation({
   returns: v.null(),
   handler: async (ctx, { id, retryAt, text, subject, originalBody }) => {
     const row = await ctx.db.get(id);
-    if (row?.translation?.state === "pending" && row.translation.retryAt === retryAt)
+    if (row?.translation?.state === "pending" && row.translation.retryAt === retryAt) {
       await ctx.db.patch(id, {
         translation: text === null ? { state: "original" } : { state: "translated", text, subject },
       });
+      if (text !== null && row.receiptId) {
+        const receipt = await ctx.db.get(row.receiptId);
+        if (receipt) await recordTicketActivity(ctx, receipt, "translation", aiActor);
+      }
+    }
     const messageId = ctx.db.normalizeId("supportMessages", id);
     if (
       messageId &&

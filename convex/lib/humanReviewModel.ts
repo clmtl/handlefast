@@ -42,8 +42,10 @@ export async function prepareHumanReview(
           .string()
           .max(4000)
           .describe(
-            "Brouillon à valider dans la langue replyLocale de la boutique ; vide si elle manque ou si le contexte est insuffisant.",
+            "Brouillon à valider dans langueClient, ou vide lorsque la langue ou le contexte est insuffisant.",
           ),
+        langueClient: z.string().max(64).nullable(),
+        procedureId: z.string().max(50).nullable(),
         informationsManquantesEnFrancais: z.array(z.string().max(200)).max(8),
         confidence: z.number().min(0).max(1),
       }),
@@ -74,6 +76,8 @@ export async function prepareHumanReview(
       draftReply: result.object.brouillonLangueBoutique,
       missingInformation: result.object.informationsManquantesEnFrancais,
       confidence: result.object.confidence,
+      customerLocale: result.object.langueClient,
+      procedureId: result.object.procedureId,
     },
     warnings,
   );

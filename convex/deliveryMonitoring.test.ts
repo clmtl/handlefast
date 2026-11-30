@@ -494,7 +494,7 @@ test("promises use effective rules and retain the original deadline across confi
       )
       .unique(),
   );
-  expect(newer?.promise.maxDays).toBe(10);
+  expect(newer?.promise?.maxDays).toBe(10);
 });
 
 test.each([
@@ -934,4 +934,84 @@ test("accepted history retains the actual recipient when the order email later c
     paginationOpts: { cursor: null, numItems: 10 },
   });
   expect(page.page[0].email).toBe("client@example.com");
+});
+
+test("a newly observed pickup is drafted in the checkout language, deduplicated and owner-approved", async () => {
+  const f = await fixture();
+  const settings = await f.shop.client.query(api.savPlaybook.settings, { shopId: f.shop.shopId });
+  const procedure = settings.procedures.find((item) => item.id === "notify_pickup");
+  if (!procedure) throw new Error("Missing notification");
+  await f.shop.client.mutation(api.savPlaybook.saveProcedure, {
+    shopId: f.shop.shopId,
+    procedure: {
+      id: procedure.id,
+      enabled: true,
+      notificationMode: "review",
+      steps: procedure.steps.map(({ id, instructions, template }) => ({
+        id,
+        instructions,
+        template,
+      })),
+    },
+  });
+  const now = Date.now();
+  await f.t.run(async (ctx) => {
+    await ctx.db.patch(f.orderId, {
+      customerLocale: "it-IT",
+      customerStatusUrl: "https://example.com/order/status",
+    });
+    await ctx.db.insert("orderShipments", {
+      shopId: f.shop.shopId,
+      organizationId: f.shop.organizationId,
+      orderId: f.orderId,
+      connectionId: f.connectionId,
+      generation: "g1",
+      number: "TEST-TRACKING",
+      company: "Test",
+      fulfillmentId: "gid://shopify/Fulfillment/2",
+      carrier: 100001,
+      registered: true,
+      active: true,
+      status: "InTransit",
+      events: [],
+      nextAttemptAt: now + DAY,
+    });
+  });
+  const update = {
+    status: "AvailableForPickup",
+    number: "TEST-TRACKING",
+    carrier: 100001,
+    eventAt: now,
+    events: [{ time: now, description: "Available for pickup", location: "" }],
+  };
+  await f.t.mutation(internal.orderTracking.apply, { update, cursor: null });
+  await f.t.mutation(internal.orderTracking.apply, { update, cursor: null });
+  const args = { shopId: f.shop.shopId, scenario: "notify_pickup" as const };
+  const rows = await f.shop.client.query(api.trackingNotices.list, args);
+  expect(rows).toHaveLength(1);
+  const [{ id }] = rows;
+  const draft = await f.t.mutation(internal.trackingNotices.claimDraft, { id });
+  if (!draft) throw new Error("Missing draft claim");
+  expect(JSON.parse(draft.prompt)).toMatchObject({ locale: "it-IT" });
+  expect(draft.prompt).not.toContain("https://example.com/order/status");
+  await f.t.mutation(internal.trackingNotices.finishDraft, {
+    id,
+    token: draft.token,
+    contextKey: draft.contextKey,
+    mail: {
+      subject: "Pacco disponibile",
+      text: "Ritiri il pacco con {{TRACKING_NUMBER}}. {{ORDER_STATUS_URL}}",
+    },
+  });
+  expect(await f.t.mutation(internal.deliveryMonitoring.claimSend, { id })).toBeNull();
+  const [ready] = await f.shop.client.query(api.trackingNotices.list, args);
+  expect(ready).toMatchObject({ canApprove: true, subject: "Pacco disponibile" });
+  await f.shop.client.mutation(api.deliveryMonitoring.approve, {
+    id,
+    to: ready.to ?? "",
+    text: ready.text ?? "",
+  });
+  expect(
+    (await f.t.mutation(internal.deliveryMonitoring.claimSend, { id }))?.payload.text,
+  ).toContain("Ritiri il pacco con TEST-TRACKING. https://example.com/order/status");
 });

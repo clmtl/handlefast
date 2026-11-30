@@ -14,7 +14,7 @@ import {
   type Priority,
   priorities,
 } from "../../convex/lib/emailClassificationPolicy";
-import { supportedEmailLanguage } from "../../convex/lib/shopLanguage";
+import { AttributionBadge } from "./attribution-badge";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader } from "./ui/card";
@@ -33,7 +33,6 @@ const button =
 
 export function AutomaticReplySettings({ shopId }: { shopId: Id<"shops"> }) {
   const settings = useQuery(api.automaticReplySettings.get, { shopId });
-  const shopify = useQuery(api.shopifyConnection.status, { shopId });
   const save = useMutation(api.automaticReplySettings.save);
   const saveSignature = useMutation(api.automaticReplySettings.saveSignature);
   const [editing, setEditing] = useState(false);
@@ -43,10 +42,9 @@ export function AutomaticReplySettings({ shopId }: { shopId: Id<"shops"> }) {
   const [draft, setDraft] = useState<ReplyRule[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  if (!settings || !shopify) return <Skeleton className="h-48 w-full" />;
+  if (!settings) return <Skeleton className="h-48 w-full" />;
   const { enabled, rules, configured, canManage, approvalRequired } = settings;
-  const language = supportedEmailLanguage(shopify?.primaryLocale);
-  const active = !approvalRequired && enabled && configured && Boolean(language);
+  const active = !approvalRequired && enabled && configured;
   const categoriesWithRules = Object.entries(categories).filter(([category]) =>
     rules.some((rule) => rule.category === category),
   );
@@ -134,9 +132,7 @@ export function AutomaticReplySettings({ shopId }: { shopId: Id<"shops"> }) {
               <p className="text-sm text-muted-foreground">
                 {approvalRequired
                   ? "Chaque réponse doit être validée avant son envoi."
-                  : language
-                    ? "Les réponses utilisent la langue principale de la boutique Shopify."
-                    : "Les envois attendent une langue Shopify prise en charge."}
+                  : "Les messages utilisent la langue du client. Les cas qui nécessitent une vérification sont transmis à l’équipe."}
               </p>
             </div>
           </div>
@@ -150,9 +146,7 @@ export function AutomaticReplySettings({ shopId }: { shopId: Id<"shops"> }) {
                 ? "Actif"
                 : !enabled
                   ? "En pause"
-                  : !configured
-                    ? "Service indisponible"
-                    : "Langue indisponible"}
+                  : "Service indisponible"}
           </Badge>
         </CardHeader>
         {canManage && !approvalRequired && (
@@ -340,6 +334,7 @@ export function AutomaticReplyPanel({
         {autoReplyStatuses[reply.status]}
         {reply.sentAt ? ` · ${new Date(reply.sentAt).toLocaleString("fr-FR")}` : ""}
       </p>
+      {reply.status === "sent" && <AttributionBadge actor={reply.actor} kind="reply" />}
       {reply.status === "sent" && (
         <p className="mt-2 text-xs text-muted-foreground">
           Le service d’envoi a accepté la réponse. La réception dans la boîte du destinataire n’est

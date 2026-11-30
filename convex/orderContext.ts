@@ -15,13 +15,19 @@ import {
   shipmentFields,
 } from "./lib/commerceModel";
 import { ORDERS_QUERY, parseOrders, shopifyGraphql } from "./lib/commerceProviders";
+import { humanActor, recordTicketActivity } from "./lib/ticketActivity";
 import { accessToken, persistOrder } from "./shopifySync";
 
+const { customerStatusUrl: _privateStatusUrl, ...orderViewFields } = orderFields;
 const orderDoc = v.object({
   _id: v.id("shopifyOrders"),
   _creationTime: v.number(),
-  ...orderFields,
+  ...orderViewFields,
 });
+function orderView({ customerStatusUrl: _privateStatusUrl, ...order }: Doc<"shopifyOrders">) {
+  return order;
+}
+
 const shipmentDoc = v.object({
   _id: v.id("orderShipments"),
   _creationTime: v.number(),
@@ -68,7 +74,14 @@ export const forEmail = query({
       .unique();
     if (!message?.conversationId) return null;
     const cached = await cachedOrderContext(ctx, receipt, message);
-    return cached ? { ...cached, canEdit: membership.role !== "viewer" } : null;
+    return cached
+      ? {
+          ...cached,
+          selected: cached.selected ? orderView(cached.selected) : null,
+          candidates: cached.candidates.map(orderView),
+          canEdit: membership.role !== "viewer",
+        }
+      : null;
   },
 });
 export const link = mutation({
@@ -97,7 +110,16 @@ export const link = mutation({
       .withIndex("by_receiptId", (q) => q.eq("receiptId", args.receiptId))
       .unique();
     if (args.reset) {
-      if (current) await ctx.db.delete(current._id);
+      if (current) {
+        await ctx.db.delete(current._id);
+        await recordTicketActivity(
+          ctx,
+          receipt,
+          "order_linked",
+          humanActor(profile._id),
+          "Association automatique rétablie",
+        );
+      }
       return null;
     }
     const value = {
@@ -109,6 +131,13 @@ export const link = mutation({
     };
     if (current) await ctx.db.replace(current._id, value);
     else await ctx.db.insert("orderLinks", value);
+    await recordTicketActivity(
+      ctx,
+      receipt,
+      "order_linked",
+      humanActor(profile._id),
+      args.orderId ? "Commande associée manuellement" : "Commande dissociée",
+    );
     return null;
   },
 });
@@ -143,7 +172,10 @@ export const authorizeLookup = internalMutation({
 export const lookup = action({
   args: { receiptId: v.id("emailReceipts"), name: v.optional(v.string()) },
   returns: v.object({ orders: v.array(orderDoc), hasMore: v.boolean() }),
-  handler: async (ctx, args): Promise<{ orders: Doc<"shopifyOrders">[]; hasMore: boolean }> => {
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{ orders: ReturnType<typeof orderView>[]; hasMore: boolean }> => {
     const name = args.name?.trim().replace(/^#/, "");
     if (name && !/^[a-z0-9-]{1,40}$/i.test(name)) throw new ConvexError("InvalidOrderNumber");
     const { connection, email } = await ctx.runMutation(internal.orderContext.authorizeLookup, {
@@ -193,7 +225,7 @@ export const saveLookup = internalMutation({
       if (auth.receipt.shopId !== row.shopId || auth.membership.role === "viewer")
         throw new ConvexError("Forbidden");
     }
-    const result: Doc<"shopifyOrders">[] = [];
+    const result: ReturnType<typeof orderView>[] = [];
     for (const order of args.orders) {
       if (order.placedAt < Date.now() - 365 * 86_400_000) continue;
       const id = await persistOrder(ctx, row, order);
@@ -204,7 +236,7 @@ export const saveLookup = internalMutation({
       for (const shipment of shipments)
         if (shipment.active) await ctx.db.patch(shipment._id, { nextAttemptAt: Date.now() });
       const saved = await ctx.db.get(id);
-      if (saved) result.push(saved);
+      if (saved) result.push(orderView(saved));
     }
     return result;
   },
