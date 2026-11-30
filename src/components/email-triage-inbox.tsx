@@ -190,16 +190,10 @@ function TriageList({
                 <span className="mt-0.5 block truncate text-xs text-muted-foreground">
                   {email.from}
                 </span>
-                {email.replyBy ? (
+                {email.replyBy && (
                   <span className="mt-1 inline-block">
                     <AttributionBadge actor={email.replyBy} kind="reply" />
                   </span>
-                ) : (
-                  (email.triagedByAi || email.classification?.source === "ai") && (
-                    <span className="mt-1 inline-block">
-                      <AttributionBadge actor={{ type: "ai" }} />
-                    </span>
-                  )
                 )}
                 {email.snippet && (
                   <span className="mt-1 block truncate text-sm text-muted-foreground">
