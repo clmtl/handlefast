@@ -4,7 +4,13 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { signSupportReply } from "../../convex/lib/automaticReplyPolicy";
-import { reviewWarnings } from "../../convex/lib/humanReviewPolicy";
+import {
+  type PostReplyStatus,
+  REVIEW_VERSION,
+  reviewStatuses,
+  reviewWarnings,
+  suggestedStatus,
+} from "../../convex/lib/humanReviewPolicy";
 import { AttributionBadge } from "./attribution-badge";
 import { Button } from "./ui/button";
 import {
@@ -15,11 +21,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "./ui/dialog";
+import { NativeSelect, NativeSelectOption } from "./ui/native-select";
 
 export function HumanReviewPanel({ receiptId }: { receiptId: Id<"emailReceipts"> }) {
   const value = useQuery(api.humanReviews.get, { receiptId });
   const setStatus = useMutation(api.humanReviews.setStatus);
   const request = useMutation(api.humanReviews.request);
+  const refresh = useMutation(api.humanReviews.refreshIfNeeded);
   const saveDraft = useMutation(api.humanReviews.saveDraft);
   const approve = useMutation(api.automaticReplies.approveManual);
   const [editing, setEditing] = useState(false);
@@ -29,11 +37,27 @@ export function HumanReviewPanel({ receiptId }: { receiptId: Id<"emailReceipts">
     to: string;
     text: string;
     workflowRevision?: number;
+    ticketStatusAfterReply: PostReplyStatus;
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const editor = useRef<HTMLTextAreaElement>(null);
+  const refreshed = useRef(false);
+  const existingReview = value?.review;
+  useEffect(() => {
+    if (
+      !value?.canManage ||
+      !existingReview ||
+      existingReview.job ||
+      refreshed.current ||
+      (!value.stale && (existingReview.proposal?.version ?? 0) >= REVIEW_VERSION) ||
+      existingReview.status === "resolved"
+    )
+      return;
+    refreshed.current = true;
+    void refresh({ receiptId }).catch(() => undefined);
+  }, [existingReview, receiptId, refresh, value?.canManage, value?.stale]);
 
   useEffect(() => {
     if (editing) editor.current?.focus();
@@ -63,14 +87,26 @@ export function HumanReviewPanel({ receiptId }: { receiptId: Id<"emailReceipts">
     sendTarget,
     draftLanguageMatches,
     suggestedDraft,
+    suggestedStepPending,
     signatureName,
     workflowRevision,
     stale,
   } = value;
   const resolved = review.status === "resolved";
   const waiting = review.status === "waiting_customer";
-  const proposal = draftLanguageMatches ? review.proposal?.draftReply : undefined;
+  const proposal =
+    draftLanguageMatches && !suggestedStepPending ? review.proposal?.draftReply : undefined;
   const draft = text ?? review.editedDraft ?? proposal ?? suggestedDraft ?? "";
+  const recommendation = !stale && !review.job ? review.proposal?.recommendation : undefined;
+  const proposedStatus = suggestedStatus(recommendation?.action);
+  const statusToValidate =
+    proposedStatus && proposedStatus !== review.status ? proposedStatus : undefined;
+  const suggestedActions = {
+    reply: "Réponse à préparer",
+    team: "L’équipe doit agir",
+    wait_customer: "Réponse du client attendue",
+    resolve: "Clôture suggérée",
+  };
 
   return (
     <section aria-label="Actions sur la conversation" className="rounded-xl border bg-card p-4">
@@ -125,6 +161,40 @@ export function HumanReviewPanel({ receiptId }: { receiptId: Id<"emailReceipts">
           </Button>
         )}
       </div>
+      {recommendation && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-muted/50 px-3 py-2 text-sm">
+          <AttributionBadge actor={{ type: "ai" }} kind="generated" />
+          <span className="font-medium">{suggestedActions[recommendation.action]}</span>
+          {suggestedStepPending && recommendation.action === "reply" && (
+            <span className="text-muted-foreground">Valide l’étape proposée dans Process SAV.</span>
+          )}
+          {canManage && statusToValidate && review.generatedAt && (
+            <Button
+              size="sm"
+              variant="outline"
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void perform(
+                  () =>
+                    setStatus({
+                      receiptId,
+                      status: statusToValidate,
+                      expectedProposalAt: review.generatedAt,
+                    }),
+                  "La proposition a changé. Vérifie le ticket avant de valider.",
+                )
+              }
+            >
+              {statusToValidate === "waiting_customer"
+                ? "Valider l’attente client"
+                : statusToValidate === "resolved"
+                  ? "Valider la clôture"
+                  : "Valider la prise en charge"}
+            </Button>
+          )}
+        </div>
+      )}
       {review.proposal && !stale && (
         <details className="mt-3 text-sm">
           <summary className="cursor-pointer font-medium">
@@ -203,7 +273,12 @@ export function HumanReviewPanel({ receiptId }: { receiptId: Id<"emailReceipts">
                     return;
                   }
                   setError("");
-                  setApproval({ ...sendTarget, text: signed, workflowRevision });
+                  setApproval({
+                    ...sendTarget,
+                    text: signed,
+                    workflowRevision,
+                    ticketStatusAfterReply: recommendation?.afterReply ?? "in_progress",
+                  });
                 }}
               >
                 Vérifier l’envoi
@@ -259,6 +334,26 @@ export function HumanReviewPanel({ receiptId }: { receiptId: Id<"emailReceipts">
             <p className="text-sm text-destructive" role="alert">
               {error}
             </p>
+          )}
+          {approval && (
+            <div className="space-y-1.5">
+              <p className="text-sm font-medium">Statut après l’envoi</p>
+              <NativeSelect
+                aria-label="Statut après l’envoi"
+                value={approval.ticketStatusAfterReply}
+                disabled={busy}
+                onChange={(event) => {
+                  const status = event.target.value as PostReplyStatus;
+                  setApproval({ ...approval, ticketStatusAfterReply: status });
+                }}
+              >
+                {(["waiting_customer", "in_progress", "resolved"] as const).map((status) => (
+                  <NativeSelectOption key={status} value={status}>
+                    {reviewStatuses[status]}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
           )}
           <DialogFooter>
             <Button

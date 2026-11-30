@@ -46,6 +46,9 @@ export async function prepareHumanReview(
           ),
         langueClient: z.string().max(64).nullable(),
         procedureId: z.string().max(50).nullable(),
+        stepId: z.string().max(50).nullable(),
+        nextAction: z.enum(["reply", "team", "wait_customer", "resolve"]).nullable(),
+        afterReply: z.enum(["waiting_customer", "in_progress", "resolved"]).nullable(),
         informationsManquantesEnFrancais: z.array(z.string().max(200)).max(8),
         confidence: z.number().min(0).max(1),
       }),
@@ -78,6 +81,13 @@ export async function prepareHumanReview(
       confidence: result.object.confidence,
       customerLocale: result.object.langueClient,
       procedureId: result.object.procedureId,
+      recommendation: result.object.nextAction
+        ? {
+            action: result.object.nextAction,
+            stepId: result.object.stepId ?? undefined,
+            afterReply: result.object.afterReply ?? undefined,
+          }
+        : undefined,
     },
     warnings,
   );

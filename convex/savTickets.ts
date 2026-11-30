@@ -1,6 +1,8 @@
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { type PostReplyStatus, reviewStatuses } from "./lib/humanReviewPolicy";
+import { humanActor, recordTicketActivity } from "./lib/ticketActivity";
 
 export async function latestSavReceipt(
   ctx: QueryCtx | MutationCtx,
@@ -57,19 +59,32 @@ export async function refreshTicket(
   return latest;
 }
 
-export async function markTicketAnswered(ctx: MutationCtx, receipt: Doc<"emailReceipts">) {
+export async function markTicketAnswered(
+  ctx: MutationCtx,
+  receipt: Doc<"emailReceipts">,
+  status: PostReplyStatus = "waiting_customer",
+  approvedBy?: Id<"profiles">,
+) {
   if (receipt.triage?.bucket !== "sav" || receipt.expiresAt <= Date.now()) return;
   const now = Date.now();
   const review = receipt.humanReview;
   await ctx.db.patch(receipt._id, {
     humanReview: {
-      status: "waiting_customer",
+      status,
       reason: review?.reason ?? "auto_reply_disabled",
       createdAt: review?.createdAt ?? now,
       updatedAt: now,
-      updatedBy: review?.updatedBy,
+      updatedBy: approvedBy ?? review?.updatedBy,
     },
   });
+  if (approvedBy && status !== review?.status)
+    await recordTicketActivity(
+      ctx,
+      receipt,
+      "status_changed",
+      humanActor(approvedBy),
+      reviewStatuses[status],
+    );
 }
 
 export const backfill = internalMutation({

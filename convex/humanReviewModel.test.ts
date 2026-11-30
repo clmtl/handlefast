@@ -28,6 +28,9 @@ test("human assistance always requests gpt-6-luna, strict bounded output, no too
                 brouillonLangueBoutique: "Hallo, wir prüfen Ihre Anfrage.",
                 langueClient: "de-AT",
                 procedureId: "return_request",
+                stepId: "intake",
+                nextAction: "reply",
+                afterReply: "waiting_customer",
                 informationsManquantesEnFrancais: ["Référence de commande"],
                 confidence: 0.95,
               }),
@@ -53,6 +56,7 @@ test("human assistance always requests gpt-6-luna, strict bounded output, no too
     warnings: ["missing_order"],
     customerLocale: "de-AT",
     procedureId: "return_request",
+    recommendation: { stepId: "intake", action: "reply", afterReply: "waiting_customer" },
     draftReply: "Hallo, wir prüfen Ihre Anfrage.",
   });
   expect(request).toMatchObject({

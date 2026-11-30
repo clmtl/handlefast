@@ -788,6 +788,19 @@ test("replies to per-response aliases stay in the same conversation and respect 
     token: claim?.token ?? "",
     providerId: "provider-test",
   });
+  await f.t.run((ctx) =>
+    ctx.db.patch(r.conversationId, {
+      savWorkflow: {
+        procedureId: "returned_to_sender",
+        stepId: "address",
+        receiptId: f.receiptId,
+        confirmed: false,
+        revision: 1,
+        updatedAt: Date.now(),
+        updatedBy: f.shop.profileId,
+      },
+    }),
+  );
   const now = Date.now() + 1;
   const original = await receipt(f);
   if (!original) throw new Error("Missing receipt");
@@ -845,7 +858,21 @@ test("replies to per-response aliases stay in the same conversation and respect 
         .unique(),
     ),
   ).toBeNull();
-  expect((await f.t.run((ctx) => ctx.db.get(receiptId)))?.humanReview?.status).toBe("open");
+  const review = (await f.t.run((ctx) => ctx.db.get(receiptId)))?.humanReview;
+  expect(review?.status).toBe("open");
+  const analysis = await f.t.mutation(internal.humanReviews.claim, {
+    receiptId,
+    token: review?.job?.token ?? "",
+  });
+  const context = JSON.parse(analysis?.prompt ?? "{}");
+  expect(context.playbook).toMatchObject({
+    selectedStep: null,
+    previousStep: { procedureId: "returned_to_sender", id: "address" },
+  });
+  expect(context.history).toContainEqual(expect.objectContaining({ direction: "outbound" }));
+  expect(context.playbook.candidates).toContainEqual(
+    expect.objectContaining({ id: "returned_to_sender" }),
+  );
 });
 
 test("ordinary words following commande are not mistaken for an existing reference", () => {
@@ -1024,4 +1051,35 @@ test("a provider-accepted AI reply is attributed once in the ticket and transcri
     includeOlder: false,
   });
   expect(transcript.find((item) => item.id === reply._id)).toMatchObject({ actor: { type: "ai" } });
+});
+
+test("the approved post-send status keeps a supplier investigation assigned to the team", async () => {
+  const f = await fixture();
+  vi.stubEnv("REQUIRE_EMAIL_APPROVAL", "true");
+  await f.shop.client.mutation(api.automaticReplies.cancel, { receiptId: f.receiptId });
+  const review = await f.shop.client.query(api.humanReviews.get, { receiptId: f.receiptId });
+  if (!review?.sendTarget) throw new Error("Missing send target");
+  await f.shop.client.mutation(api.automaticReplies.approveManual, {
+    receiptId: f.receiptId,
+    ...review.sendTarget,
+    text: "Nous vérifions actuellement auprès du transporteur.",
+    ticketStatusAfterReply: "in_progress",
+  });
+  const queued = await row(f);
+  if (!queued) throw new Error("Missing queued reply");
+  const input = await f.t.mutation(internal.automaticReplies.claimSend, { id: queued._id });
+  if (!input) throw new Error("Missing send claim");
+  expect((await receipt(f))?.humanReview?.status).not.toBe("in_progress");
+  await f.t.mutation(internal.automaticReplies.sent, {
+    id: queued._id,
+    token: input.token,
+    providerId: "accepted",
+  });
+  expect((await receipt(f))?.humanReview).toMatchObject({
+    status: "in_progress",
+    job: expect.any(Object),
+  });
+  expect(
+    (await f.shop.client.query(api.humanReviews.get, { receiptId: f.receiptId }))?.sendTarget,
+  ).toBeNull();
 });

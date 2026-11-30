@@ -1,6 +1,7 @@
 import { type Infer, v } from "convex/values";
 import { type Category, categoryValidator, priorityValidator } from "./emailClassificationPolicy";
 import { translation } from "./emailTranslationPolicy";
+import { postReplyStatus } from "./humanReviewPolicy";
 
 export const AUTO_REPLY_MODEL = "gpt-6-luna";
 export const AUTO_REPLY_WINDOW = 2 * 3600_000;
@@ -94,6 +95,7 @@ export const automaticReplyFields = {
   attempts: v.number(),
   approvedBy: v.optional(v.id("profiles")),
   generatedDraft: v.optional(v.boolean()),
+  ticketStatusAfterReply: v.optional(postReplyStatus),
   workflowRevision: v.optional(v.number()),
   acceptanceUncertain: v.optional(v.boolean()),
   token: v.optional(v.string()),
