@@ -93,6 +93,7 @@ export const automaticReplyFields = {
   nextAttemptAt: v.number(),
   attempts: v.number(),
   approvedBy: v.optional(v.id("profiles")),
+  generatedDraft: v.optional(v.boolean()),
   workflowRevision: v.optional(v.number()),
   acceptanceUncertain: v.optional(v.boolean()),
   token: v.optional(v.string()),

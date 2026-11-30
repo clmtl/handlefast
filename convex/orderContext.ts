@@ -15,6 +15,7 @@ import {
   shipmentFields,
 } from "./lib/commerceModel";
 import { ORDERS_QUERY, parseOrders, shopifyGraphql } from "./lib/commerceProviders";
+import { humanActor, recordTicketActivity } from "./lib/ticketActivity";
 import { accessToken, persistOrder } from "./shopifySync";
 
 const { customerStatusUrl: _privateStatusUrl, ...orderViewFields } = orderFields;
@@ -109,7 +110,16 @@ export const link = mutation({
       .withIndex("by_receiptId", (q) => q.eq("receiptId", args.receiptId))
       .unique();
     if (args.reset) {
-      if (current) await ctx.db.delete(current._id);
+      if (current) {
+        await ctx.db.delete(current._id);
+        await recordTicketActivity(
+          ctx,
+          receipt,
+          "order_linked",
+          humanActor(profile._id),
+          "Association automatique rétablie",
+        );
+      }
       return null;
     }
     const value = {
@@ -121,6 +131,13 @@ export const link = mutation({
     };
     if (current) await ctx.db.replace(current._id, value);
     else await ctx.db.insert("orderLinks", value);
+    await recordTicketActivity(
+      ctx,
+      receipt,
+      "order_linked",
+      humanActor(profile._id),
+      args.orderId ? "Commande associée manuellement" : "Commande dissociée",
+    );
     return null;
   },
 });

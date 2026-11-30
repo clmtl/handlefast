@@ -5,6 +5,7 @@ import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { deliveryReasons, noticeStatuses } from "../../convex/lib/deliveryPolicy";
 import type { trackingScenario } from "../../convex/lib/savPlaybook";
+import { AttributionBadge } from "./attribution-badge";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -57,6 +58,8 @@ export function TrackingNoticeList({
             <li key={row.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
               <div>
                 <p className="text-sm font-medium">{row.orderName}</p>
+                {row.text && <AttributionBadge actor={{ type: "ai" }} kind="generated" />}
+                {row.sentBy && <AttributionBadge actor={row.sentBy} />}
                 <p className="text-xs text-muted-foreground">
                   {row.status === "none" || row.status === "failed"
                     ? deliveryReasons[row.reason]

@@ -14,6 +14,7 @@ import {
   type Priority,
   priorities,
 } from "../../convex/lib/emailClassificationPolicy";
+import { AttributionBadge } from "./attribution-badge";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader } from "./ui/card";
@@ -333,6 +334,7 @@ export function AutomaticReplyPanel({
         {autoReplyStatuses[reply.status]}
         {reply.sentAt ? ` · ${new Date(reply.sentAt).toLocaleString("fr-FR")}` : ""}
       </p>
+      {reply.status === "sent" && <AttributionBadge actor={reply.actor} kind="reply" />}
       {reply.status === "sent" && (
         <p className="mt-2 text-xs text-muted-foreground">
           Le service d’envoi a accepté la réponse. La réception dans la boîte du destinataire n’est

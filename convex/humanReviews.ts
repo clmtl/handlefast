@@ -18,11 +18,13 @@ import {
   REVIEW_TIMEOUT,
   reviewFallback,
   reviewStatus,
-  type reviewStatuses,
+  reviewStatuses,
   warningValidator,
 } from "./lib/humanReviewPolicy";
 import { manualReplyTarget } from "./lib/manualReply";
 import { supportedEmailLanguage } from "./lib/shopLanguage";
+
+import { aiActor, humanActor, recordTicketActivity } from "./lib/ticketActivity";
 
 function blocksReview(reply: Doc<"automaticReplies"> | null, workflowRevision?: number) {
   return Boolean(
@@ -105,6 +107,8 @@ export const request = mutation({
       await ctx.db.patch(receiptId, {
         humanReview: { ...receipt.humanReview, updatedBy: profile._id, updatedAt: Date.now() },
       });
+    if (receipt?.humanReview?.job)
+      await recordTicketActivity(ctx, receipt, "generation_requested", humanActor(profile._id));
     return null;
   },
 });
@@ -115,6 +119,7 @@ export const setStatus = mutation({
   handler: async (ctx, { receiptId, status }) => {
     const { receipt, profile } = await editableReview(ctx, receiptId);
     if (!receipt.humanReview) throw new ConvexError("ReviewUnavailable");
+    if (receipt.humanReview.status === status) return null;
     await ctx.db.patch(receiptId, {
       humanReview: {
         ...receipt.humanReview,
@@ -123,6 +128,13 @@ export const setStatus = mutation({
         updatedBy: profile._id,
       },
     });
+    await recordTicketActivity(
+      ctx,
+      receipt,
+      "status_changed",
+      humanActor(profile._id),
+      reviewStatuses[status],
+    );
     return null;
   },
 });
@@ -142,6 +154,7 @@ export const saveDraft = mutation({
         draftUpdatedBy: profile._id,
       },
     });
+    await recordTicketActivity(ctx, receipt, "draft_edited", humanActor(profile._id));
     return null;
   },
 });
@@ -426,6 +439,16 @@ export const complete = internalMutation({
       contextKey,
       currentContext ? proposal.customerLocale : undefined,
     );
+    if (currentContext && proposal.source === "ai")
+      await recordTicketActivity(
+        ctx,
+        receipt,
+        "draft_generated",
+        aiActor,
+        proposal.draftReply && proposal.customerLocale
+          ? `Brouillon · ${proposal.customerLocale}`
+          : "Résumé et proposition",
+      );
     return null;
   },
 });

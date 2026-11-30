@@ -13,6 +13,7 @@ import {
   resolveInboundEmailRoute,
 } from "./lib/inboundEmailRoutes";
 import { shopifyContactAddress } from "./lib/shopifyContact";
+import { aiActor, recordTicketActivity, triageLabels } from "./lib/ticketActivity";
 import { latestSavReceipt, refreshTicket } from "./savTickets";
 
 const maxBodyLength = 12_000;
@@ -280,6 +281,8 @@ export const ingestFromWorker = internalMutation({
           ? { triage: decision, automaticTriage: args.triage, triageUpdatedAt: now }
           : {}),
       });
+      if (decision?.source === "ai")
+        await recordTicketActivity(ctx, receipt, "triage", aiActor, triageLabels[decision.bucket]);
       if (decision?.bucket === "sav" && conversationId)
         await refreshTicket(ctx, conversationId, receipt._id);
       if (decision?.bucket === "sav" && !receipt.classification)

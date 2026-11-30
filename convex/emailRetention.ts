@@ -60,6 +60,15 @@ export const expireReceipt = internalMutation({
       await ctx.scheduler.runAfter(0, internal.emailRetention.expireReceipt, { receiptId });
       return null;
     }
+    const activity = await ctx.db
+      .query("ticketActivity")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+      .take(100);
+    for (const event of activity) await ctx.db.delete(event._id);
+    if (activity.length === 100) {
+      await ctx.scheduler.runAfter(0, internal.emailRetention.expireReceipt, { receiptId });
+      return null;
+    }
     const delivery = await ctx.db
       .query("inboundEmailDeliveries")
       .withIndex("by_deliveryKey", (q) => q.eq("deliveryKey", receipt.key))

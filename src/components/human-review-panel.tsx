@@ -5,6 +5,7 @@ import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { signSupportReply } from "../../convex/lib/automaticReplyPolicy";
 import { reviewWarnings } from "../../convex/lib/humanReviewPolicy";
+import { AttributionBadge } from "./attribution-badge";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -126,7 +127,12 @@ export function HumanReviewPanel({ receiptId }: { receiptId: Id<"emailReceipts">
       </div>
       {review.proposal && !stale && (
         <details className="mt-3 text-sm">
-          <summary className="cursor-pointer font-medium">Aide au traitement</summary>
+          <summary className="cursor-pointer font-medium">
+            Aide au traitement{" "}
+            {review.proposal.source === "ai" && (
+              <AttributionBadge actor={{ type: "ai" }} kind="generated" />
+            )}
+          </summary>
           <div className="mt-2 space-y-2 text-muted-foreground">
             <p>{review.proposal.summary}</p>
             <p className="whitespace-pre-wrap">{review.proposal.solution}</p>
@@ -155,7 +161,10 @@ export function HumanReviewPanel({ receiptId }: { receiptId: Id<"emailReceipts">
       {editing && (
         <div className="space-y-3">
           <label className="block text-sm font-medium">
-            Réponse
+            Réponse{" "}
+            {proposal && draft === proposal && (
+              <AttributionBadge actor={{ type: "ai" }} kind="generated" />
+            )}
             <textarea
               ref={editor}
               className="mt-2 min-h-36 w-full rounded-lg border bg-background p-3 text-sm leading-6 font-normal focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"

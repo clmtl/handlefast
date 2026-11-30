@@ -4,6 +4,7 @@ import { query } from "./_generated/server";
 import { requireShopMembership } from "./lib/authorization";
 import { clipEmailText, emailBodyText, translation } from "./lib/emailTranslationPolicy";
 import { shopifyContactAddress } from "./lib/shopifyContact";
+import { attribute, attribution, replyActor } from "./lib/ticketActivity";
 
 export function messageText(message: Doc<"supportMessages">) {
   return emailBodyText(message.text, message.html) || message.snippet || "";
@@ -28,6 +29,8 @@ export const timeline = query({
       text: v.string(),
       translation: v.optional(translation),
       attachmentCount: v.number(),
+      actor: v.optional(attribution),
+      generatedDraft: v.optional(v.boolean()),
     }),
   ),
   handler: async (ctx, { receiptId, includeOlder, shopId }) => {
@@ -75,24 +78,28 @@ export const timeline = query({
         text: clipEmailText(messageText(item)),
         translation: item.translation,
         attachmentCount: item.attachmentCount,
+        actor: undefined,
+        generatedDraft: undefined,
       }));
-    const sent = replies.flatMap((reply) =>
-      reply.shopId === receipt.shopId && reply.sentAt && reply.payload
-        ? [
-            {
-              id: reply._id,
-              receiptId: undefined,
-              direction: "outbound" as const,
-              sender: reply.payload.from,
-              subject: reply.payload.subject,
-              date: reply.sentAt,
-              text: reply.payload.text,
-              translation: reply.translation,
-              attachmentCount: 0,
-            },
-          ]
-        : [],
+    const sent = await Promise.all(
+      replies.map(async (reply) => {
+        const { sentAt, payload } = reply;
+        if (reply.shopId !== receipt.shopId || !sentAt || !payload) return null;
+        return {
+          id: reply._id,
+          receiptId: undefined,
+          direction: "outbound" as const,
+          sender: payload.from,
+          subject: payload.subject,
+          date: sentAt,
+          text: payload.text,
+          translation: reply.translation,
+          attachmentCount: 0,
+          actor: await attribute(ctx, receipt.organizationId, replyActor(reply)),
+          generatedDraft: reply.generatedDraft,
+        };
+      }),
     );
-    return [...incoming, ...sent].sort((a, b) => a.date - b.date);
+    return [...incoming, ...sent.filter((reply) => reply !== null)].sort((a, b) => a.date - b.date);
   },
 });

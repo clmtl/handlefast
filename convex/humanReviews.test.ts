@@ -757,3 +757,45 @@ test("shop policy and human confirmation drive the selected ticket step", async 
   });
   expect((await current(f))?.humanReview?.job?.token).not.toBe(f.token);
 });
+
+test("ticket activity distinguishes separate human accounts from AI and protects the workspace", async () => {
+  const f = await fixture();
+  const colleague = await workspace(f.t, "nico");
+  const outsider = await workspace(f.t, "outsider");
+  await f.t.run(async (ctx) => {
+    await ctx.db.patch(f.shop.profileId, { name: "Clément" });
+    await ctx.db.patch(colleague.profileId, { name: "Nico" });
+    await ctx.db.insert("memberships", {
+      organizationId: f.shop.organizationId,
+      profileId: colleague.profileId,
+      role: "agent",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+  });
+  const receiptId = f.receiptId;
+  await f.t.action(internal.humanReviewProcessing.process, { receiptId, token: f.token });
+  vi.advanceTimersByTime(1);
+  await f.shop.client.mutation(api.humanReviews.setStatus, { receiptId, status: "in_progress" });
+  vi.advanceTimersByTime(1);
+  await colleague.client.mutation(api.humanReviews.saveDraft, {
+    receiptId,
+    draft: "Réponse préparée.",
+  });
+  vi.advanceTimersByTime(1);
+  await colleague.client.mutation(api.humanReviews.setStatus, { receiptId, status: "resolved" });
+  const events = await f.shop.client.query(api.ticketActivity.list, { receiptId });
+  expect(
+    events.filter((event) =>
+      ["draft_generated", "status_changed", "draft_edited"].includes(event.action),
+    ),
+  ).toMatchObject([
+    { action: "status_changed", actor: { type: "human", name: "Nico" }, detail: "Traité" },
+    { action: "draft_edited", actor: { type: "human", name: "Nico" } },
+    { action: "status_changed", actor: { type: "human", name: "Clément" }, detail: "En cours" },
+    { action: "draft_generated", actor: { type: "ai" } },
+  ]);
+  await expect(outsider.client.query(api.ticketActivity.list, { receiptId })).rejects.toThrow(
+    "Forbidden",
+  );
+});

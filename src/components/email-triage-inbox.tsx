@@ -10,6 +10,7 @@ import {
   priorities,
 } from "../../convex/lib/emailClassificationPolicy";
 import { reviewStatuses } from "../../convex/lib/humanReviewPolicy";
+import { AttributionBadge } from "./attribution-badge";
 import { ClassificationBadges } from "./email-classification";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -189,6 +190,17 @@ function TriageList({
                 <span className="mt-0.5 block truncate text-xs text-muted-foreground">
                   {email.from}
                 </span>
+                {email.replyBy ? (
+                  <span className="mt-1 inline-block">
+                    <AttributionBadge actor={email.replyBy} kind="reply" />
+                  </span>
+                ) : (
+                  (email.triagedByAi || email.classification?.source === "ai") && (
+                    <span className="mt-1 inline-block">
+                      <AttributionBadge actor={{ type: "ai" }} />
+                    </span>
+                  )
+                )}
                 {email.snippet && (
                   <span className="mt-1 block truncate text-sm text-muted-foreground">
                     {email.snippet}
@@ -208,6 +220,7 @@ function TriageList({
                 <ClassificationBadges
                   classification={email.classification}
                   pending={email.classificationPending}
+                  showSource={false}
                 />
               </div>
             )}
