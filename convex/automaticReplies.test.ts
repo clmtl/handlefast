@@ -967,3 +967,26 @@ test("a new guided step permits a follow-up after sending on the same ticket", a
   const followUp = await f.t.mutation(internal.automaticReplies.claimSend, { id: rows[1]._id });
   expect(followUp?.payload.text).toBe(args.text);
 });
+
+test("an invited agent can approve a manual SAV reply without enabling automatic replies", async () => {
+  const f = await fixture();
+  const agent = await workspace(f.t, "staff-agent");
+  await f.shop.client.mutation(api.team.invite, {
+    organizationId: f.shop.organizationId,
+    email: "staff-agent@example.com",
+    name: "Nico",
+  });
+  await agent.client.mutation(api.onboarding.bootstrap, {});
+  vi.stubEnv("REQUIRE_EMAIL_APPROVAL", "true");
+  const pending = await row(f);
+  if (pending)
+    await f.shop.client.mutation(api.automaticReplies.cancel, { receiptId: f.receiptId });
+  const review = await agent.client.query(api.humanReviews.get, { receiptId: f.receiptId });
+  if (!review?.sendTarget) throw new Error("Missing agent send target");
+  await agent.client.mutation(api.automaticReplies.approveManual, {
+    receiptId: f.receiptId,
+    ...review.sendTarget,
+    text: "Réponse validée par Nico.",
+  });
+  expect(await row(f)).toMatchObject({ status: "ready", approvedBy: agent.profileId });
+});

@@ -252,7 +252,7 @@ export const approveManual = mutation({
     const receipt = await ctx.db.get(receiptId);
     if (!receipt) throw new ConvexError("EmailUnavailable");
     const { membership, profile, shop } = await requireShopMembership(ctx, receipt.shopId);
-    if (membership.role !== "owner") throw new ConvexError("Forbidden");
+    if (membership.role === "viewer") throw new ConvexError("Forbidden");
     const existing = await ctx.db
       .query("automaticReplies")
       .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))

@@ -84,6 +84,7 @@ import type * as shops from "../shops.js";
 import type * as storefrontTracking from "../storefrontTracking.js";
 import type * as takeoutHttp from "../takeoutHttp.js";
 import type * as takeoutImport from "../takeoutImport.js";
+import type * as team from "../team.js";
 import type * as trackingNotices from "../trackingNotices.js";
 import type * as lib_trackingNotice from "../lib/trackingNotice.js";
 import type * as viewer from "../viewer.js";
@@ -170,6 +171,7 @@ declare const fullApi: ApiFromModules<{
   storefrontTracking: typeof storefrontTracking;
   takeoutHttp: typeof takeoutHttp;
   takeoutImport: typeof takeoutImport;
+  team: typeof team;
   trackingNotices: typeof trackingNotices;
   lib_trackingNotice: typeof lib_trackingNotice;
   viewer: typeof viewer;

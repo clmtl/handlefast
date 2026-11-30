@@ -250,6 +250,7 @@ export default defineSchema({
   profiles: defineTable({
     authUserId: v.string(),
     authTokenIdentifier: v.string(),
+    activeOrganizationId: v.optional(v.id("organizations")),
     email: v.optional(v.string()),
     name: v.optional(v.string()),
     image: v.optional(v.string()),
@@ -273,6 +274,7 @@ export default defineSchema({
     organizationId: v.id("organizations"),
     profileId: v.id("profiles"),
     role: roleValidator,
+    displayName: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
@@ -281,6 +283,20 @@ export default defineSchema({
     .index("by_organizationId_and_profileId", ["organizationId", "profileId"])
     .index("by_profileId_and_organizationId", ["profileId", "organizationId"])
     .index("by_organizationId_and_role", ["organizationId", "role"]),
+
+  teamInvitations: defineTable({
+    organizationId: v.id("organizations"),
+    email: v.string(),
+    displayName: v.string(),
+    state: v.union(v.literal("pending"), v.literal("accepted"), v.literal("revoked")),
+    invitedBy: v.id("profiles"),
+    acceptedBy: v.optional(v.id("profiles")),
+    expiresAt: v.number(),
+    createdAt: v.number(),
+  })
+    .index("by_organizationId_and_email", ["organizationId", "email"])
+    .index("by_organizationId_and_state", ["organizationId", "state"])
+    .index("by_email_and_state_and_expiresAt", ["email", "state", "expiresAt"]),
 
   shops: defineTable({
     organizationId: v.id("organizations"),

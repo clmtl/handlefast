@@ -175,7 +175,7 @@ export const get = query({
     const context = await humanReviewContext(ctx, receipt);
     if (blocksReview(automatic, context.workflowRevision)) return null;
     const target =
-      membership.role === "owner" &&
+      membership.role !== "viewer" &&
       (!automatic || automatic.attempts === 0 || automatic.status === "sent")
         ? await manualReplyTarget(ctx, receipt, automatic?.status === "sent")
         : null;

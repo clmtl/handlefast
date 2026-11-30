@@ -39,7 +39,7 @@ function SignUp() {
 
   return (
     <AuthPage
-      subtitle="Ton espace sera créé automatiquement après vérification de ton email."
+      subtitle="Vérifie ton email pour rejoindre l’espace qui t’attend ou créer le tien."
       title="Créer un compte"
     >
       <form
