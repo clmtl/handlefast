@@ -3,6 +3,7 @@ import type { Doc } from "./_generated/dataModel";
 import { query } from "./_generated/server";
 import { requireShopMembership } from "./lib/authorization";
 import { clipEmailText, emailBodyText, translation } from "./lib/emailTranslationPolicy";
+import { reviewStatus } from "./lib/humanReviewPolicy";
 import { shopifyContactAddress } from "./lib/shopifyContact";
 import { attribute, attribution, replyActor } from "./lib/ticketActivity";
 
@@ -31,6 +32,7 @@ export const timeline = query({
       attachmentCount: v.number(),
       actor: v.optional(attribution),
       generatedDraft: v.optional(v.boolean()),
+      ticketStatus: v.optional(reviewStatus),
     }),
   ),
   handler: async (ctx, { receiptId, includeOlder, shopId }) => {
@@ -64,6 +66,12 @@ export const timeline = query({
         ])
       : [[message], []];
     if (!siblings.some((sibling) => sibling._id === message._id)) siblings.push(message);
+    const latestInbound = siblings.find((item) => item.direction === "inbound");
+    const latestReceipt = latestInbound?.receiptId
+      ? latestInbound.receiptId === receiptId
+        ? receipt
+        : await ctx.db.get(latestInbound.receiptId)
+      : null;
     const incoming = siblings
       .filter((item) => item.shopId === receipt.shopId && (item.expiresAt ?? 0) > now)
       .map((item) => ({
@@ -80,6 +88,10 @@ export const timeline = query({
         attachmentCount: item.attachmentCount,
         actor: undefined,
         generatedDraft: undefined,
+        ticketStatus:
+          latestInbound?._id === item._id && latestReceipt?.triage?.bucket === "sav"
+            ? latestReceipt.humanReview?.status
+            : undefined,
       }));
     const sent = await Promise.all(
       replies.map(async (reply) => {
@@ -97,6 +109,7 @@ export const timeline = query({
           attachmentCount: 0,
           actor: await attribute(ctx, receipt.organizationId, replyActor(reply)),
           generatedDraft: reply.generatedDraft,
+          ticketStatus: undefined,
         };
       }),
     );

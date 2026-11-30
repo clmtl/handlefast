@@ -908,7 +908,7 @@ test("suggests a refund confirmation step while withholding its draft until the 
   expect((await current(f))?.humanReview?.job).toBeDefined();
 });
 
-test("waiting is suggested without silently changing the official ticket status", async () => {
+test("a recommendation cannot automatically put a ticket in waiting status without an outgoing message", async () => {
   const f = await fixture();
   const receiptId = f.receiptId;
   model.mockResolvedValueOnce({
@@ -931,5 +931,102 @@ test("waiting is suggested without silently changing the official ticket status"
     f.shop.client.mutation(api.humanReviews.setStatus, { ...args, expectedProposalAt: -1 }),
   ).rejects.toThrow("SavProposalChanged");
   await f.shop.client.mutation(api.humanReviews.setStatus, args);
+  expect((await current(f))?.humanReview?.status).toBe("waiting_customer");
+});
+
+test.each([
+  { action: "wait_customer", status: "waiting_customer", conversationStatus: "pending" },
+  { action: "resolve", status: "resolved", conversationStatus: "closed" },
+] as const)("applies $action automatically when there is a previous outbound reply", async ({
+  action,
+  status,
+  conversationStatus,
+}) => {
+  const f = await fixture();
+  const receiptId = f.receiptId;
+  const conversationId = await f.t.run(async (ctx) => {
+    const message = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+      .unique();
+    if (!message?.conversationId) throw new Error("Missing test conversation");
+    const { _id, _creationTime, ...fields } = message;
+    await ctx.db.insert("supportMessages", {
+      ...fields,
+      receiptId: undefined,
+      direction: "outbound",
+      messageId: "<previous-outbound@fixture.example>",
+      receivedAt: message.receivedAt - 1000,
+      from: { address: "sav@fixture.example" },
+      to: [message.from],
+      text:
+        action === "wait_customer"
+          ? "Pouvez-vous envoyer une photo ?"
+          : "Avez-vous reçu le colis ?",
+    });
+    return message.conversationId;
+  });
+  model.mockResolvedValueOnce({ ...proposal, recommendation: { action } });
+  await f.t.action(internal.humanReviewProcessing.process, { receiptId, token: f.token });
+  expect((await current(f))?.humanReview?.status).toBe(status);
+  expect((await f.t.run((ctx) => ctx.db.get(conversationId)))?.status).toBe(conversationStatus);
+  expect(await f.shop.client.query(api.ticketActivity.list, { receiptId })).toContainEqual(
+    expect.objectContaining({ action: "status_changed", actor: { type: "ai" } }),
+  );
+  expect(await f.t.run((ctx) => ctx.db.query("automaticReplies").first())).toBeNull();
+});
+
+test("one approval records a simple SAV step and applies the proposed status only after sending", async () => {
+  const f = await fixture();
+  const receiptId = f.receiptId;
+  const text = "Pouvez-vous confirmer votre adresse de livraison ?";
+  await f.t.run((ctx) => ctx.db.patch(f.shop.shopId, { supportEmail: "sav@fixture.example" }));
+  vi.stubEnv("VERIFIED_SHOP_SENDERS", JSON.stringify({ [f.shop.shopId]: "sav@fixture.example" }));
+  vi.stubEnv("RESEND_SHOP_API_KEYS", JSON.stringify({ "fixture.example": "re_test" }));
+  model.mockResolvedValueOnce({
+    ...proposal,
+    procedureId: "returned_to_sender",
+    recommendation: { action: "reply", stepId: "address", afterReply: "waiting_customer" },
+    draftReply: text,
+  });
+  await f.t.action(internal.humanReviewProcessing.process, { receiptId, token: f.token });
+  const reply = await f.shop.client.query(api.humanReviews.get, { receiptId });
+  if (!reply?.sendTarget || !reply.review?.generatedAt) throw new Error("Missing approval target");
+  expect(reply).toMatchObject({ suggestedStepPending: true, stepRequiresConfirmation: false });
+  const args = {
+    receiptId,
+    ...reply.sendTarget,
+    text,
+    expectedReply: { generatedAt: reply.review.generatedAt },
+  };
+  await expect(
+    f.shop.client.mutation(api.automaticReplies.approveManual, {
+      ...args,
+      expectedReply: { generatedAt: -1 },
+    }),
+  ).rejects.toThrow("SavProposalChanged");
+  await f.shop.client.mutation(api.automaticReplies.approveManual, args);
+  const queued = await f.t.run((ctx) => ctx.db.query("automaticReplies").first());
+  if (!queued) throw new Error("Missing queued reply");
+  expect(queued).toMatchObject({
+    status: "ready",
+    approvedBy: f.shop.profileId,
+    generatedDraft: true,
+    workflowRevision: 1,
+    ticketStatusAfterReply: "waiting_customer",
+  });
+  expect((await f.t.run((ctx) => ctx.db.get(queued.conversationId)))?.savWorkflow).toMatchObject({
+    procedureId: "returned_to_sender",
+    stepId: "address",
+    confirmed: false,
+  });
+  expect((await current(f))?.humanReview?.status).toBe("open");
+  const claimed = await f.t.mutation(internal.automaticReplies.claimSend, { id: queued._id });
+  if (!claimed) throw new Error("Missing accepted claim");
+  await f.t.mutation(internal.automaticReplies.sent, {
+    id: queued._id,
+    token: claimed.token,
+    providerId: "synthetic-provider",
+  });
   expect((await current(f))?.humanReview?.status).toBe("waiting_customer");
 });

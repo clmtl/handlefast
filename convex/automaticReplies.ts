@@ -16,15 +16,17 @@ import {
   planValidator,
   renderAutomaticReply,
   signSupportReply,
+  statusAfterManualReply,
   suppressAutoResponse,
   validMailbox,
   validMessageId,
 } from "./lib/automaticReplyPolicy";
 import { emailOrderReferences } from "./lib/commerceModel";
-import { humanReviewContext } from "./lib/humanReviewContext";
+import { humanReviewContext, reviewReplyContext } from "./lib/humanReviewContext";
 import { postReplyStatus } from "./lib/humanReviewPolicy";
 import { replyAlias } from "./lib/inboundEmailRoutes";
 import { manualReplyTarget } from "./lib/manualReply";
+import { writeSavStep } from "./lib/savTicketWorkflow";
 import { normalizeCustomerLocale, supportedEmailLanguage } from "./lib/shopLanguage";
 import { verifiedShopSender } from "./lib/shopSender";
 import {
@@ -257,10 +259,16 @@ export const approveManual = mutation({
     from: v.string(),
     workflowRevision: v.optional(v.number()),
     ticketStatusAfterReply: v.optional(postReplyStatus),
+    expectedReply: v.optional(
+      v.object({ generatedAt: v.optional(v.number()), draftUpdatedAt: v.optional(v.number()) }),
+    ),
   },
 
   returns: v.null(),
-  handler: async (ctx, { receiptId, text, to, from, workflowRevision, ticketStatusAfterReply }) => {
+  handler: async (
+    ctx,
+    { receiptId, text, to, from, workflowRevision, ticketStatusAfterReply, expectedReply },
+  ) => {
     const receipt = await ctx.db.get(receiptId);
     if (!receipt) throw new ConvexError("EmailUnavailable");
     const { membership, profile, shop } = await requireShopMembership(ctx, receipt.shopId);
@@ -276,15 +284,54 @@ export const approveManual = mutation({
       throw new ConvexError("ManualReplyUnavailable");
     if (signSupportReply(body, shop.supportSignatureName) !== body)
       throw new ConvexError("SignatureChanged");
-    if ((await humanReviewContext(ctx, receipt)).workflowRevision !== workflowRevision)
-      throw new ConvexError("SavStepChanged");
+    const context = await humanReviewContext(ctx, receipt);
+    if (context.workflowRevision !== workflowRevision) throw new ConvexError("SavStepChanged");
+    const review = receipt.humanReview;
+    const reply = expectedReply
+      ? reviewReplyContext(
+          review,
+          context,
+          receipt.classification,
+          shop.supportSignatureName ?? shop.name,
+        )
+      : undefined;
+    if (
+      expectedReply &&
+      (!review ||
+        review.job ||
+        (review.proposal && review.contextKey !== context.contextKey) ||
+        review.generatedAt !== expectedReply.generatedAt ||
+        review.draftUpdatedAt !== expectedReply.draftUpdatedAt ||
+        review.status === "resolved" ||
+        review.status === "waiting_customer" ||
+        reply?.stepRequiresConfirmation)
+    )
+      throw new ConvexError("SavProposalChanged");
+
+    const approvedStep =
+      reply?.proposal?.recommendation?.action === "reply" ? reply.pendingStep : undefined;
+    const approvedRevision = approvedStep ? (target.workflow?.revision ?? 0) + 1 : workflowRevision;
     const followUp = Boolean(
       existing?.status === "sent" &&
-        workflowRevision &&
-        workflowRevision > (existing.workflowRevision ?? 0),
+        approvedRevision &&
+        approvedRevision > (existing.workflowRevision ?? 0),
     );
     if (existing && !followUp && (existing.attempts > 0 || existing.status !== "cancelled"))
       throw new ConvexError("ReplyAlreadyQueued");
+    if (approvedStep && approvedRevision)
+      await writeSavStep(
+        ctx,
+        receipt,
+        target.conversationId,
+        {
+          procedureId: approvedStep.procedure.id,
+          stepId: approvedStep.step.id,
+          confirmed: false,
+          updatedBy: profile._id,
+          revision: approvedRevision,
+        },
+        `${approvedStep.procedure.label} · ${approvedStep.step.label}`,
+      );
     const replaceId = !followUp ? existing?._id : undefined;
     const replyToken = crypto.randomUUID();
     const messageId = target.message.messageId;
@@ -310,8 +357,16 @@ export const approveManual = mutation({
             signSupportReply(receipt.humanReview.proposal.draftReply, shop.supportSignatureName) ===
               body,
         ),
-      workflowRevision,
-      ticketStatusAfterReply,
+      workflowRevision: approvedRevision,
+      ticketStatusAfterReply: reply
+        ? statusAfterManualReply(
+            body,
+            shop.supportSignatureName,
+            reply.draft,
+            reply.proposal?.recommendation?.afterReply,
+            reply.suggestedDraft,
+          )
+        : ticketStatusAfterReply,
       status: "ready" as const,
       revision: 0,
       createdAt: now,

@@ -15,7 +15,15 @@ export function SavTicketWorkflow({ receiptId }: { receiptId: Id<"emailReceipts"
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
   if (!value) return null;
-  const { workflow, procedures, suggestedId, suggestedStepId, suggestedAt, canManage } = value;
+  const {
+    workflow,
+    procedures,
+    suggestedId,
+    suggestedStepId,
+    suggestedAt,
+    hasSuggestedReply,
+    canManage,
+  } = value;
   const proposedStep = Boolean(
     suggestedId &&
       suggestedStepId &&
@@ -50,7 +58,11 @@ export function SavTicketWorkflow({ receiptId }: { receiptId: Id<"emailReceipts"
   };
 
   return (
-    <section aria-label="Process SAV" className="space-y-3 rounded-xl border bg-card p-4">
+    <section
+      id="sav-ticket-process"
+      aria-label="Process SAV"
+      className="scroll-mt-24 space-y-3 rounded-xl border bg-card p-4"
+    >
       <h2 className="text-sm font-semibold">Process SAV</h2>
       {acceptingSuggestion && (
         <p className="text-xs text-muted-foreground">Étape proposée par l’IA</p>
@@ -113,7 +125,7 @@ export function SavTicketWorkflow({ receiptId }: { receiptId: Id<"emailReceipts"
               {step.confirmation}
             </label>
           )}
-          {canManage && (
+          {canManage && !(acceptingSuggestion && hasSuggestedReply && !step.confirmation) && (
             <Button
               size="sm"
               variant="outline"

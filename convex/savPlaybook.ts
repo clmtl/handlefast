@@ -15,7 +15,7 @@ import {
   trackingNoticeMode,
 } from "./lib/savPlaybook";
 
-import { humanActor, recordTicketActivity } from "./lib/ticketActivity";
+import { writeSavStep } from "./lib/savTicketWorkflow";
 
 async function shopSettings(ctx: QueryCtx | MutationCtx, shopId: Id<"shops">) {
   const settings = await ctx.db
@@ -162,6 +162,9 @@ export const forTicket = query({
       suggestedId: currentProposal?.procedureId ?? null,
       suggestedStepId: currentProposal?.recommendation?.stepId ?? null,
       suggestedAt: currentProposal ? (review?.generatedAt ?? null) : null,
+      hasSuggestedReply: Boolean(
+        currentProposal?.recommendation?.action === "reply" && currentProposal.draftReply,
+      ),
       procedures: effectiveSavProcedures(settings.savProcedures)
         .filter((item) => item.enabled)
         .map((procedure) => ({
@@ -242,17 +245,19 @@ export const setStep = mutation({
       automatic.workflowRevision === current?.revision
     )
       throw new ConvexError("SavStepAlreadySent");
-    await ctx.db.patch(data.conversation._id, {
-      savWorkflow: {
+    await writeSavStep(
+      ctx,
+      data.receipt,
+      data.conversation._id,
+      {
         procedureId,
         stepId,
-        receiptId,
         confirmed: actionConfirmed,
-        updatedAt: Date.now(),
         updatedBy: data.auth.profile._id,
         revision: expectedRevision + 1,
       },
-    });
+      `${procedure?.label ?? procedureId} · ${step.label}`,
+    );
     if (automatic && automatic.status !== "sent") await cancelAutomaticReply(ctx, receiptId);
     const useExistingDraft = Boolean(
       expectedProposalAt !== undefined &&
@@ -275,13 +280,6 @@ export const setStep = mutation({
         },
       });
     }
-    await recordTicketActivity(
-      ctx,
-      data.receipt,
-      "workflow_changed",
-      humanActor(data.auth.profile._id),
-      `${procedure?.label ?? procedureId} · ${step.label}${actionConfirmed ? " · Action confirmée" : ""}`,
-    );
     if (!useExistingDraft) await ensureHumanReview(ctx, receiptId, true, true);
     return null;
   },
