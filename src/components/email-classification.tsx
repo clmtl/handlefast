@@ -56,9 +56,9 @@ export function ClassificationBadges({
           )}
           {showSource &&
             (actor ? (
-              <AttributionBadge actor={actor} />
+              <AttributionBadge actor={actor} kind="classified" />
             ) : classification.source === "ai" ? (
-              <AttributionBadge actor={{ type: "ai" }} />
+              <AttributionBadge actor={{ type: "ai" }} kind="classified" />
             ) : (
               classification.source === "manual" && (
                 <span className="rounded-full border border-slate-500 px-2.5 py-1">
