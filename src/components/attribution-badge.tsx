@@ -1,4 +1,4 @@
-import type { Attribution } from "../../convex/lib/ticketActivity";
+import type { Attribution } from "../../convex/lib/ticketActivityPolicy";
 import { Badge } from "./ui/badge";
 
 const aiLabels = {

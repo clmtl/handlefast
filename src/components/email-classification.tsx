@@ -11,7 +11,7 @@ import {
   priorities,
 } from "../../convex/lib/emailClassificationPolicy";
 
-import type { Attribution } from "../../convex/lib/ticketActivity";
+import type { Attribution } from "../../convex/lib/ticketActivityPolicy";
 import { AttributionBadge } from "./attribution-badge";
 import { Button } from "./ui/button";
 import { NativeSelect, NativeSelectOption } from "./ui/native-select";

@@ -87,6 +87,7 @@ import type * as takeoutImport from "../takeoutImport.js";
 import type * as team from "../team.js";
 import type * as ticketActivity from "../ticketActivity.js";
 import type * as lib_ticketActivity from "../lib/ticketActivity.js";
+import type * as lib_ticketActivityPolicy from "../lib/ticketActivityPolicy.js";
 import type * as trackingNotices from "../trackingNotices.js";
 import type * as lib_trackingNotice from "../lib/trackingNotice.js";
 import type * as viewer from "../viewer.js";
@@ -176,6 +177,7 @@ declare const fullApi: ApiFromModules<{
   team: typeof team;
   ticketActivity: typeof ticketActivity;
   lib_ticketActivity: typeof lib_ticketActivity;
+  lib_ticketActivityPolicy: typeof lib_ticketActivityPolicy;
   trackingNotices: typeof trackingNotices;
   lib_trackingNotice: typeof lib_trackingNotice;
   viewer: typeof viewer;

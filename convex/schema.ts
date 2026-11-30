@@ -7,7 +7,7 @@ import { receiptFields } from "./lib/emailReceiptValidators";
 import { translation } from "./lib/emailTranslationPolicy";
 import { savProcedureOverride, savProfileValidator, savWorkflow } from "./lib/savPlaybook";
 import { guidedFields } from "./lib/shopifyGuidedModel";
-import { activityAction, activityActor } from "./lib/ticketActivity";
+import { activityAction, activityActor } from "./lib/ticketActivityPolicy";
 
 export const roleValidator = v.union(
   v.literal("owner"),

@@ -2,7 +2,7 @@ import { useQuery } from "convex/react";
 import { History } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
-import { activityActions } from "../../convex/lib/ticketActivity";
+import { activityActions } from "../../convex/lib/ticketActivityPolicy";
 import { AttributionBadge } from "./attribution-badge";
 
 export function TicketActivity({ receiptId }: { receiptId: Id<"emailReceipts"> }) {
