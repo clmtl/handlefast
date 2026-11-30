@@ -1,9 +1,21 @@
 import { useQuery } from "convex/react";
 import { History } from "lucide-react";
+import type { ComponentProps } from "react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { activityActions } from "../../convex/lib/ticketActivityPolicy";
 import { AttributionBadge } from "./attribution-badge";
+
+const attributionByAction: Partial<
+  Record<keyof typeof activityActions, ComponentProps<typeof AttributionBadge>["kind"]>
+> = {
+  triage: "triaged",
+  classification: "classified",
+  reply_sent: "reply",
+  draft_generated: "generated",
+  notification_generated: "generated",
+  translation: "generated",
+};
 
 export function TicketActivity({ receiptId }: { receiptId: Id<"emailReceipts"> }) {
   const events = useQuery(api.ticketActivity.list, { receiptId });
@@ -22,18 +34,7 @@ export function TicketActivity({ receiptId }: { receiptId: Id<"emailReceipts"> }
               <p className="break-words text-xs text-muted-foreground">{event.detail}</p>
             )}
             <div className="flex flex-wrap items-center gap-2">
-              <AttributionBadge
-                actor={event.actor}
-                kind={
-                  event.action === "reply_sent"
-                    ? "reply"
-                    : ["draft_generated", "notification_generated", "translation"].includes(
-                          event.action,
-                        )
-                      ? "generated"
-                      : "processed"
-                }
-              />
+              <AttributionBadge actor={event.actor} kind={attributionByAction[event.action]} />
               <time
                 className="text-xs text-muted-foreground"
                 dateTime={new Date(event.at).toISOString()}

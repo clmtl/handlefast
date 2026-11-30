@@ -525,6 +525,46 @@ test("changed cached order during generation discards its result; subsequent con
   );
 });
 
+test("recommendations from the previous SAV policy must be refreshed before approval", async () => {
+  const f = await fixture();
+  const receiptId = f.receiptId;
+  model.mockResolvedValueOnce({
+    ...proposal,
+    version: 2,
+    procedureId: "stalled_parcel",
+    recommendation: { action: "team", stepId: "refunded" },
+  });
+  await f.t.action(internal.humanReviewProcessing.process, { receiptId, token: f.token });
+  const review = (await current(f))?.humanReview;
+  if (!review?.contextKey || !review.generatedAt) throw new Error("Missing proposal");
+  const { reviewVersion: _reviewVersion, ...previousContext } = JSON.parse(review.contextKey);
+  await f.t.run((ctx) =>
+    ctx.db.patch(receiptId, {
+      humanReview: { ...review, contextKey: JSON.stringify(previousContext) },
+    }),
+  );
+
+  const workflow = await f.shop.client.query(api.savPlaybook.forTicket, { receiptId });
+  expect(workflow?.suggestedStepId).toBeNull();
+  expect(await f.shop.client.query(api.humanReviews.get, { receiptId })).toMatchObject({
+    stale: true,
+    draftLanguageMatches: false,
+  });
+  await expect(
+    f.shop.client.mutation(api.savPlaybook.setStep, {
+      receiptId,
+      procedureId: "stalled_parcel",
+      stepId: "refunded",
+      confirmed: true,
+      expectedRevision: 0,
+      expectedProposalAt: review.generatedAt,
+    }),
+  ).rejects.toThrow("SavProposalChanged");
+
+  await f.shop.client.mutation(api.humanReviews.refreshIfNeeded, { receiptId });
+  expect((await current(f))?.humanReview?.job).toBeDefined();
+});
+
 test("stale tracking, omitted attachments, long content and missing order are explicit warnings", async () => {
   const f = await fixture("sav", true, "a".repeat(8000));
   const ids = await seedOrder(f);
