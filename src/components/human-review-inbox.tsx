@@ -24,7 +24,7 @@ export function HumanReviewInbox({
 }) {
   const [asOf] = useState(Date.now);
   const [status, setStatus] = useState<Status>(initialStatus);
-  const counts = useQuery(api.humanReviews.overview, { shopId, asOf });
+  const counts = useQuery(api.humanReviews.overview, { shopId, asOf, ticketsOnly: true });
   return (
     <Card className="gap-0 py-0" aria-label="Demandes à traiter">
       <Tabs value={status} onValueChange={(value) => setStatus(value as Status)} className="gap-0">
@@ -73,7 +73,11 @@ function ReviewList({
     results,
     status: loading,
     loadMore,
-  } = usePaginatedQuery(api.humanReviews.list, { shopId, status, asOf }, { initialNumItems: 20 });
+  } = usePaginatedQuery(
+    api.humanReviews.list,
+    { shopId, status, asOf, ticketsOnly: true },
+    { initialNumItems: 20 },
+  );
   return (
     <>
       {loading === "LoadingFirstPage" ? (
@@ -91,7 +95,7 @@ function ReviewList({
       )}
       <ul className="divide-y">
         {results.map((item) => (
-          <li key={item.receiptId}>
+          <li key={item.conversationId ?? item.receiptId}>
             <button
               type="button"
               className="flex w-full items-center gap-4 p-4 text-left hover:bg-muted/40 sm:px-5"

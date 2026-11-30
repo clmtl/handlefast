@@ -73,6 +73,7 @@ import type * as onboarding from "../onboarding.js";
 import type * as orderContext from "../orderContext.js";
 import type * as orderTracking from "../orderTracking.js";
 import type * as organizations from "../organizations.js";
+import type * as savTickets from "../savTickets.js";
 import type * as shopifyConnection from "../shopifyConnection.js";
 import type * as shopifyGuided from "../shopifyGuided.js";
 import type * as shopifyGuidedActions from "../shopifyGuidedActions.js";
@@ -155,6 +156,7 @@ declare const fullApi: ApiFromModules<{
   orderContext: typeof orderContext;
   orderTracking: typeof orderTracking;
   organizations: typeof organizations;
+  savTickets: typeof savTickets;
   shopifyConnection: typeof shopifyConnection;
   shopifyGuided: typeof shopifyGuided;
   shopifyGuidedActions: typeof shopifyGuidedActions;

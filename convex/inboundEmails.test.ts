@@ -572,6 +572,118 @@ describe("inbound email regression coverage", () => {
     expect(delivery?.error).toBeUndefined();
   });
 
+  test("lists one SAV ticket per thread and reopens it for a genuine customer reply", async () => {
+    const t = createTestBackend();
+    const workspace = await createWorkspace(t, "ticket-lifecycle");
+    const route = await workspace.client.query(api.inboundEmailRoutes.getForShop, {
+      shopId: workspace.shopId,
+    });
+    if (!route) throw new Error("Missing route");
+    const now = Date.now();
+    async function receive(index: number, parent?: number) {
+      const receiptId = await t.run((ctx) =>
+        ctx.db.insert("emailReceipts", {
+          organizationId: workspace.organizationId,
+          shopId: workspace.shopId,
+          routeId: route._id,
+          key: `ticket-${index}`,
+          envelopeFrom: "customer@example.com",
+          envelopeTo: route.address,
+          sha256: `ticket-${index}`,
+          rawSize: 100,
+          receivedAt: now - 100 + index,
+          expiresAt: now + 86_400_000,
+          status: "processing",
+          attempts: 1,
+          nextAttemptAt: now,
+          updatedAt: now,
+        }),
+      );
+      const result = await t.mutation(
+        internal.inboundEmails.ingestFromWorker,
+        inboundPayload(route.address, {
+          receiptId,
+          processingAttempt: 1,
+          deliveryKey: `ticket-${index}`,
+          messageId: `<ticket-${index}@example.com>`,
+          receivedAt: now - 100 + index,
+          inReplyTo: parent ? `<ticket-${parent}@example.com>` : undefined,
+          triage: {
+            bucket: parent ? "review" : "sav",
+            reason: "post_purchase",
+            source: "rules",
+            version: 1,
+          },
+        }),
+      );
+      if (result.status !== "received") throw new Error("Expected a SAV reply");
+      return { receiptId, conversationId: result.conversationId };
+    }
+    const list = (status: "open" | "in_progress" | "resolved") =>
+      workspace.client.query(api.humanReviews.list, {
+        shopId: workspace.shopId,
+        asOf: now,
+        status,
+        ticketsOnly: true,
+        paginationOpts: { cursor: null, numItems: 10 },
+      });
+    const first = await receive(1);
+    await workspace.client.mutation(api.humanReviews.setStatus, {
+      receiptId: first.receiptId,
+      status: "in_progress",
+    });
+    const second = await receive(2, 1);
+    expect(second.conversationId).toBe(first.conversationId);
+    expect((await list("in_progress")).page.map((x) => x.receiptId)).toEqual([second.receiptId]);
+    await workspace.client.mutation(api.humanReviews.setStatus, {
+      receiptId: second.receiptId,
+      status: "resolved",
+    });
+    const third = await receive(3, 2);
+    expect(third.conversationId).toBe(first.conversationId);
+    expect((await list("resolved")).page).toEqual([]);
+    expect((await list("open")).page.map((x) => x.receiptId)).toEqual([third.receiptId]);
+
+    const unrelated = await receive(4);
+    expect(unrelated.conversationId).not.toBe(first.conversationId);
+    const sav = await workspace.client.query(api.emailTriage.list, {
+      shopId: workspace.shopId,
+      asOf: now,
+      bucket: "sav",
+      ticketsOnly: true,
+      paginationOpts: { cursor: null, numItems: 1 },
+    });
+    expect(sav.page.map((x) => x.id)).toEqual([unrelated.receiptId]);
+    const next = await workspace.client.query(api.emailTriage.list, {
+      shopId: workspace.shopId,
+      asOf: now,
+      bucket: "sav",
+      ticketsOnly: true,
+      paginationOpts: { cursor: sav.continueCursor, numItems: 1 },
+    });
+    expect(next.page.map((x) => x.id)).toEqual([third.receiptId]);
+    expect(
+      await workspace.client.query(api.humanReviews.overview, {
+        shopId: workspace.shopId,
+        asOf: now,
+        ticketsOnly: true,
+      }),
+    ).toMatchObject({ open: 2, inProgress: 0 });
+
+    await t.run(async (ctx) => {
+      for (const item of [first, second, third, unrelated])
+        await ctx.db.patch(item.receiptId, { ticketVisible: undefined });
+      for (const item of [first, unrelated])
+        await ctx.db.patch(item.conversationId, { ticketReceiptId: undefined });
+    });
+    await t.mutation(internal.savTickets.backfill, { cursor: null });
+    expect((await list("open")).page.map((x) => x.receiptId)).toEqual([
+      unrelated.receiptId,
+      third.receiptId,
+    ]);
+    expect((await list("resolved")).page).toEqual([]);
+  });
+
   test("keeps unrelated messages from the same customer in separate conversations", async () => {
     const { t, route } = await setupInbound("separate");
     const first = await t.mutation(
