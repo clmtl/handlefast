@@ -1,5 +1,6 @@
 import { type Infer, v } from "convex/values";
 import { emailPayload } from "./automaticReplyPolicy";
+import { trackingScenario } from "./savPlaybook";
 
 export const deliveryMode = v.union(v.literal("off"), v.literal("simulation"), v.literal("live"));
 export const deliveryCalendar = v.union(v.literal("calendar"), v.literal("business"));
@@ -66,6 +67,9 @@ export const deliveryReasons = {
   delivery_unknown: "Envoi incertain : vérifier avant de répondre",
   provider_retry: "Nouvelle vérification de l’envoi prévue",
   human_takeover: "Envoi annulé par l’équipe",
+  preparing_draft: "Préparation du brouillon",
+  draft_unavailable: "Brouillon indisponible",
+  customer_language_unavailable: "Langue du client inconnue",
 } as const;
 export const deliveryReason = v.union(
   ...Object.keys(deliveryReasons).map((key) => v.literal(key as keyof typeof deliveryReasons)),
@@ -98,7 +102,10 @@ export const noticeFields = {
   orderName: v.string(),
   email: v.optional(v.string()),
   placedAt: v.number(),
-  promise: v.object(promiseFields),
+  promise: v.optional(v.object(promiseFields)),
+  trackingScenario: v.optional(trackingScenario),
+  shipmentId: v.optional(v.id("orderShipments")),
+  trackingEventAt: v.optional(v.number()),
   deadlineAt: v.number(),
   estimated: v.boolean(),
   expiresAt: v.number(),

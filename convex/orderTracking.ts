@@ -5,10 +5,12 @@ import { type ActionCtx, action, env, internalAction, internalMutation } from ".
 import { requireShopMembership } from "./lib/authorization";
 import { shipmentFields, trackingUpdate } from "./lib/commerceModel";
 import { normalizeTracking, track17 } from "./lib/commerceProviders";
+import { trackingScenarioFor } from "./lib/savPlaybook";
 import {
   enabledTrackingDomains,
   isCompletedStorefrontShipment,
 } from "./lib/storefrontTrackingShops";
+import { observeTrackingNotice } from "./lib/trackingNotice";
 
 export const claimManual = internalMutation({
   args: { shipmentId: v.id("orderShipments") },
@@ -146,6 +148,10 @@ export const apply = internalMutation({
           Date.now() +
           (["Delivered", "Returned"].includes(update.status) ? 365 * 86_400_000 : 6 * 60 * 60_000),
       });
+      const scenario = trackingScenarioFor(update.status);
+      const carrierEventAt = update.events[0]?.time;
+      if (scenario && carrierEventAt && row.status !== update.status)
+        await observeTrackingNotice(ctx, row, scenario, carrierEventAt);
     }
     if (!page.isDone)
       await ctx.scheduler.runAfter(0, internal.orderTracking.apply, {

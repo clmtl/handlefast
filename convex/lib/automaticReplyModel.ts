@@ -24,6 +24,7 @@ export async function planAutomaticReply(
       schema: z.object({
         intent: z.enum(["tracking", "reference", "details", "resolved", "handoff"]),
         confidence: z.number().min(0).max(1),
+        customerLocale: z.string().max(64).nullable(),
       }),
       maxOutputTokens: 1024,
       maxRetries: 0,

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { signSupportReply } from "../../convex/lib/automaticReplyPolicy";
+import { reviewWarnings } from "../../convex/lib/humanReviewPolicy";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -17,11 +18,17 @@ import {
 export function HumanReviewPanel({ receiptId }: { receiptId: Id<"emailReceipts"> }) {
   const value = useQuery(api.humanReviews.get, { receiptId });
   const setStatus = useMutation(api.humanReviews.setStatus);
+  const request = useMutation(api.humanReviews.request);
   const saveDraft = useMutation(api.humanReviews.saveDraft);
   const approve = useMutation(api.automaticReplies.approveManual);
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState<string | null>(null);
-  const [approval, setApproval] = useState<{ from: string; to: string; text: string } | null>(null);
+  const [approval, setApproval] = useState<{
+    from: string;
+    to: string;
+    text: string;
+    workflowRevision?: number;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -49,16 +56,20 @@ export function HumanReviewPanel({ receiptId }: { receiptId: Id<"emailReceipts">
         {notice}
       </p>
     ) : null;
-  const { review, canManage, sendTarget, draftLanguageMatches, suggestedDraft, signatureName } =
-    value;
+  const {
+    review,
+    canManage,
+    sendTarget,
+    draftLanguageMatches,
+    suggestedDraft,
+    signatureName,
+    workflowRevision,
+    stale,
+  } = value;
   const resolved = review.status === "resolved";
   const waiting = review.status === "waiting_customer";
-  const draft =
-    text ??
-    review.editedDraft ??
-    suggestedDraft ??
-    (draftLanguageMatches ? review.proposal?.draftReply : "") ??
-    "";
+  const proposal = draftLanguageMatches ? review.proposal?.draftReply : undefined;
+  const draft = text ?? review.editedDraft ?? proposal ?? suggestedDraft ?? "";
 
   return (
     <section aria-label="Actions sur la conversation" className="rounded-xl border bg-card p-4">
@@ -113,6 +124,34 @@ export function HumanReviewPanel({ receiptId }: { receiptId: Id<"emailReceipts">
           </Button>
         )}
       </div>
+      {review.proposal && !stale && (
+        <details className="mt-3 text-sm">
+          <summary className="cursor-pointer font-medium">Aide au traitement</summary>
+          <div className="mt-2 space-y-2 text-muted-foreground">
+            <p>{review.proposal.summary}</p>
+            <p className="whitespace-pre-wrap">{review.proposal.solution}</p>
+            {Boolean(
+              review.proposal.missingInformation.length || review.proposal.warnings.length,
+            ) && (
+              <ul className="list-disc space-y-1 pl-5">
+                {[
+                  ...new Set([
+                    ...review.proposal.missingInformation,
+                    ...review.proposal.warnings.map((warning) => reviewWarnings[warning]),
+                  ]),
+                ].map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </details>
+      )}
+      {review.job && (
+        <p role="status" className="mt-2 text-sm text-muted-foreground">
+          Préparation du brouillon…
+        </p>
+      )}
       {editing && (
         <div className="space-y-3">
           <label className="block text-sm font-medium">
@@ -125,7 +164,26 @@ export function HumanReviewPanel({ receiptId }: { receiptId: Id<"emailReceipts">
               onChange={(event) => setText(event.target.value)}
             />
           </label>
+          {review.draftLocale && draftLanguageMatches && (
+            <p className="text-xs text-muted-foreground">
+              Langue du brouillon : {review.draftLocale}
+            </p>
+          )}
           <div className="flex flex-wrap gap-2">
+            {proposal && draft !== proposal && (
+              <Button variant="outline" onClick={() => setText(proposal)}>
+                Utiliser le brouillon proposé
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              disabled={busy || Boolean(review.job)}
+              onClick={() =>
+                void perform(() => request({ receiptId }), "Impossible de préparer un brouillon.")
+              }
+            >
+              Régénérer la proposition
+            </Button>
             {sendTarget && (
               <Button
                 disabled={busy || !draft.trim()}
@@ -136,7 +194,7 @@ export function HumanReviewPanel({ receiptId }: { receiptId: Id<"emailReceipts">
                     return;
                   }
                   setError("");
-                  setApproval({ ...sendTarget, text: signed });
+                  setApproval({ ...sendTarget, text: signed, workflowRevision });
                 }}
               >
                 Vérifier l’envoi

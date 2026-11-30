@@ -7,6 +7,7 @@ import { verifiedShopSender } from "./shopSender";
 export async function manualReplyTarget(
   ctx: QueryCtx | MutationCtx,
   receipt: Doc<"emailReceipts">,
+  allowFollowUp = false,
 ) {
   if (
     receipt.expiresAt <= Date.now() ||
@@ -42,11 +43,15 @@ export async function manualReplyTarget(
     message.replyTo.some((reply) => reply.address.toLowerCase() !== to)
   )
     return null;
-  const latest = await ctx.db
-    .query("supportMessages")
-    .withIndex("by_conversationId_and_receivedAt", (q) =>
-      q.eq("conversationId", message.conversationId),
-    )
+  const messages = ctx.db.query("supportMessages");
+  const latest = await (allowFollowUp
+    ? messages.withIndex("by_conversationId_and_direction_and_receivedAt", (q) =>
+        q.eq("conversationId", message.conversationId).eq("direction", "inbound"),
+      )
+    : messages.withIndex("by_conversationId_and_receivedAt", (q) =>
+        q.eq("conversationId", message.conversationId),
+      )
+  )
     .order("desc")
     .first();
   if (latest?._id !== message._id) return null;
@@ -58,5 +63,6 @@ export async function manualReplyTarget(
     route,
     message,
     conversationId: message.conversationId,
+    workflow: (await ctx.db.get(message.conversationId))?.savWorkflow,
   };
 }

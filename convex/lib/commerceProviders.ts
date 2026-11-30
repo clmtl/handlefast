@@ -1,9 +1,10 @@
 import { z } from "zod";
 import { normalizedEmail, normalizedRecipientName, SHOPIFY_API_VERSION } from "./commerceModel";
-import { normalizeShopLocale } from "./shopLanguage";
+import { normalizeCustomerLocale, normalizeShopLocale } from "./shopLanguage";
 
 export const ORDER_FIELDS = `
-  id name email createdAt updatedAt cancelledAt displayFinancialStatus displayFulfillmentStatus
+  id name email customerLocale createdAt updatedAt cancelledAt displayFinancialStatus displayFulfillmentStatus
+  statusPageUrl(audience: CUSTOMERVIEW)
   currentTotalPriceSet { shopMoney { amount currencyCode } }
   totalRefundedSet { shopMoney { amount currencyCode } }
   shippingAddress { name city countryCodeV2 zip }
@@ -124,6 +125,8 @@ const orderSchema = z.object({
   id: z.string().regex(/^gid:\/\/shopify\/Order\/\d+$/),
   name: z.string().max(128),
   email: z.string().max(320).nullable(),
+  customerLocale: z.string().nullable().optional(),
+  statusPageUrl: z.string().nullable().optional(),
   createdAt: z.string().datetime({ offset: true }),
   updatedAt: z.string().datetime({ offset: true }),
   cancelledAt: z.string().nullable(),
@@ -184,6 +187,15 @@ export function normalizeOrder(raw: unknown) {
     name: order.name,
     email: normalizedEmail(order.email),
     recipientName: normalizedRecipientName(order.shippingAddress?.name),
+    customerLocale: order.customerLocale
+      ? (normalizeCustomerLocale(order.customerLocale) ?? undefined)
+      : undefined,
+    customerStatusUrl:
+      order.statusPageUrl?.startsWith("https://") &&
+      order.statusPageUrl.length <= 2048 &&
+      URL.canParse(order.statusPageUrl)
+        ? order.statusPageUrl
+        : undefined,
     placedAt: Date.parse(order.createdAt),
     sourceUpdatedAt: Date.parse(order.updatedAt),
     financialStatus: order.displayFinancialStatus ?? "UNKNOWN",

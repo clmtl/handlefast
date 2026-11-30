@@ -5,6 +5,7 @@ import { connectionFields, orderFields, shipmentFields } from "./lib/commerceMod
 import { noticeFields, policyFields, versionFields } from "./lib/deliveryPolicy";
 import { receiptFields } from "./lib/emailReceiptValidators";
 import { translation } from "./lib/emailTranslationPolicy";
+import { savProcedureOverride, savProfileValidator, savWorkflow } from "./lib/savPlaybook";
 import { guidedFields } from "./lib/shopifyGuidedModel";
 
 export const roleValidator = v.union(
@@ -58,8 +59,29 @@ export default defineSchema({
   ]),
   delayNotices: defineTable(noticeFields)
     .index("by_shopId_and_orderGid", ["shopId", "orderGid"])
-    .index("by_shopId_and_attention_and_updatedAt", ["shopId", "attention", "updatedAt"])
-    .index("by_shopId_and_wasOverdue_and_updatedAt", ["shopId", "wasOverdue", "updatedAt"])
+    .index("by_shopId_and_orderGid_and_trackingScenario", [
+      "shopId",
+      "orderGid",
+      "trackingScenario",
+    ])
+    .index("by_shopId_and_trackingScenario_and_updatedAt", [
+      "shopId",
+      "trackingScenario",
+      "updatedAt",
+    ])
+    .index("by_shipmentId_and_trackingScenario", ["shipmentId", "trackingScenario"])
+    .index("by_shopId_and_attention_and_trackingScenario_and_updatedAt", [
+      "shopId",
+      "attention",
+      "trackingScenario",
+      "updatedAt",
+    ])
+    .index("by_shopId_and_wasOverdue_and_trackingScenario_and_updatedAt", [
+      "shopId",
+      "wasOverdue",
+      "trackingScenario",
+      "updatedAt",
+    ])
     .index("by_status_and_nextAttemptAt", ["status", "nextAttemptAt"])
     .index("by_replyToken", ["replyToken"])
     .index("by_expiresAt", ["expiresAt"]),
@@ -289,6 +311,9 @@ export default defineSchema({
     autoReplyActivatedAt: v.optional(v.number()),
     autoReplyUpdatedBy: v.optional(v.id("profiles")),
     escalationEmail: v.optional(v.string()),
+    savProfile: v.optional(savProfileValidator),
+    savRevision: v.optional(v.number()),
+    savProcedures: v.optional(v.array(savProcedureOverride)),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
@@ -349,6 +374,7 @@ export default defineSchema({
     orderGid: v.optional(v.string()),
     autoReplyReservedAt: v.optional(v.number()),
     ticketReceiptId: v.optional(v.id("emailReceipts")),
+    savWorkflow: v.optional(savWorkflow),
     subject: v.optional(v.string()),
     status: supportConversationStatusValidator,
     lastMessageAt: v.number(),

@@ -25,6 +25,7 @@ import { EmailConversationPage } from "@/components/email-conversation-page";
 import { EmailTriageInbox } from "@/components/email-triage-inbox";
 import { HumanReviewInbox } from "@/components/human-review-inbox";
 import { InboundEmailSettings } from "@/components/inbound-email-settings";
+import { SavPlaybookSettings } from "@/components/sav-playbook-settings";
 import { ShopifyGuidedConnect } from "@/components/shopify-guided-connect";
 import { ShopifySettings } from "@/components/shopify-settings";
 import { Badge } from "@/components/ui/badge";
@@ -64,13 +65,13 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { authClient } from "@/lib/auth-client";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
-import { supportedEmailLanguage } from "../../convex/lib/shopLanguage";
 
 const sections = {
   overview: { label: "Vue d’ensemble", icon: LayoutDashboard },
   inbox: { label: "Boîte SAV", icon: Inbox },
   reviews: { label: "À traiter", icon: ListChecks },
   replies: { label: "Réponses automatiques", icon: Bot },
+  playbook: { label: "Process et modèles SAV", icon: ListChecks },
   deliveries: { label: "Retards de livraison", icon: Truck },
   email: { label: "Réception email", icon: Mail },
   shopify: { label: "Shopify et suivi", icon: ShoppingBag },
@@ -79,6 +80,7 @@ type Section = keyof typeof sections;
 const groups: { label: string; items: Section[] }[] = [
   { label: "Espace de travail", items: ["overview", "inbox", "reviews"] },
   { label: "Automatisations", items: ["replies", "deliveries"] },
+  { label: "Paramètres", items: ["playbook"] },
   { label: "Connexions", items: ["email", "shopify"] },
 ];
 const roles = {
@@ -431,6 +433,8 @@ function DashboardView({
       return <HumanReviewInbox shopId={shopId} initialStatus={review} openEmail={openEmail} />;
     case "replies":
       return <AutomaticReplySettings shopId={shopId} />;
+    case "playbook":
+      return <SavPlaybookSettings key={shopId} shopId={shopId} />;
     case "deliveries":
       return <DeliveryMonitoring shopId={shopId} />;
     case "email":
@@ -487,7 +491,7 @@ function Overview({
       status: reply
         ? reply.approvalRequired
           ? "Validation manuelle"
-          : reply.enabled && reply.configured && supportedEmailLanguage(commerce?.primaryLocale)
+          : reply.enabled && reply.configured
             ? "Actives"
             : reply.enabled
               ? "À configurer"

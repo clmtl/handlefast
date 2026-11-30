@@ -24,10 +24,23 @@ import {
 import { manualReplyTarget } from "./lib/manualReply";
 import { supportedEmailLanguage } from "./lib/shopLanguage";
 
+function blocksReview(reply: Doc<"automaticReplies"> | null, workflowRevision?: number) {
+  return Boolean(
+    reply &&
+      activeAutoReply.has(reply.status) &&
+      !(
+        reply.status === "sent" &&
+        workflowRevision &&
+        workflowRevision > (reply.workflowRevision ?? 0)
+      ),
+  );
+}
+
 export async function ensureHumanReview(
   ctx: MutationCtx,
   receiptId: Id<"emailReceipts">,
   regenerate = false,
+  replaceJob = false,
 ) {
   const receipt = await ctx.db.get(receiptId);
   if (
@@ -39,9 +52,10 @@ export async function ensureHumanReview(
   const automatic = await ctx.db
     .query("automaticReplies")
     .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
-    .unique();
-  if (automatic && activeAutoReply.has(automatic.status)) return;
+    .order("desc")
+    .first();
   const context = await humanReviewContext(ctx, receipt);
+  if (blocksReview(automatic, context.workflowRevision)) return;
   const now = Date.now();
   let review = receipt.humanReview ?? {
     status: "open" as const,
@@ -49,7 +63,7 @@ export async function ensureHumanReview(
     createdAt: now,
     updatedAt: now,
   };
-  if (review.job && review.job.requestedAt + REVIEW_TIMEOUT > now) return;
+  if (review.job && review.job.requestedAt + REVIEW_TIMEOUT > now && !replaceJob) return;
   // Keep the alert visible while category/importance is prepared; its completion calls us again.
   if (!receipt.classificationJob && (!review.proposal || regenerate)) {
     const token = crypto.randomUUID();
@@ -73,8 +87,9 @@ async function editableReview(ctx: MutationCtx, receiptId: Id<"emailReceipts">) 
   const automatic = await ctx.db
     .query("automaticReplies")
     .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
-    .unique();
-  if (automatic && activeAutoReply.has(automatic.status))
+    .order("desc")
+    .first();
+  if (blocksReview(automatic, (await humanReviewContext(ctx, receipt)).workflowRevision))
     throw new ConvexError("AutomaticReplyActive");
   return { ...auth, receipt };
 }
@@ -141,6 +156,7 @@ export const get = query({
       stale: v.boolean(),
       sendTarget: v.union(v.null(), v.object({ to: v.string(), from: v.string() })),
       draftLanguageMatches: v.boolean(),
+      workflowRevision: v.optional(v.number()),
       suggestedDraft: v.union(v.string(), v.null()),
       signatureName: v.union(v.string(), v.null()),
       reason: blockReason,
@@ -154,21 +170,28 @@ export const get = query({
     const automatic = await ctx.db
       .query("automaticReplies")
       .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
-      .unique();
-    if (automatic && activeAutoReply.has(automatic.status)) return null;
+      .order("desc")
+      .first();
     const context = await humanReviewContext(ctx, receipt);
+    if (blocksReview(automatic, context.workflowRevision)) return null;
     const target =
-      membership.role === "owner" && (!automatic || automatic.attempts === 0)
-        ? await manualReplyTarget(ctx, receipt)
+      membership.role === "owner" &&
+      (!automatic || automatic.attempts === 0 || automatic.status === "sent")
+        ? await manualReplyTarget(ctx, receipt, automatic?.status === "sent")
         : null;
-    const language = supportedEmailLanguage(context.replyLocale);
+    const language = supportedEmailLanguage(
+      (receipt.humanReview?.contextKey === context.contextKey
+        ? receipt.humanReview?.draftLocale
+        : undefined) ?? context.customerLocale,
+    );
     const signature = shop.supportSignatureName ?? shop.name;
     const suggestedDraft =
+      !context.workflowActive &&
       language &&
       context.identityMismatch &&
       ["order_status", "delivery_issue"].includes(receipt.classification?.category ?? "")
         ? orderIdentityDraft(language, signature)
-        : context.missingReference && language
+        : !context.workflowActive && context.missingReference && language
           ? renderAutomaticReply({ intent: "reference", confidence: 1 }, language, "order_status", {
               statuses: [],
               preparing: false,
@@ -187,8 +210,9 @@ export const get = query({
         receipt.humanReview?.proposal && receipt.humanReview.contextKey !== context.contextKey,
       ),
       reason: context.reason,
+      workflowRevision: context.workflowRevision,
       draftLanguageMatches: Boolean(
-        context.replyLocale && receipt.humanReview?.draftLocale === context.replyLocale,
+        receipt.humanReview?.draftLocale && receipt.humanReview.contextKey === context.contextKey,
       ),
     };
   },
@@ -381,12 +405,26 @@ export const complete = internalMutation({
       ctx,
       receipt,
       currentContext
-        ? { ...proposal, draftReply: context.replyLocale ? proposal.draftReply : "" }
+        ? {
+            ...proposal,
+            procedureId: context.procedureIds.includes(proposal.procedureId ?? "")
+              ? proposal.procedureId
+              : undefined,
+            draftReply: proposal.customerLocale
+              ? proposal.draftReply
+                  .replaceAll("{{ORDER_STATUS_URL}}", context.orderStatusUrl ?? "")
+                  .replace(
+                    /\{\{TRACKING_(\d+)\}\}/g,
+                    (_, index: string) => context.trackingNumbers[Number(index) - 1] ?? "",
+                  )
+                  .slice(0, 6000)
+              : "",
+          }
         : reviewFallback(
             "Le contexte a changé pendant la préparation. Régénérer la proposition avant de l’utiliser.",
           ),
       contextKey,
-      currentContext ? (context.replyLocale ?? undefined) : undefined,
+      currentContext ? proposal.customerLocale : undefined,
     );
     return null;
   },
