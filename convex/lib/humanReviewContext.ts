@@ -1,12 +1,17 @@
 import type { Doc } from "../_generated/dataModel";
 import { env, type MutationCtx, type QueryCtx } from "../_generated/server";
 import { cachedOrderContext } from "../orderContext";
-import { effectiveReplyPolicy, matchesRule } from "./automaticReplyPolicy";
+import {
+  effectiveReplyPolicy,
+  matchesRule,
+  orderIdentityDraft,
+  renderAutomaticReply,
+} from "./automaticReplyPolicy";
 import { emailOrderReferences } from "./commerceModel";
 import { REVIEW_VERSION, type ReviewWarning, replyBlockReason } from "./humanReviewPolicy";
 import { defaultSavProfile, effectiveSavProcedures, stepAvailable } from "./savPlaybook";
 import { shopifyContactAddress } from "./shopifyContact";
-import { shopLocale } from "./shopLanguage";
+import { shopLocale, supportedEmailLanguage } from "./shopLanguage";
 
 export async function humanReviewContext(
   ctx: MutationCtx | QueryCtx,
@@ -302,6 +307,9 @@ export async function humanReviewContext(
     warnings,
   });
   return {
+    automatic,
+    conversation,
+    hasOutbound: history.some((entry) => entry.direction === "outbound" && entry.text.trim()),
     prompt,
     automaticPrompt: JSON.stringify({
       email: input.email,
@@ -331,5 +339,55 @@ export async function humanReviewContext(
         !cached?.selected &&
         emailOrderReferences(message).length === 0,
     ),
+  };
+}
+
+export function reviewReplyContext(
+  review: Doc<"emailReceipts">["humanReview"],
+  context: Awaited<ReturnType<typeof humanReviewContext>>,
+  classification: Doc<"emailReceipts">["classification"],
+  signature: string,
+) {
+  const current = review?.contextKey === context.contextKey;
+  const proposal = current && !review?.job ? review?.proposal : undefined;
+  const recommendation = proposal?.recommendation;
+  const procedure = context.candidates.find((item) => item.id === proposal?.procedureId);
+  const step = procedure?.steps.find((item) => item.id === recommendation?.stepId);
+  const pendingStep =
+    procedure &&
+    step &&
+    (context.selectedStep?.id !== step.id || context.selectedStep.procedureId !== procedure.id)
+      ? { procedure, step }
+      : undefined;
+  const language = supportedEmailLanguage(
+    (current ? review?.draftLocale : undefined) ?? context.customerLocale,
+  );
+  const canSuggestDraft =
+    !context.workflowActive &&
+    language &&
+    (!recommendation || (recommendation.action === "reply" && !recommendation.stepId));
+  const suggestedDraft =
+    canSuggestDraft &&
+    language &&
+    context.identityMismatch &&
+    ["order_status", "delivery_issue"].includes(classification?.category ?? "")
+      ? orderIdentityDraft(language, signature)
+      : canSuggestDraft && context.missingReference && language
+        ? renderAutomaticReply({ intent: "reference", confidence: 1 }, language, "order_status", {
+            statuses: [],
+            preparing: false,
+            missingOrder: true,
+            hasReference: false,
+            shopName: signature,
+          })
+        : null;
+
+  return {
+    proposal,
+    pendingStep,
+    suggestedDraft,
+    draft:
+      review?.draftLocale && !pendingStep?.step.confirmation ? proposal?.draftReply : undefined,
+    stepRequiresConfirmation: Boolean(pendingStep?.step.confirmation),
   };
 }

@@ -5,6 +5,7 @@ import PostalMime, { type Email } from "postal-mime";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
+import { reviewStatuses } from "../../convex/lib/humanReviewPolicy";
 import { AttributionBadge } from "./attribution-badge";
 import { AutomaticReplyPanel } from "./automatic-replies";
 import { EmailClassification } from "./email-classification";
@@ -12,6 +13,7 @@ import { HumanReviewPanel } from "./human-review-panel";
 import { OrderContext } from "./order-context";
 import { SavTicketWorkflow } from "./sav-ticket-workflow";
 import { TicketActivity } from "./ticket-activity";
+import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Skeleton } from "./ui/skeleton";
 
@@ -67,7 +69,16 @@ export function EmailConversationPage({
           {subject || "Conversation"}
         </h1>
         {incoming && (
-          <p className="mt-2 break-words text-sm text-muted-foreground">{incoming.sender}</p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <p className="break-words text-sm text-muted-foreground">{incoming.sender}</p>
+            {incoming.ticketStatus && (
+              <Badge
+                variant={incoming.ticketStatus === "waiting_customer" ? "secondary" : "outline"}
+              >
+                {reviewStatuses[incoming.ticketStatus]}
+              </Badge>
+            )}
+          </div>
         )}
       </header>
       {messages === undefined && (
@@ -84,9 +95,6 @@ export function EmailConversationPage({
       {Boolean(messages?.length) && (
         <div className="grid items-start gap-6 pt-6 xl:grid-cols-[minmax(0,1fr)_19rem]">
           <div className="min-w-0 space-y-4">
-            {incoming?.receiptId && (
-              <HumanReviewPanel key={incoming.receiptId} receiptId={incoming.receiptId} />
-            )}
             <section aria-label="Messages de la conversation">
               {!includeOlder && (messages?.length ?? 0) >= 25 && (
                 <Button
@@ -110,6 +118,9 @@ export function EmailConversationPage({
                 ))}
               </ol>
             </section>
+            {incoming?.receiptId && (
+              <HumanReviewPanel key={incoming.receiptId} receiptId={incoming.receiptId} />
+            )}
           </div>
           {incoming?.receiptId && (
             <aside

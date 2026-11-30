@@ -1,7 +1,7 @@
 import { type Infer, v } from "convex/values";
 import { type Category, categoryValidator, priorityValidator } from "./emailClassificationPolicy";
 import { translation } from "./emailTranslationPolicy";
-import { postReplyStatus } from "./humanReviewPolicy";
+import { type PostReplyStatus, postReplyStatus } from "./humanReviewPolicy";
 
 export const AUTO_REPLY_MODEL = "gpt-6-luna";
 export const AUTO_REPLY_WINDOW = 2 * 3600_000;
@@ -256,6 +256,21 @@ const copy = {
     },
   },
 };
+export function statusAfterManualReply(
+  text: string,
+  signatureName: string | null | undefined,
+  proposalDraft: string | undefined,
+  afterReply: PostReplyStatus | undefined,
+  suggestedDraft: string | null,
+): PostReplyStatus {
+  const body = signSupportReply(text, signatureName);
+  if (proposalDraft && body === signSupportReply(proposalDraft, signatureName))
+    return afterReply ?? "in_progress";
+  if (suggestedDraft && body === signSupportReply(suggestedDraft, signatureName))
+    return "waiting_customer";
+  return "in_progress";
+}
+
 export function signSupportReply(text: string, name: string | undefined | null) {
   const body = text.trim();
   return body && name && body.split("\n").at(-1)?.trim() !== name ? `${body}\n\n${name}` : body;
