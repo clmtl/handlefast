@@ -6,6 +6,17 @@ export const me = query({
   handler: async (ctx) => {
     const { authUser } = await requireAuthContext(ctx);
     const profile = await getProfileByAuthUserId(ctx, authUser._id);
+    const hasPendingInvitation = Boolean(
+      await ctx.db
+        .query("teamInvitations")
+        .withIndex("by_email_and_state_and_expiresAt", (q) =>
+          q
+            .eq("email", authUser.email.trim().toLowerCase())
+            .eq("state", "pending")
+            .gt("expiresAt", Date.now()),
+        )
+        .first(),
+    );
 
     if (!profile) {
       return {
@@ -16,6 +27,8 @@ export const me = query({
         shopSettings: [],
         inboundEmailRoutes: [],
         hasCompletedOnboarding: false,
+        hasPendingInvitation,
+        activeOrganizationId: undefined,
       };
     }
 
@@ -28,7 +41,9 @@ export const me = query({
       await Promise.all(memberships.map((membership) => ctx.db.get(membership.organizationId)))
     ).filter((organization) => organization !== null);
 
-    const activeOrganization = organizations[0];
+    const activeOrganization =
+      organizations.find((organization) => organization._id === profile.activeOrganizationId) ??
+      organizations[0];
     const shops = activeOrganization
       ? await ctx.db
           .query("shops")
@@ -72,6 +87,8 @@ export const me = query({
       shopSettings,
       inboundEmailRoutes,
       hasCompletedOnboarding: memberships.length > 0,
+      hasPendingInvitation,
+      activeOrganizationId: activeOrganization?._id,
     };
   },
 });

@@ -404,3 +404,64 @@ describe("auth and SaaS foundation", () => {
     ).rejects.toThrow("Forbidden");
   });
 });
+
+test("an invitation joins the existing workspace after email verification and keeps distinct profiles", async () => {
+  const t = createTestBackend();
+  const owner = await createWorkspace(t, "owner-team");
+  const stranger = await createWorkspace(t, "stranger-team");
+  const args = {
+    organizationId: owner.organizationId,
+    email: "  AGENT-TEAM@EXAMPLE.COM ",
+    name: "Nico",
+  };
+  await expect(stranger.client.mutation(api.team.invite, args)).rejects.toThrow("Forbidden");
+  const invitation = await owner.client.mutation(api.team.invite, args);
+  expect(await owner.client.mutation(api.team.invite, args)).toBe(invitation);
+  const agent = await createAuthenticatedClient(t, "agent-team", { emailVerified: false });
+  await expect(agent.client.mutation(api.onboarding.bootstrap, {})).rejects.toThrow(
+    "EmailVerificationRequired",
+  );
+  await t.mutation(components.betterAuth.adapter.updateOne, {
+    input: {
+      model: "user",
+      where: [{ field: "_id", value: agent.authUserId }],
+      update: { emailVerified: true },
+    },
+  });
+  const result = await agent.client.mutation(api.onboarding.bootstrap, {});
+  expect(result).toMatchObject({
+    organizationId: owner.organizationId,
+    shopId: owner.shopId,
+    created: false,
+  });
+  expect(result.profileId).not.toBe(owner.profileId);
+  const viewer = await agent.client.query(api.viewer.me);
+  expect(viewer.shops.map((shop) => shop._id)).toEqual([owner.shopId]);
+  expect(viewer.memberships).toHaveLength(1);
+  expect(viewer.memberships[0]).toMatchObject({ role: "agent", displayName: "Nico" });
+  expect(viewer.hasPendingInvitation).toBe(false);
+  await expect(agent.client.mutation(api.team.invite, args)).rejects.toThrow("Forbidden");
+});
+
+test("an existing account can join and switch between its own workspace and the invited team", async () => {
+  const t = createTestBackend();
+  const owner = await createWorkspace(t, "team-lead");
+  const agent = await createWorkspace(t, "existing-agent");
+  await owner.client.mutation(api.team.invite, {
+    organizationId: owner.organizationId,
+    email: "existing-agent@example.com",
+    name: "Nico",
+  });
+  let viewer = await agent.client.query(api.viewer.me);
+  expect(viewer.hasPendingInvitation).toBe(true);
+  await agent.client.mutation(api.onboarding.bootstrap, {});
+  viewer = await agent.client.query(api.viewer.me);
+  expect(viewer.activeOrganizationId).toBe(owner.organizationId);
+  expect(viewer.shops.map((shop) => shop._id)).toEqual([owner.shopId]);
+  await agent.client.mutation(api.team.selectOrganization, {
+    organizationId: agent.organizationId,
+  });
+  viewer = await agent.client.query(api.viewer.me);
+  expect(viewer.activeOrganizationId).toBe(agent.organizationId);
+  expect(viewer.shops.map((shop) => shop._id)).toEqual([agent.shopId]);
+});
