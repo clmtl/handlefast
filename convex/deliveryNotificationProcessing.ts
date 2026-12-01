@@ -13,7 +13,7 @@ export const send = internalAction({
   handler: async (ctx, { id }): Promise<null> => {
     const input = await ctx.runMutation(internal.deliveryMonitoring.claimSend, { id });
     if (!input) return null;
-    const result = await deliverEmail(input.payload, `handlefast-delay/${id}`, input.provider);
+    const result = await deliverEmail(input.payload, `handlefast-delay/${id}`);
     if ("id" in result)
       await ctx.runMutation(internal.deliveryMonitoring.sent, {
         id,

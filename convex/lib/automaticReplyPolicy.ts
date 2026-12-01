@@ -84,7 +84,6 @@ export const emailPayload = v.object({
 });
 export type EmailPayload = Infer<typeof emailPayload>;
 export const emailSendProvider = v.union(v.literal("resend"), v.literal("ses"));
-export type EmailSendProvider = Infer<typeof emailSendProvider>;
 export const automaticReplyFields = {
   receiptId: v.id("emailReceipts"),
   shopId: v.id("shops"),

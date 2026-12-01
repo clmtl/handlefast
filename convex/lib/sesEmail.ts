@@ -1,6 +1,6 @@
 import { AwsClient } from "aws4fetch";
 import { env } from "../_generated/server";
-import { validMessageId } from "./automaticReplyPolicy";
+import { validMailbox, validMessageId } from "./automaticReplyPolicy";
 
 type SesScope = "auth" | "shop";
 
@@ -24,7 +24,9 @@ export function sesCredentials(scope: SesScope) {
   }
 }
 
-export function sesShopDomain(domain: string) {
+export function sesShopAddressAllowed(address: string) {
+  if (!validMailbox(address)) return false;
+  const domain = address.slice(address.lastIndexOf("@") + 1).toLowerCase();
   try {
     const domains: unknown = JSON.parse(env.SES_SHOP_DOMAINS ?? "[]");
     return Array.isArray(domains) && domains.includes(domain);

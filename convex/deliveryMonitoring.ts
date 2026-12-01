@@ -4,7 +4,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { env, internalMutation, type MutationCtx, mutation, query } from "./_generated/server";
 import { assertCanManageOrganization, requireShopMembership } from "./lib/authorization";
-import { emailPayload, emailSendProvider } from "./lib/automaticReplyPolicy";
+import { emailPayload } from "./lib/automaticReplyPolicy";
 import { ensureDeliveryPromise, inspectDelivery } from "./lib/deliveryContext";
 import {
   DAY,
@@ -21,7 +21,7 @@ import {
 } from "./lib/deliveryPolicy";
 import { replyAlias } from "./lib/inboundEmailRoutes";
 import { shopLocale, supportedEmailLanguage } from "./lib/shopLanguage";
-import { shopEmailProvider, verifiedShopSender } from "./lib/shopSender";
+import { verifiedShopSender } from "./lib/shopSender";
 import { approveTrackingNotice, inspectTrackingNotice } from "./lib/trackingNotice";
 
 async function startScan(
@@ -536,10 +536,7 @@ export const approve = mutation({
 
 export const claimSend = internalMutation({
   args: { id: v.id("delayNotices") },
-  returns: v.union(
-    v.null(),
-    v.object({ token: v.string(), payload: emailPayload, provider: emailSendProvider }),
-  ),
+  returns: v.union(v.null(), v.object({ token: v.string(), payload: emailPayload })),
   handler: async (ctx, { id }) => {
     const row = await ctx.db.get(id);
     if (
@@ -555,6 +552,12 @@ export const claimSend = internalMutation({
     }
     if ((row.sendDeadline ?? 0) <= Date.now() || row.expiresAt <= Date.now() || row.attempts >= 3) {
       await stop(ctx, row, "expired");
+      return null;
+    }
+    if (row.attempts > 0 && row.sendProvider !== "ses") {
+      // A retry across providers cannot establish whether the old send was accepted.
+      await ctx.db.patch(id, { acceptanceUncertain: true });
+      await stop(ctx, row, "delivery_unknown");
       return null;
     }
     if (row.trackingScenario) {
@@ -589,18 +592,15 @@ export const claimSend = internalMutation({
       }
     }
     const token = crypto.randomUUID();
-    // Pending sends created before SES was available already used the Resend idempotency key.
-    const provider =
-      row.sendProvider ?? (row.attempts > 0 ? "resend" : shopEmailProvider(row.payload.from));
     await ctx.db.patch(id, {
       status: "sending",
-      sendProvider: provider,
+      sendProvider: "ses",
       token,
       attempts: row.attempts + 1,
       nextAttemptAt: Date.now() + NOTICE_LEASE,
       updatedAt: Date.now(),
     });
-    return { token, payload: row.payload, provider };
+    return { token, payload: row.payload };
   },
 });
 export const sent = internalMutation({
@@ -671,18 +671,11 @@ export const recover = internalMutation({
           await stop(ctx, row, "expired");
           continue;
         }
-        if (status === "sending" && row.sendProvider === "ses") {
+        if (status === "sending") {
           await ctx.db.patch(row._id, { acceptanceUncertain: true });
           await stop(ctx, row, "delivery_unknown");
           continue;
         }
-        if (status === "sending")
-          await ctx.db.patch(row._id, {
-            status: "retrying",
-            acceptanceUncertain: true,
-            token: undefined,
-            nextAttemptAt: Date.now(),
-          });
         await ctx.scheduler.runAfter(0, internal.deliveryNotificationProcessing.send, {
           id: row._id,
         });

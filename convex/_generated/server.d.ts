@@ -38,10 +38,7 @@ type Env = {
   readonly LOCAL_TEST_ORIGINS: string | undefined;
   readonly OPENAI_API_KEY: string | undefined;
   readonly REQUIRE_EMAIL_APPROVAL: string | undefined;
-  readonly RESEND_API_KEY: string | undefined;
-  readonly RESEND_SHOP_API_KEYS: string | undefined;
   readonly SES_AUTH_CREDENTIALS: string | undefined;
-  readonly SES_AUTH_ENABLED: string | undefined;
   readonly SES_REGION: string | undefined;
   readonly SES_SHOP_CREDENTIALS: string | undefined;
   readonly SES_SHOP_DOMAINS: string | undefined;
