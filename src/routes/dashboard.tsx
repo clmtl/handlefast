@@ -12,6 +12,7 @@ import {
   LogOut,
   Mail,
   Plus,
+  Settings2,
   ShoppingBag,
   Store,
   Truck,
@@ -23,8 +24,7 @@ import { LoadingScreen, RequireAuth } from "@/components/auth-layout";
 import { AutomaticReplySettings } from "@/components/automatic-replies";
 import { DeliveryMonitoring } from "@/components/delivery-monitoring";
 import { EmailConversationPage } from "@/components/email-conversation-page";
-import { EmailTriageInbox } from "@/components/email-triage-inbox";
-import { HumanReviewInbox } from "@/components/human-review-inbox";
+import { EmailTriageInbox, type InboxView } from "@/components/email-triage-inbox";
 import { InboundEmailSettings } from "@/components/inbound-email-settings";
 import { SavPlaybookSettings } from "@/components/sav-playbook-settings";
 import { ShopifyGuidedConnect } from "@/components/shopify-guided-connect";
@@ -64,28 +64,41 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { authClient } from "@/lib/auth-client";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 
 const sections = {
   overview: { label: "Vue d’ensemble", icon: LayoutDashboard },
-  inbox: { label: "Boîte SAV", icon: Inbox },
-  reviews: { label: "À traiter", icon: ListChecks },
-  replies: { label: "Réponses automatiques", icon: Bot },
+  inbox: { label: "Tickets SAV", icon: Inbox },
   team: { label: "Équipe", icon: UsersRound },
-  playbook: { label: "Process et modèles SAV", icon: ListChecks },
+  playbook: { label: "Paramètres SAV", icon: Settings2 },
   deliveries: { label: "Retards de livraison", icon: Truck },
-  email: { label: "Réception email", icon: Mail },
   shopify: { label: "Shopify et suivi", icon: ShoppingBag },
 } as const;
 type Section = keyof typeof sections;
 const groups: { label: string; items: Section[] }[] = [
-  { label: "Espace de travail", items: ["overview", "inbox", "reviews"] },
-  { label: "Automatisations", items: ["replies", "deliveries"] },
+  { label: "Espace de travail", items: ["overview", "inbox"] },
+  { label: "Automatisations", items: ["deliveries"] },
   { label: "Paramètres", items: ["playbook", "team"] },
-  { label: "Connexions", items: ["email", "shopify"] },
+  { label: "Connexions", items: ["shopify"] },
 ];
+const inboxViews: InboxView[] = [
+  "open",
+  "in_progress",
+  "waiting_customer",
+  "resolved",
+  "all",
+  "review",
+  "other",
+];
+const savSettings = {
+  process: { label: "Process et modèles", icon: ListChecks },
+  receiving: { label: "Réception email", icon: Mail },
+  sending: { label: "Réponses automatiques", icon: Bot },
+} as const;
+type SavSettingsView = keyof typeof savSettings;
 const roles = {
   owner: "Propriétaire",
   admin: "Administrateur",
@@ -99,18 +112,28 @@ export const Route = createFileRoute("/dashboard")({
   ): {
     view?: Section;
     shop?: string;
-    review?: "in_progress" | "waiting_customer";
+    review?: InboxView;
+    settings?: SavSettingsView;
     email?: Id<"emailReceipts">;
   } => ({
     view:
-      typeof search.view === "string" && Object.hasOwn(sections, search.view)
-        ? (search.view as Section)
-        : undefined,
+      search.view === "reviews"
+        ? "inbox"
+        : search.view === "email" || search.view === "replies"
+          ? "playbook"
+          : typeof search.view === "string" && Object.hasOwn(sections, search.view)
+            ? (search.view as Section)
+            : undefined,
     shop: typeof search.shop === "string" ? search.shop : undefined,
-    review:
-      search.review === "in_progress" || search.review === "waiting_customer"
-        ? search.review
-        : undefined,
+    review: inboxViews.find((view) => search.review === view),
+    settings:
+      search.view === "email"
+        ? "receiving"
+        : search.view === "replies"
+          ? "sending"
+          : typeof search.settings === "string" && Object.hasOwn(savSettings, search.settings)
+            ? (search.settings as SavSettingsView)
+            : undefined,
     email:
       typeof search.email === "string" && /^[a-z0-9]{32}$/.test(search.email)
         ? (search.email as Id<"emailReceipts">)
@@ -205,7 +228,13 @@ function Dashboard() {
                   setWorkspaceError("");
                   try {
                     await selectOrganization({ organizationId: active._id });
-                    await navigate({ search: { view: search.view } });
+                    await navigate({
+                      search: {
+                        view: search.view,
+                        settings: search.settings,
+                        review: search.review,
+                      },
+                    });
                   } catch {
                     setWorkspaceError("Impossible de changer d’espace.");
                   }
@@ -276,9 +305,7 @@ function Dashboard() {
               key={search.email}
               receiptId={search.email}
               shopId={shop._id}
-              backLabel={
-                section === "reviews" || section === "inbox" ? "Retour à la liste" : "Retour"
-              }
+              backLabel={section === "inbox" ? "Retour aux tickets" : "Retour"}
               onBack={closeEmail}
             />
           )}
@@ -306,11 +333,18 @@ function Dashboard() {
               <TeamSettings key={organizationId} organizationId={organizationId} />
             ) : shop ? (
               <DashboardView
-                key={`${shop._id}:${section}:${search.review ?? ""}`}
+                key={`${shop._id}:${section}`}
                 shopId={shop._id}
                 section={section}
                 shop={search.shop}
                 review={search.review}
+                settings={search.settings}
+                onInboxViewChange={(review) =>
+                  void navigate({ search: (previous) => ({ ...previous, review }) })
+                }
+                onSettingsViewChange={(settings) =>
+                  void navigate({ search: (previous) => ({ ...previous, settings }) })
+                }
                 openEmail={openEmail}
               />
             ) : (
@@ -426,7 +460,7 @@ function DashboardSidebar({
                         <span>{label}</span>
                       </Link>
                     </SidebarMenuButton>
-                    {view === "reviews" && Boolean(counts?.open) && (
+                    {view === "inbox" && Boolean(counts?.open) && (
                       <SidebarMenuBadge className="text-primary">
                         {counts?.open}
                         {counts?.openMore ? "+" : ""}
@@ -458,27 +492,61 @@ function DashboardView({
   shopId,
   shop,
   review,
+  settings,
+  onInboxViewChange,
+  onSettingsViewChange,
   openEmail,
 }: {
   section: Section;
   shopId: Id<"shops">;
   shop?: string;
-  review?: "in_progress" | "waiting_customer";
+  review?: InboxView;
+  settings?: SavSettingsView;
+  onInboxViewChange: (view: InboxView) => void;
+  onSettingsViewChange: (settings: SavSettingsView) => void;
   openEmail: (id: Id<"emailReceipts">) => void;
 }) {
   switch (section) {
     case "inbox":
-      return <EmailTriageInbox shopId={shopId} openEmail={openEmail} />;
-    case "reviews":
-      return <HumanReviewInbox shopId={shopId} initialStatus={review} openEmail={openEmail} />;
-    case "replies":
-      return <AutomaticReplySettings shopId={shopId} />;
+      return (
+        <EmailTriageInbox
+          shopId={shopId}
+          view={review ?? "open"}
+          onViewChange={onInboxViewChange}
+          openEmail={openEmail}
+        />
+      );
     case "playbook":
-      return <SavPlaybookSettings key={shopId} shopId={shopId} />;
+      return (
+        <Tabs
+          value={settings ?? "process"}
+          onValueChange={(value) => onSettingsViewChange(value as SavSettingsView)}
+          className="gap-5"
+        >
+          <TabsList
+            aria-label="Paramètres SAV"
+            className="h-auto max-w-full flex-wrap justify-start gap-1"
+          >
+            {Object.entries(savSettings).map(([value, { label, icon: Icon }]) => (
+              <TabsTrigger key={value} value={value} className="min-h-9 flex-initial px-3">
+                <Icon aria-hidden="true" />
+                {label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          <TabsContent value="process">
+            <SavPlaybookSettings shopId={shopId} />
+          </TabsContent>
+          <TabsContent value="receiving">
+            <InboundEmailSettings shopId={shopId} openEmail={openEmail} />
+          </TabsContent>
+          <TabsContent value="sending">
+            <AutomaticReplySettings shopId={shopId} />
+          </TabsContent>
+        </Tabs>
+      );
     case "deliveries":
       return <DeliveryMonitoring shopId={shopId} />;
-    case "email":
-      return <InboundEmailSettings shopId={shopId} openEmail={openEmail} />;
     case "shopify":
       return <ShopifySettings shopId={shopId} />;
     default:
@@ -526,7 +594,9 @@ function Overview({
     : "…";
   const automations = [
     {
-      view: "replies" as const,
+      view: "playbook" as const,
+      settings: "sending" as const,
+      icon: Bot,
       label: "Réponses automatiques",
       status: reply
         ? reply.approvalRequired
@@ -540,6 +610,8 @@ function Overview({
     },
     {
       view: "deliveries" as const,
+      settings: undefined,
+      icon: Truck,
       label: "Retards de livraison",
       status: delivery
         ? delivery.config?.mode === "live"
@@ -562,28 +634,29 @@ function Overview({
             label: "À traiter",
             value: counts ? `${counts.open}${counts.openMore ? "+" : ""}` : null,
             icon: ListChecks,
-            view: "reviews" as const,
+            view: "inbox" as const,
             tone: "bg-primary/10 text-primary",
           },
           {
             label: "En cours",
             value: counts ? `${counts.inProgress}${counts.inProgressMore ? "+" : ""}` : null,
             icon: Clock3,
-            view: "reviews" as const,
+            view: "inbox" as const,
             tone: "bg-amber-50 text-amber-800",
           },
           {
             label: "En attente du client",
             value: counts ? `${counts.waiting}${counts.waitingMore ? "+" : ""}` : null,
             icon: Clock3,
-            view: "reviews" as const,
+            view: "inbox" as const,
             tone: "bg-sky-50 text-sky-800",
           },
           {
             label: "Réception email",
             value: mail ? emailStatus : null,
             icon: Mail,
-            view: "email" as const,
+            view: "playbook" as const,
+            settings: "receiving" as const,
             tone: "bg-sky-50 text-sky-800",
           },
           {
@@ -600,6 +673,7 @@ function Overview({
             search={{
               view: metric.view,
               shop,
+              settings: metric.settings,
               review:
                 metric.label === "En cours"
                   ? "in_progress"
@@ -636,8 +710,8 @@ function Overview({
           <CardHeader className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-4 sm:px-5">
             <h2 className="font-semibold">Derniers tickets SAV</h2>
             <Button asChild variant="ghost" size="sm">
-              <Link to="/dashboard" search={{ view: "inbox", shop }}>
-                Ouvrir la boîte <ChevronRight />
+              <Link to="/dashboard" search={{ view: "inbox", shop, review: "all" }}>
+                Voir tous les tickets <ChevronRight />
               </Link>
             </Button>
           </CardHeader>
@@ -696,12 +770,12 @@ function Overview({
           <CardContent className="px-0">
             <ul className="divide-y">
               {automations.map((item) => {
-                const Icon = sections[item.view].icon;
+                const Icon = item.icon;
                 return (
                   <li key={item.view}>
                     <Link
                       to="/dashboard"
-                      search={{ view: item.view, shop }}
+                      search={{ view: item.view, shop, settings: item.settings }}
                       className="flex items-center gap-3 px-4 py-4 hover:bg-muted/45 sm:px-5"
                     >
                       <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
