@@ -8,6 +8,7 @@ import { api, components, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { emailExpiresAt, MAX_EMAIL_BYTES, RAW_EMAIL_CONTENT_TYPE } from "./lib/emailPolicy";
 import { classifyWithLuna } from "./lib/emailTriageModel";
+import { forwardingAddress, replyAlias } from "./lib/inboundEmailRoutes";
 import { signWebhookBody } from "./lib/webhookSignatures";
 import schema from "./schema";
 
@@ -641,7 +642,22 @@ describe("durable email storage", () => {
     vi.stubEnv("INBOUND_SES_FORWARDING_DOMAIN", "inbound.handlefast.example");
     vi.stubEnv("SITE_URL", "http://localhost:3000");
     const f = await prepare();
+    vi.stubEnv("INBOUND_SES_SHOP_IDS", JSON.stringify([f.workspace.shopId]));
+    const other = await createWorkspace(f.t, "cloudflare");
+    const otherRoute = await other.client.query(api.inboundEmailRoutes.getForShop, {
+      shopId: other.shopId,
+    });
+    if (!otherRoute) throw new Error("Missing Cloudflare route");
     const relay = `${f.route.localPart}@inbound.handlefast.example`;
+    const token = "14e81124-f7db-44c8-9db0-26c8288c0410";
+    expect(replyAlias(f.route, "reply", token)).toBe(
+      `hf_reply_${token}@inbound.handlefast.example`,
+    );
+    expect(replyAlias(f.route, "delay", token)).toBe(
+      `hf_delay_${token}@inbound.handlefast.example`,
+    );
+    expect(forwardingAddress(otherRoute)).toBe(otherRoute.address);
+    expect(replyAlias(otherRoute, "reply", token)).toBe(`hf_reply_${token}@${otherRoute.domain}`);
     const body = JSON.stringify({ operation: "reserve", ...f.input });
     const post = async (secret: string) => {
       const timestamp = String(Date.now());

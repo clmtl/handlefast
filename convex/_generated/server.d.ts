@@ -33,6 +33,7 @@ type Env = {
   readonly GMAIL_OAUTH_CLIENT_ID: string | undefined;
   readonly INBOUND_EMAIL_DOMAIN: string | undefined;
   readonly INBOUND_SES_FORWARDING_DOMAIN: string | undefined;
+  readonly INBOUND_SES_SHOP_IDS: string | undefined;
   readonly INBOUND_SES_WEBHOOK_SECRET: string | undefined;
   readonly LOCAL_TEST_ORIGINS: string | undefined;
   readonly OPENAI_API_KEY: string | undefined;

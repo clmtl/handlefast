@@ -38,11 +38,14 @@ restent rattachés aux routes HandleFast existantes.
    `10 inbound-smtp.eu-west-1.amazonaws.com.`. Voir les
    [endpoints de réception SES](https://docs.aws.amazon.com/general/latest/gr/ses.html).
 4. Faire les tests de bout en bout avec une adresse de staging et une adresse
-   pilote. Après validation, définir `INBOUND_SES_FORWARDING_DOMAIN` sur
-   Convex pour afficher ce sous-domaine dans **Réception email**. La valeur de
-   `INBOUND_EMAIL_DOMAIN` continue de servir pour les identifiants historiques
-   et les Reply-To. La pile reconnaît le préfixe `hf_prod_` pour la
-   production et `hf_` pour le staging, y compris les alias de réponse.
+   pilote. Après validation, définir `INBOUND_SES_FORWARDING_DOMAIN` et
+   `INBOUND_SES_SHOP_IDS` sur Convex. Cette liste JSON contient les identifiants
+   Convex des boutiques migrées. Pour chaque boutique incluse, HandleFast
+   affiche le sous-domaine dans **Réception email** et l’utilise pour les
+   nouveaux Reply-To. La valeur de `INBOUND_EMAIL_DOMAIN` continue de servir
+   de domaine canonique aux routes existantes et aux anciens Reply-To. La
+   pile reconnaît le préfixe `hf_prod_` pour la production et `hf_` pour le
+   staging, y compris les alias de réponse.
 
 ## Configurer les boutiques
 

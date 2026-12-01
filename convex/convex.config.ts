@@ -12,6 +12,7 @@ const app = defineApp({
     GMAIL_OAUTH_CLIENT_ID: v.optional(v.string()),
     INBOUND_EMAIL_DOMAIN: v.optional(v.string()),
     INBOUND_SES_FORWARDING_DOMAIN: v.optional(v.string()),
+    INBOUND_SES_SHOP_IDS: v.optional(v.string()),
     INBOUND_SES_WEBHOOK_SECRET: v.optional(v.string()),
     REQUIRE_EMAIL_APPROVAL: v.optional(v.string()),
     RESEND_API_KEY: v.optional(v.string()),
