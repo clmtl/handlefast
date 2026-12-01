@@ -1,0 +1,73 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Track bounces and complaints from HandleFast transactional email.
+Resources:
+  TransactionalMail:
+    Type: AWS::SES::ConfigurationSet
+    Properties:
+      Name: !Ref AWS::StackName
+      ReputationOptions:
+        ReputationMetricsEnabled: true
+      SuppressionOptions:
+        SuppressedReasons: [BOUNCE, COMPLAINT]
+  FeedbackTopic:
+    Type: AWS::SNS::Topic
+  FeedbackTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref FeedbackTopic]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ses.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref FeedbackTopic
+            Condition:
+              StringEquals:
+                AWS:SourceAccount: !Ref AWS::AccountId
+                AWS:SourceArn: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${TransactionalMail}'
+  FeedbackQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+  FeedbackQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref FeedbackQueue]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: sns.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt FeedbackQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !Ref FeedbackTopic
+  FeedbackSubscription:
+    Type: AWS::SNS::Subscription
+    DependsOn: FeedbackQueuePolicy
+    Properties:
+      Protocol: sqs
+      TopicArn: !Ref FeedbackTopic
+      Endpoint: !GetAtt FeedbackQueue.Arn
+      RawMessageDelivery: true
+  FeedbackDestination:
+    Type: AWS::SES::ConfigurationSetEventDestination
+    DependsOn: [FeedbackTopicPolicy, FeedbackSubscription]
+    Properties:
+      ConfigurationSetName: !Ref TransactionalMail
+      EventDestination:
+        Name: bounce-and-complaint
+        Enabled: true
+        MatchingEventTypes: [bounce, complaint, reject]
+        SnsDestination:
+          TopicARN: !Ref FeedbackTopic
+Outputs:
+  ConfigurationSet:
+    Value: !Ref TransactionalMail
+  FeedbackQueue:
+    Value: !Ref FeedbackQueue

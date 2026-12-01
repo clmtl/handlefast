@@ -2,17 +2,10 @@
 
 ## Expéditeur des emails SAV
 
-Après avoir vérifié le domaine expéditeur dans Resend, renseigner
-`VERIFIED_SHOP_SENDERS` sur le backend Convex. Cette variable contient un objet
-JSON qui associe chaque identifiant Convex de boutique à son adresse SAV exacte, par
-exemple `{"shopId":"support@example.com"}`. L’adresse doit aussi être enregistrée
-dans **Réception email**. Un changement d’adresse demande une nouvelle autorisation.
-La confirmation du transfert entrant ne donne aucune permission d’envoi.
-
-`RESEND_SHOP_API_KEYS` est un objet JSON qui associe chaque domaine à sa clé
-Resend d’envoi, limitée à ce domaine. Enregistrer ces clés uniquement dans les
-variables d’environnement du déploiement Convex. `RESEND_API_KEY` sert aux
-e-mails de connexion.
+L’adresse SAV de chaque boutique est autorisée explicitement sur le backend
+Convex et renseignée dans **Réception email**. La procédure
+[Amazon SES](docs/amazon-ses-sending.md) couvre la vérification des domaines,
+les emails de connexion et la migration progressive depuis Resend.
 
 ## Import direct de l’historique Gmail
 

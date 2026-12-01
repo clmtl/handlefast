@@ -12,6 +12,7 @@ import {
   autoReplyStatus,
   effectiveReplyPolicy,
   emailPayload,
+  emailSendProvider,
   matchesRule,
   planValidator,
   renderAutomaticReply,
@@ -28,7 +29,7 @@ import { replyAlias } from "./lib/inboundEmailRoutes";
 import { manualReplyTarget } from "./lib/manualReply";
 import { writeSavStep } from "./lib/savTicketWorkflow";
 import { normalizeCustomerLocale, supportedEmailLanguage } from "./lib/shopLanguage";
-import { verifiedShopSender } from "./lib/shopSender";
+import { shopEmailProvider, verifiedShopSender } from "./lib/shopSender";
 import {
   attribute,
   attribution,
@@ -605,7 +606,10 @@ export const preparationFailed = internalMutation({
 
 export const claimSend = internalMutation({
   args: { id: v.id("automaticReplies") },
-  returns: v.union(v.null(), v.object({ token: v.string(), payload: emailPayload })),
+  returns: v.union(
+    v.null(),
+    v.object({ token: v.string(), payload: emailPayload, provider: emailSendProvider }),
+  ),
   handler: async (ctx, { id }) => {
     const row = await ctx.db.get(id);
     if (
@@ -645,14 +649,18 @@ export const claimSend = internalMutation({
       }
     }
     const token = crypto.randomUUID();
+    // Pending sends created before SES was available already used the Resend idempotency key.
+    const provider =
+      row.sendProvider ?? (row.attempts > 0 ? "resend" : shopEmailProvider(row.payload.from));
     await ctx.db.patch(id, {
       status: "sending",
+      sendProvider: provider,
       token,
       attempts: row.attempts + 1,
       firstAttemptAt: row.firstAttemptAt ?? Date.now(),
       nextAttemptAt: Date.now() + AUTO_REPLY_LEASE,
     });
-    return { token, payload: row.payload };
+    return { token, payload: row.payload, provider };
   },
 });
 
@@ -742,6 +750,11 @@ export const recover = internalMutation({
       for (const row of rows) {
         if (row.expiresAt <= Date.now() || status === "generating") {
           await stop(ctx, row, "processing_interrupted");
+          continue;
+        }
+        if (status === "sending" && row.sendProvider === "ses") {
+          await ctx.db.patch(row._id, { acceptanceUncertain: true });
+          await stop(ctx, row, "delivery_unknown");
           continue;
         }
         if (status === "sending")
