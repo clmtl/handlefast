@@ -9,7 +9,7 @@ import {
   type QueryCtx,
   query,
 } from "./_generated/server";
-import { requireShopMembership } from "./lib/authorization";
+import { requireInboxScope, requireShopMembership } from "./lib/authorization";
 import { activeAutoReply, signSupportReply } from "./lib/automaticReplyPolicy";
 import { categoryValidator, priorityValidator } from "./lib/emailClassificationPolicy";
 import { humanReviewContext, reviewReplyContext } from "./lib/humanReviewContext";
@@ -313,7 +313,12 @@ function reviewList(
 }
 
 export const overview = query({
-  args: { shopId: v.id("shops"), asOf: v.number(), ticketsOnly: v.optional(v.boolean()) },
+  args: {
+    shopId: v.optional(v.id("shops")),
+    organizationId: v.optional(v.id("organizations")),
+    asOf: v.number(),
+    ticketsOnly: v.optional(v.boolean()),
+  },
   returns: v.object({
     open: v.number(),
     inProgress: v.number(),
@@ -322,12 +327,23 @@ export const overview = query({
     inProgressMore: v.boolean(),
     waitingMore: v.boolean(),
   }),
-  handler: async (ctx, { shopId, asOf, ticketsOnly }) => {
-    await requireShopMembership(ctx, shopId);
-    const now = Math.max(asOf, Date.now());
+  handler: async (ctx, args) => {
+    const { shopId, organizationId } = await requireInboxScope(ctx, args);
+    const now = Math.max(args.asOf, Date.now());
     const [open, progress, waiting] = await Promise.all(
       (["open", "in_progress", "waiting_customer"] as const).map((status) =>
-        reviewList(ctx, shopId, status, ticketsOnly).take(51),
+        (shopId
+          ? reviewList(ctx, shopId, status, args.ticketsOnly)
+          : ctx.db
+              .query("emailReceipts")
+              .withIndex("by_org_ticket_status_date", (q) =>
+                q
+                  .eq("organizationId", organizationId)
+                  .eq("ticketVisible", true)
+                  .eq("humanReview.status", status),
+              )
+              .order("desc")
+        ).take(51),
       ),
     );
     const countOpen = open.filter((r) => r.expiresAt > now).length,

@@ -106,6 +106,21 @@ export async function requireShopMembership(ctx: AppCtx, shopId: Id<"shops">) {
   };
 }
 
+export async function requireInboxScope(
+  ctx: AppCtx,
+  { shopId, organizationId }: { shopId?: Id<"shops">; organizationId?: Id<"organizations"> },
+) {
+  if (shopId && !organizationId) {
+    const { shop } = await requireShopMembership(ctx, shopId);
+    return { shopId: shop._id, organizationId: shop.organizationId };
+  }
+  if (organizationId && !shopId) {
+    await requireMembership(ctx, organizationId);
+    return { shopId: undefined, organizationId };
+  }
+  throw new ConvexError("InboxScopeRequired");
+}
+
 export function assertCanManageOrganization(membership: Doc<"memberships">) {
   if (!managementRoles.has(membership.role)) {
     throw new ConvexError("Forbidden");
