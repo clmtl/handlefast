@@ -42,6 +42,7 @@ import type * as lib_commerceProviders from "../lib/commerceProviders.js";
 import type * as lib_commerceSecrets from "../lib/commerceSecrets.js";
 import type * as lib_deliveryContext from "../lib/deliveryContext.js";
 import type * as lib_deliveryPolicy from "../lib/deliveryPolicy.js";
+import type * as lib_deliveryUpdateEmail from "../lib/deliveryUpdateEmail.js";
 import type * as lib_emailClassificationModel from "../lib/emailClassificationModel.js";
 import type * as lib_emailClassificationPolicy from "../lib/emailClassificationPolicy.js";
 import type * as lib_emailPolicy from "../lib/emailPolicy.js";
@@ -57,6 +58,8 @@ import type * as lib_inboundEmailRoutes from "../lib/inboundEmailRoutes.js";
 import type * as lib_localTesting from "../lib/localTesting.js";
 import type * as lib_manualReply from "../lib/manualReply.js";
 import type * as lib_savPlaybook from "../lib/savPlaybook.js";
+import type * as lib_savTicketWorkflow from "../lib/savTicketWorkflow.js";
+import type * as lib_sesEmail from "../lib/sesEmail.js";
 import type * as lib_shopLanguage from "../lib/shopLanguage.js";
 import type * as lib_shopSender from "../lib/shopSender.js";
 import type * as lib_shopifyContact from "../lib/shopifyContact.js";
@@ -69,6 +72,9 @@ import type * as lib_storefrontDeliveryMap from "../lib/storefrontDeliveryMap.js
 import type * as lib_storefrontTrackingLanguage from "../lib/storefrontTrackingLanguage.js";
 import type * as lib_storefrontTrackingPage from "../lib/storefrontTrackingPage.js";
 import type * as lib_storefrontTrackingShops from "../lib/storefrontTrackingShops.js";
+import type * as lib_ticketActivity from "../lib/ticketActivity.js";
+import type * as lib_ticketActivityPolicy from "../lib/ticketActivityPolicy.js";
+import type * as lib_trackingNotice from "../lib/trackingNotice.js";
 import type * as lib_webhookSignatures from "../lib/webhookSignatures.js";
 import type * as onboarding from "../onboarding.js";
 import type * as orderContext from "../orderContext.js";
@@ -86,10 +92,7 @@ import type * as takeoutHttp from "../takeoutHttp.js";
 import type * as takeoutImport from "../takeoutImport.js";
 import type * as team from "../team.js";
 import type * as ticketActivity from "../ticketActivity.js";
-import type * as lib_ticketActivity from "../lib/ticketActivity.js";
-import type * as lib_ticketActivityPolicy from "../lib/ticketActivityPolicy.js";
 import type * as trackingNotices from "../trackingNotices.js";
-import type * as lib_trackingNotice from "../lib/trackingNotice.js";
 import type * as viewer from "../viewer.js";
 
 import type {
@@ -133,6 +136,7 @@ declare const fullApi: ApiFromModules<{
   "lib/commerceSecrets": typeof lib_commerceSecrets;
   "lib/deliveryContext": typeof lib_deliveryContext;
   "lib/deliveryPolicy": typeof lib_deliveryPolicy;
+  "lib/deliveryUpdateEmail": typeof lib_deliveryUpdateEmail;
   "lib/emailClassificationModel": typeof lib_emailClassificationModel;
   "lib/emailClassificationPolicy": typeof lib_emailClassificationPolicy;
   "lib/emailPolicy": typeof lib_emailPolicy;
@@ -147,6 +151,9 @@ declare const fullApi: ApiFromModules<{
   "lib/inboundEmailRoutes": typeof lib_inboundEmailRoutes;
   "lib/localTesting": typeof lib_localTesting;
   "lib/manualReply": typeof lib_manualReply;
+  "lib/savPlaybook": typeof lib_savPlaybook;
+  "lib/savTicketWorkflow": typeof lib_savTicketWorkflow;
+  "lib/sesEmail": typeof lib_sesEmail;
   "lib/shopLanguage": typeof lib_shopLanguage;
   "lib/shopSender": typeof lib_shopSender;
   "lib/shopifyContact": typeof lib_shopifyContact;
@@ -159,6 +166,9 @@ declare const fullApi: ApiFromModules<{
   "lib/storefrontTrackingLanguage": typeof lib_storefrontTrackingLanguage;
   "lib/storefrontTrackingPage": typeof lib_storefrontTrackingPage;
   "lib/storefrontTrackingShops": typeof lib_storefrontTrackingShops;
+  "lib/ticketActivity": typeof lib_ticketActivity;
+  "lib/ticketActivityPolicy": typeof lib_ticketActivityPolicy;
+  "lib/trackingNotice": typeof lib_trackingNotice;
   "lib/webhookSignatures": typeof lib_webhookSignatures;
   onboarding: typeof onboarding;
   orderContext: typeof orderContext;
@@ -176,10 +186,7 @@ declare const fullApi: ApiFromModules<{
   takeoutImport: typeof takeoutImport;
   team: typeof team;
   ticketActivity: typeof ticketActivity;
-  lib_ticketActivity: typeof lib_ticketActivity;
-  lib_ticketActivityPolicy: typeof lib_ticketActivityPolicy;
   trackingNotices: typeof trackingNotices;
-  lib_trackingNotice: typeof lib_trackingNotice;
   viewer: typeof viewer;
 }>;
 

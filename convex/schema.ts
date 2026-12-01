@@ -61,10 +61,11 @@ export default defineSchema({
   delayNotices: defineTable(noticeFields)
     .index("by_conversationId", ["conversationId"])
     .index("by_shopId_and_orderGid", ["shopId", "orderGid"])
-    .index("by_shopId_and_orderGid_and_trackingScenario", [
+    .index("by_shopId_and_orderGid_and_trackingScenario_and_deliveryStage", [
       "shopId",
       "orderGid",
       "trackingScenario",
+      "deliveryStage",
     ])
     .index("by_shopId_and_trackingScenario_and_updatedAt", [
       "shopId",
@@ -440,7 +441,8 @@ export default defineSchema({
   })
     .index("by_organizationId_and_lastMessageAt", ["organizationId", "lastMessageAt"])
     .index("by_shopId_and_status_and_lastMessageAt", ["shopId", "status", "lastMessageAt"])
-    .index("by_shopId_and_customerEmail", ["shopId", "customerEmail"]),
+    .index("by_shopId_and_customerEmail", ["shopId", "customerEmail"])
+    .index("by_shopId_and_orderGid", ["shopId", "orderGid"]),
 
   supportMessages: defineTable({
     organizationId: v.id("organizations"),

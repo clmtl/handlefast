@@ -2,14 +2,23 @@ import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { validMailbox } from "./automaticReplyPolicy";
 import { orderName, orderReferences } from "./commerceModel";
-import { DAY, type DeliveryReason, deliveryDeadline } from "./deliveryPolicy";
+import { DAY, type DeliveryReason, deliveryBusinessDay, deliveryDeadline } from "./deliveryPolicy";
 import { supportedEmailLanguage } from "./shopLanguage";
+import { shipmentTrackingUrl } from "./storefrontTrackingShops";
 
-export async function ensureDeliveryPromise(ctx: MutationCtx, order: Doc<"shopifyOrders">) {
+export async function ensureDeliveryPromise(
+  ctx: MutationCtx,
+  order: Doc<"shopifyOrders">,
+  deliveryStage?: "midpoint",
+) {
   const existing = await ctx.db
     .query("delayNotices")
-    .withIndex("by_shopId_and_orderGid_and_trackingScenario", (q) =>
-      q.eq("shopId", order.shopId).eq("orderGid", order.gid).eq("trackingScenario", undefined),
+    .withIndex("by_shopId_and_orderGid_and_trackingScenario_and_deliveryStage", (q) =>
+      q
+        .eq("shopId", order.shopId)
+        .eq("orderGid", order.gid)
+        .eq("trackingScenario", undefined)
+        .eq("deliveryStage", deliveryStage),
     )
     .unique();
   if (existing) {
@@ -44,7 +53,11 @@ export async function ensureDeliveryPromise(ctx: MutationCtx, order: Doc<"shopif
     email: order.email,
     placedAt: order.placedAt,
     promise,
-    deadlineAt: deliveryDeadline(order.placedAt, promise),
+    deliveryStage,
+    deadlineAt: deliveryDeadline(order.placedAt, {
+      ...promise,
+      maxDays: deliveryStage ? Math.ceil(promise.maxDays / 2) : promise.maxDays,
+    }),
     estimated: !version,
     expiresAt: order.placedAt + 365 * DAY,
     status: "none",
@@ -61,6 +74,7 @@ export async function ensureDeliveryPromise(ctx: MutationCtx, order: Doc<"shopif
 async function customerContact(
   ctx: MutationCtx | QueryCtx,
   order: Doc<"shopifyOrders">,
+  strict: boolean,
 ): Promise<DeliveryReason | null> {
   // A forwarded envelope may hide the original sender until parsing. Pause while intake is incomplete.
   for (const status of ["uploading", "queued", "processing", "failed", "paused"] as const) {
@@ -73,21 +87,53 @@ async function customerContact(
       .first();
     if (pending && pending.expiresAt > Date.now()) return "pending_email";
   }
+  const customerEmail = order.email;
+  if (strict && customerEmail) {
+    // Pending conversations created by a proactive email become tickets once a customer replies.
+    const [byAddress, byOrder] = await Promise.all([
+      ctx.db
+        .query("supportConversations")
+        .withIndex("by_shopId_and_customerEmail", (q) =>
+          q.eq("shopId", order.shopId).eq("customerEmail", customerEmail),
+        )
+        .take(51),
+      ctx.db
+        .query("supportConversations")
+        .withIndex("by_shopId_and_orderGid", (q) =>
+          q.eq("shopId", order.shopId).eq("orderGid", order.gid),
+        )
+        .take(51),
+    ]);
+    if (byAddress.length > 50 || byOrder.length > 50) return "ambiguous_contact";
+    if (
+      [...byAddress, ...byOrder].some(
+        (row) =>
+          row.status === "open" ||
+          (row.status === "pending" && (row.ticketReceiptId || !row.autoReplyReservedAt)),
+      )
+    )
+      return "contacted";
+  }
   const messages = await ctx.db
     .query("supportMessages")
     .withIndex("by_shopId_and_from_address_and_receivedAt", (q) =>
       q
         .eq("shopId", order.shopId)
         .eq("from.address", order.email ?? "")
-        .gte("receivedAt", order.placedAt),
+        .gte("receivedAt", strict ? Date.now() - 365 * DAY : order.placedAt),
     )
     .order("desc")
     .take(51);
   if (messages.length > 50) return "ambiguous_contact";
   let ambiguous = false;
   for (const message of messages) {
-    if (message.direction !== "inbound" || (message.expiresAt ?? 0) <= Date.now()) continue;
+    if (
+      message.direction !== "inbound" ||
+      (message.expiresAt ?? (strict ? message.receivedAt + 365 * DAY : 0)) <= Date.now()
+    )
+      continue;
     const receipt = message.receiptId ? await ctx.db.get(message.receiptId) : null;
+    if (strict && receipt?.triage?.bucket !== "setup") return "contacted";
     if (receipt && ["other", "setup"].includes(receipt.triage?.bucket ?? "")) continue;
     const conversation = message.conversationId ? await ctx.db.get(message.conversationId) : null;
     if (conversation?.orderGid) {
@@ -134,7 +180,12 @@ async function customerContact(
   return ambiguous ? "ambiguous_contact" : null;
 }
 
-export async function inspectDelivery(ctx: MutationCtx | QueryCtx, notice: Doc<"delayNotices">) {
+export async function inspectDelivery(
+  ctx: MutationCtx | QueryCtx,
+  notice: Doc<"delayNotices">,
+  trackingUpdates = false,
+  prepareTracking = false,
+) {
   const order = await ctx.db.get(notice.orderId),
     shop = await ctx.db.get(notice.shopId);
   let reason: DeliveryReason = "eligible";
@@ -155,7 +206,8 @@ export async function inspectDelivery(ctx: MutationCtx | QueryCtx, notice: Doc<"
     shop.status === "disabled"
   )
     reason = "disconnected";
-  else if (!route) reason = "reception";
+  else if (!route || (trackingUpdates && route.verifiedSupportEmail !== shop.supportEmail))
+    reason = "reception";
   else if (notice.expiresAt <= Date.now()) reason = "expired";
   else if (order.cancelled) reason = "cancelled";
   else if (order.financialStatus === "REFUNDED") reason = "refunded";
@@ -177,6 +229,29 @@ export async function inspectDelivery(ctx: MutationCtx | QueryCtx, notice: Doc<"
         .take(101)
     : [];
   const current = shipments.filter((s) => s.generation === order?.generation);
+  const moving = current.filter((s) => ["InTransit", "OutForDelivery"].includes(s.status));
+  const links = moving.map((s) => shipmentTrackingUrl(connection?.domain ?? "", s.number));
+  const now = Date.now();
+  const canPrepare =
+    prepareTracking &&
+    reason === "eligible" &&
+    order &&
+    current.length <= 100 &&
+    !order.detailsTruncated &&
+    !current.some((s) => s.status === "AvailableForPickup") &&
+    now > notice.deadlineAt - 2 * DAY &&
+    now <= notice.deadlineAt + 7 * DAY;
+  const refresh = canPrepare
+    ? current.filter(
+        (s) =>
+          s.active &&
+          !["Delivered", "Returned"].includes(s.status) &&
+          shipmentTrackingUrl(connection?.domain ?? "", s.number) &&
+          (!s.registered || !s.syncedAt || s.syncedAt < now - 12 * 3600_000) &&
+          (s.deliveryTrackingUntil ?? 0) < now,
+      )
+    : [];
+  const contact = refresh.length && order ? await customerContact(ctx, order, true) : null;
   if (reason === "eligible" && order) {
     if (
       order.detailsTruncated ||
@@ -212,10 +287,28 @@ export async function inspectDelivery(ctx: MutationCtx | QueryCtx, notice: Doc<"
       current.every((s) => s.status === "Delivered")
     )
       reason = "delivered";
-    else if (Date.now() <= notice.deadlineAt) reason = "not_due";
+    else if (
+      now <= notice.deadlineAt ||
+      (trackingUpdates && notice.promise && !deliveryBusinessDay(now, notice.promise))
+    )
+      reason = "not_due";
+    else if (
+      notice.deliveryStage === "midpoint" &&
+      notice.promise &&
+      Date.now() > deliveryDeadline(notice.placedAt, notice.promise)
+    )
+      reason = "expired";
+    else if (
+      trackingUpdates &&
+      (!links.length ||
+        links.some((link) => !link) ||
+        current.some((s) => s.status === "AvailableForPickup"))
+    )
+      reason = "tracking_issue";
     else
       reason =
-        (await customerContact(ctx, order)) ??
+        contact ??
+        (await customerContact(ctx, order, trackingUpdates)) ??
         (language ? "eligible" : "shop_language_unavailable");
   }
   const contextKey = JSON.stringify({
@@ -235,8 +328,21 @@ export async function inspectDelivery(ctx: MutationCtx | QueryCtx, notice: Doc<"
     shipments: current.map((s) => [s._id, s.status, s.eventAt ?? null, s.error ?? null]),
     route: route?._id ?? null,
     deadline: notice.deadlineAt,
+    ...(trackingUpdates ? { links, deliveryStage: notice.deliveryStage } : {}),
     language,
     reason,
   });
-  return { reason, contextKey, order, shop, route, language };
+  return {
+    reason,
+    contextKey,
+    order,
+    shop,
+    route,
+    language,
+    trackingLinks: [...new Set(links.filter((link): link is string => Boolean(link)))],
+    refresh: contact ? [] : refresh,
+    outForDelivery: current
+      .filter((s) => s.status !== "Delivered")
+      .every((s) => s.status === "OutForDelivery"),
+  };
 }

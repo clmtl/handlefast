@@ -92,7 +92,7 @@ async function workspace(t: ReturnType<typeof createBackend>, seed: string) {
   return { ...result, shopId: result.shopId, client };
 }
 
-async function fixture(live = false) {
+async function fixture(live = false, trackingUpdates = false) {
   const t = createBackend(),
     shop = await workspace(t, "delivery");
   await t.run((ctx) => ctx.db.patch(shop.shopId, { supportEmail: "sav@fixture.example" }));
@@ -103,7 +103,7 @@ async function fixture(live = false) {
     ctx.db.insert("shopifyConnections", {
       shopId: shop.shopId,
       organizationId: shop.organizationId,
-      domain: "fixture.myshopify.com",
+      domain: trackingUpdates ? "8vvazz-uj.myshopify.com" : "fixture.myshopify.com",
       shopifyShopId: "gid://shopify/Shop/1",
       clientId: "synthetic",
       secret: "never-decrypt",
@@ -118,19 +118,22 @@ async function fixture(live = false) {
       createdAt: Date.now(),
     }),
   );
-  await shop.client.mutation(api.deliveryMonitoring.save, {
-    shopId: shop.shopId,
-    mode: "simulation",
-    ...config,
-  });
+  const configure = (mode: "simulation" | "live") =>
+    trackingUpdates
+      ? t.mutation(internal.deliveryMonitoring.configureTrackingUpdates, {
+          organizationId: shop.organizationId,
+          shopId: shop.shopId,
+          mode,
+          ...config,
+        })
+      : shop.client.mutation(api.deliveryMonitoring.save, { shopId: shop.shopId, mode, ...config });
+  if (trackingUpdates)
+    await t.run((ctx) => ctx.db.patch(route._id, { verifiedSupportEmail: "sav@fixture.example" }));
+  await configure("simulation");
   const f = { t, shop, route, connectionId };
   await finishScan(f, true);
   if (live) {
-    await shop.client.mutation(api.deliveryMonitoring.save, {
-      shopId: shop.shopId,
-      mode: "live",
-      ...config,
-    });
+    await configure("live");
     await finishScan(f, true);
   }
   vi.setSystemTime(Date.now() + 3600000);
@@ -1024,4 +1027,110 @@ test("a newly observed pickup is drafted in the checkout language, deduplicated 
   expect(
     (await f.t.mutation(internal.deliveryMonitoring.claimSend, { id }))?.payload.text,
   ).toContain("Ritiri il pacco con TEST-TRACKING. https://example.com/order/status");
+});
+
+async function trackingFixture() {
+  vi.stubEnv("REQUIRE_EMAIL_APPROVAL", "true");
+  const f = await fixture(true, true);
+  const o = await order(f);
+  vi.setSystemTime(o.placedAt + 3 * DAY);
+  const shipmentId = await f.t.run(async (ctx) => {
+    await ctx.db.patch(f.connectionId, { syncedAt: Date.now() });
+    await ctx.db.patch(f.orderId, { fulfillmentStatus: "FULFILLED" });
+    return ctx.db.insert("orderShipments", {
+      shopId: f.shop.shopId,
+      organizationId: f.shop.organizationId,
+      orderId: f.orderId,
+      connectionId: f.connectionId,
+      generation: o.generation,
+      number: "SYNTHETIC_1234",
+      company: "Fixture",
+      fulfillmentId: "fixture",
+      registered: true,
+      nextAttemptAt: Date.now(),
+      syncedAt: Date.now(),
+      status: "InTransit",
+      events: [],
+      active: true,
+    });
+  });
+  const rows = () =>
+    f.t.run((ctx) =>
+      ctx.db
+        .query("delayNotices")
+        .withIndex("by_shopId_and_orderGid", (q) =>
+          q.eq("shopId", f.shop.shopId).eq("orderGid", o.gid),
+        )
+        .take(3),
+    );
+  return { ...f, shipmentId, rows };
+}
+
+test("tracking updates send one direct store link at each milestone with the global approval gate intact", async () => {
+  const f = await trackingFixture();
+  await scan(f, false);
+  const initial = await f.rows();
+  const midpoint = initial.find((row) => row.deliveryStage === "midpoint");
+  if (!midpoint) throw new Error("Missing midpoint");
+  expect(midpoint.status).toBe("queued");
+  expect(initial.find((row) => !row.deliveryStage)?.status).toBe("none");
+  expect(midpoint.payload?.text).toContain(
+    "https://la-combi-bebe.fr/pages/suivi-colis?nums=SYNTHETIC_1234",
+  );
+  expect(midpoint.payload?.text).toContain("encore dans le délai");
+  const sender = vi.fn(async () => Response.json({ MessageId: "synthetic-tracking-update" }));
+  vi.stubGlobal("fetch", sender);
+  await f.t.action(internal.deliveryNotificationProcessing.send, { id: midpoint._id });
+  vi.setSystemTime(Date.now() + DAY);
+  await f.t.run(async (ctx) => {
+    await ctx.db.patch(f.connectionId, { syncedAt: Date.now() });
+    await ctx.db.patch(f.shipmentId, { syncedAt: Date.now(), status: "OutForDelivery" });
+  });
+  await scan(f, false);
+  const final = (await f.rows()).find((row) => !row.deliveryStage);
+  if (!final) throw new Error("Missing final update");
+  expect(final.status).toBe("queued");
+  expect(final.payload?.text).toContain("devrait avoir lieu prochainement");
+  expect(final.payload?.text).toContain(
+    "https://la-combi-bebe.fr/pages/suivi-colis?nums=SYNTHETIC_1234",
+  );
+  await f.t.action(internal.deliveryNotificationProcessing.send, { id: final._id });
+  await scan(f, false);
+  expect(sender).toHaveBeenCalledTimes(2);
+  expect((await f.rows()).map((row) => row.status)).toEqual(["sent", "sent"]);
+});
+
+test.each([
+  "delivered",
+  "support email",
+  "open ticket by order",
+])("tracking updates recheck %s before handing off to SES", async (change) => {
+  const f = await trackingFixture();
+  await scan(f, false);
+  const midpoint = (await f.rows()).find((row) => row.deliveryStage === "midpoint");
+  if (!midpoint) throw new Error("Missing midpoint");
+  expect(midpoint.status).toBe("queued");
+  if (change === "delivered")
+    await f.t.run((ctx) => ctx.db.patch(f.shipmentId, { status: "Delivered" }));
+  else if (change === "support email") await contact(f, "Un autre sujet");
+  else {
+    const o = await order(f);
+    await f.t.run((ctx) =>
+      ctx.db.insert("supportConversations", {
+        organizationId: f.shop.organizationId,
+        shopId: f.shop.shopId,
+        routeId: f.route._id,
+        customerEmail: "other@example.com",
+        orderGid: o.gid,
+        status: "open",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        lastMessageAt: Date.now(),
+      }),
+    );
+  }
+  expect(
+    await f.t.mutation(internal.deliveryMonitoring.claimSend, { id: midpoint._id }),
+  ).toBeNull();
+  expect(vi.mocked(fetch)).not.toHaveBeenCalled();
 });

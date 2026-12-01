@@ -233,6 +233,11 @@ export const claimStorefront = internalMutation({
     const shop = await ctx.db.get("shops", connection.shopId);
     if (!shop || shop.status === "disabled") return [];
     const now = Date.now();
+    const deliveryPolicy = await ctx.db
+      .query("deliveryPolicies")
+      .withIndex("by_shopId", (q) => q.eq("shopId", shop._id))
+      .unique();
+    const deliveriesActive = deliveryPolicy?.mode === "live" && deliveryPolicy.trackingUpdates;
     const shipments = await ctx.db
       .query("orderShipments")
       .withIndex("by_connectionId_and_active_and_autoTrackAt", (q) =>
@@ -248,7 +253,9 @@ export const claimStorefront = internalMutation({
       if (
         row.generation !== connection.generation ||
         isCompletedStorefrontShipment(row.status) ||
-        (!row.registered && row.storefrontTrackingRequestedAt === undefined)
+        (row.storefrontTrackingRequestedAt === undefined &&
+          !(deliveriesActive && (row.deliveryTrackingUntil ?? 0) > now) &&
+          (!row.registered || row.deliveryTrackingUntil !== undefined))
       ) {
         // Old automatic queues are not evidence that a customer requested tracking.
         await ctx.db.patch("orderShipments", row._id, { autoTrackAt: undefined });
