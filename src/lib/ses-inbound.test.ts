@@ -83,3 +83,20 @@ test("quarantines mail SES could not clear and lets temporary ingestion errors r
   );
   await expect(receiveSesEmail(notice, settings, read)).rejects.toThrow("ingestion failed: 503");
 });
+
+test("acknowledges the SES bucket setup probe without fetching or uploading MIME", async () => {
+  const read = vi.fn();
+  await expect(
+    receiveSesEmail(
+      {
+        notificationType: "Received",
+        receipt: {
+          action: { ...notice.receipt.action, objectKey: "AMAZON_SES_SETUP_NOTIFICATION" },
+        },
+      },
+      settings,
+      read,
+    ),
+  ).resolves.toEqual(["setup"]);
+  expect(read).not.toHaveBeenCalled();
+});

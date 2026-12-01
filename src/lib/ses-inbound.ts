@@ -27,7 +27,12 @@ export async function receiveSesEmail(
   if (
     notice.notificationType !== "Received" ||
     action?.type !== "S3" ||
-    action.bucketName !== settings.bucket ||
+    action.bucketName !== settings.bucket
+  )
+    throw new Error("Invalid SES receipt metadata");
+  // SES writes this probe when it validates a new S3 receipt action.
+  if (action.objectKey === "AMAZON_SES_SETUP_NOTIFICATION") return ["setup"];
+  if (
     !action.objectKey ||
     !/^[a-z0-9]+$/i.test(action.objectKey) ||
     !Array.isArray(receipt?.recipients) ||
