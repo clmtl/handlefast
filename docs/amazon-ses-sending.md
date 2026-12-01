@@ -52,7 +52,6 @@ Renseigner les variables uniquement sur le backend Convex.
 | `SES_REGION` | Région des identités et de l’accès production |
 | `SES_AUTH_CREDENTIALS` | Objet JSON `{"accessKeyId":"…","secretAccessKey":"…"}` de la connexion |
 | `SES_SHOP_CREDENTIALS` | Objet JSON au même format réservé au SAV et au suivi |
-| `SES_AUTH_ENABLED` | `true` après validation de l’identité de connexion |
 | `SES_SHOP_DOMAINS` | Tableau JSON des domaines effectivement migrés, par exemple `["example.com"]` |
 | `AUTH_EMAIL_FROM` | Expéditeur de connexion valide, par exemple `HandleFast <auth@example.com>` |
 | `VERIFIED_SHOP_SENDERS` | Objet JSON qui associe l’identifiant Convex de chaque boutique à son adresse SAV exacte |
@@ -62,12 +61,11 @@ approuvée, une notification de suivi et le rattachement de la réponse du clien
 Contrôler le From et les résultats d’authentification SPF, DKIM et DMARC dans un
 email reçu avant d’appliquer les mêmes réglages en production. Ajouter les
 domaines à `SES_SHOP_DOMAINS` après validation de leur identité et de leur
-adresse SAV. Pour les nouvelles tentatives, retirer un domaine de la liste ou
-désactiver `SES_AUTH_ENABLED` réactive Resend si sa clé est encore configurée.
+adresse SAV. Retirer un domaine de cette liste suspend les nouveaux envois SAV
+et de suivi pour ce domaine.
 
 SES ne fournit pas de clé d’idempotence. Une limitation explicite peut être
 retentée. Une interruption ou une réponse ambiguë place les envois SAV et de
 suivi en attente de vérification. Vérifier les événements SES avant toute
-relance manuelle. Les envois en cours gardent leur fournisseur d’origine.
-Retirer les clés Resend une fois la période de retour arrière terminée et
-après avoir vérifié que les envois précédemment démarrés ont été traités.
+relance manuelle. Les anciens envois Resend au résultat incertain suivent la
+même procédure de vérification.
