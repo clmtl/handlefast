@@ -1,5 +1,13 @@
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
-import { ChevronRight, Ellipsis, Inbox, Mail, SlidersHorizontal, Sparkles } from "lucide-react";
+import {
+  ChevronRight,
+  Ellipsis,
+  Inbox,
+  Mail,
+  SlidersHorizontal,
+  Sparkles,
+  Store,
+} from "lucide-react";
 import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { api } from "../../convex/_generated/api";
@@ -53,19 +61,31 @@ const timestamp = new Intl.DateTimeFormat("fr-FR", {
   year: "numeric",
 });
 
+type InboxShop = { _id: Id<"shops">; name: string };
+type OpenTicket = (id: Id<"emailReceipts">, shopId: Id<"shops">) => void;
+
 export function EmailTriageInbox({
   shopId,
+  shops,
+  organizationId,
+  canCorrect,
+  onShopChange,
   openEmail,
   view,
   onViewChange,
 }: {
-  shopId: Id<"shops">;
-  openEmail: (id: Id<"emailReceipts">) => void;
+  shopId?: Id<"shops">;
+  shops: InboxShop[];
+  organizationId: Id<"organizations">;
+  canCorrect: boolean;
+  onShopChange: (selection: Id<"shops"> | "all") => void;
+  openEmail: OpenTicket;
   view: InboxView;
   onViewChange: (view: InboxView) => void;
 }) {
   const [asOf] = useState(Date.now);
-  const counts = useQuery(api.humanReviews.overview, { shopId, asOf, ticketsOnly: true });
+  const scope = shopId ? { shopId } : { organizationId };
+  const counts = useQuery(api.humanReviews.overview, { ...scope, asOf, ticketsOnly: true });
   const [category, setCategory] = useState<Category | "">("");
   const [priority, setPriority] = useState<Priority | "">("");
   const other = view === "review" || view === "other";
@@ -109,15 +129,40 @@ export function EmailTriageInbox({
               );
             })}
           </TabsList>
-          <Button
-            variant="ghost"
-            className="text-muted-foreground"
-            size="sm"
-            onClick={() => onViewChange(other ? "open" : "review")}
-          >
-            {other ? <Inbox aria-hidden="true" /> : <Mail aria-hidden="true" />}
-            {other ? "Tickets SAV" : "Autres emails"}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex max-w-full items-center gap-2">
+              <Store aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+              <NativeSelect
+                aria-label="Filtrer par boutique"
+                value={shopId ?? "all"}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  if (value === "all") onShopChange("all");
+                  else {
+                    const shop = shops.find((item) => item._id === value);
+                    if (shop) onShopChange(shop._id);
+                  }
+                }}
+                className="max-w-52 bg-card"
+              >
+                <NativeSelectOption value="all">Toutes les boutiques</NativeSelectOption>
+                {shops.map((shop) => (
+                  <NativeSelectOption key={shop._id} value={shop._id}>
+                    {shop.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+            <Button
+              variant="ghost"
+              className="text-muted-foreground"
+              size="sm"
+              onClick={() => onViewChange(other ? "open" : "review")}
+            >
+              {other ? <Inbox aria-hidden="true" /> : <Mail aria-hidden="true" />}
+              {other ? "Tickets SAV" : "Autres emails"}
+            </Button>
+          </div>
         </div>
         {filters && (
           <div className="flex flex-wrap items-center gap-2 border-b bg-muted/30 px-4 py-3 sm:px-6">
@@ -167,8 +212,10 @@ export function EmailTriageInbox({
         )}
         <TabsContent value={view}>
           <TriageList
-            key={`${shopId}:${view}:${filters ? category : ""}:${filters ? priority : ""}`}
-            shopId={shopId}
+            key={`${shopId ?? organizationId}:${view}:${filters ? category : ""}:${filters ? priority : ""}`}
+            scope={scope}
+            shops={shopId ? undefined : shops}
+            canCorrect={canCorrect}
             asOf={asOf}
             view={view}
             openEmail={openEmail}
@@ -192,28 +239,32 @@ function DraftReadyBadge({ receiptId }: { receiptId: Id<"emailReceipts"> }) {
 }
 
 function TriageList({
-  shopId,
+  scope,
+  shops,
+  canCorrect,
   asOf,
   view,
   category,
   priority,
   openEmail,
 }: {
-  shopId: Id<"shops">;
+  scope: { shopId: Id<"shops"> } | { organizationId: Id<"organizations"> };
+  shops?: InboxShop[];
+  canCorrect: boolean;
   asOf: number;
   view: InboxView;
   category?: Category;
   priority?: Priority;
-  openEmail: (id: Id<"emailReceipts">) => void;
+  openEmail: OpenTicket;
 }) {
   const bucket = view === "review" || view === "other" ? view : "sav";
   const ticketStatus = view === "review" || view === "other" || view === "all" ? undefined : view;
   const { results, status, loadMore } = usePaginatedQuery(
     api.emailTriage.list,
-    { shopId, bucket, asOf, category, priority, ticketStatus, ticketsOnly: true },
+    { ...scope, bucket, asOf, category, priority, ticketStatus, ticketsOnly: true },
     { initialNumItems: 25 },
   );
-  const permissions = useQuery(api.emailTriage.permissions, { shopId });
+  const shopNames = new Map(shops?.map(({ _id, name }) => [_id, name]));
   const reclassify = useMutation(api.emailTriage.reclassify);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -260,7 +311,7 @@ function TriageList({
           >
             <button
               type="button"
-              onClick={() => openEmail(email.id)}
+              onClick={() => openEmail(email.id, email.shopId)}
               className="grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-2 py-4 pl-4 text-left outline-offset-[-2px] focus-visible:outline-2 focus-visible:outline-ring sm:items-center sm:pl-6 md:grid-cols-[auto_minmax(0,1fr)_auto] md:gap-x-5"
             >
               <span
@@ -279,6 +330,12 @@ function TriageList({
                   {email.subject}
                 </span>
                 <span className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                  {shopNames.has(email.shopId) && (
+                    <span className="inline-flex max-w-full items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-medium text-foreground">
+                      <Store aria-hidden="true" className="size-3 shrink-0" />
+                      <span className="truncate">{shopNames.get(email.shopId)}</span>
+                    </span>
+                  )}
                   <span className="min-w-0 truncate">{email.from}</span>
                   {email.classification && (
                     <span className="max-w-full truncate">
@@ -326,7 +383,7 @@ function TriageList({
                 </time>
               </span>
             </button>
-            {permissions?.canCorrect ? (
+            {canCorrect ? (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button

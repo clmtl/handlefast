@@ -10,6 +10,7 @@ import {
   Paperclip,
   Send,
   Sparkles,
+  Store,
 } from "lucide-react";
 import PostalMime, { type Email } from "postal-mime";
 import { useEffect, useRef, useState } from "react";
@@ -31,11 +32,13 @@ type Message = FunctionReturnType<typeof api.emailConversations.timeline>[number
 export function EmailConversationPage({
   receiptId,
   shopId,
+  shopName,
   backLabel,
   onBack,
 }: {
   receiptId: Id<"emailReceipts">;
   shopId: Id<"shops">;
+  shopName?: string;
   backLabel: string;
   onBack: () => void;
 }) {
@@ -94,6 +97,12 @@ export function EmailConversationPage({
           {incoming && (
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <p className="break-words text-sm text-muted-foreground">{incoming.sender}</p>
+              {shopName && (
+                <span className="inline-flex min-w-0 items-center gap-1.5 rounded-lg bg-muted px-2.5 py-1 text-xs font-medium">
+                  <Store aria-hidden="true" className="size-3.5 shrink-0" />
+                  <span className="truncate">{shopName}</span>
+                </span>
+              )}
               {incoming.ticketStatus && <SavTicketStatus status={incoming.ticketStatus} />}
             </div>
           )}

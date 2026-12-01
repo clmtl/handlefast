@@ -200,6 +200,37 @@ export default defineSchema({
       "classification.priority",
       "receivedAt",
     ])
+    .index("by_org_ticket_date", ["organizationId", "ticketVisible", "receivedAt"])
+    .index("by_org_ticket_status_date", [
+      "organizationId",
+      "ticketVisible",
+      "humanReview.status",
+      "receivedAt",
+    ])
+    .index("by_org_ticket_category_date", [
+      "organizationId",
+      "ticketVisible",
+      "classification.category",
+      "receivedAt",
+    ])
+    .index("by_org_ticket_priority_date", [
+      "organizationId",
+      "ticketVisible",
+      "classification.priority",
+      "receivedAt",
+    ])
+    .index("by_org_ticket_category_priority_date", [
+      "organizationId",
+      "ticketVisible",
+      "classification.category",
+      "classification.priority",
+      "receivedAt",
+    ])
+    .index("by_organizationId_and_triage_bucket_and_receivedAt", [
+      "organizationId",
+      "triage.bucket",
+      "receivedAt",
+    ])
     .index("by_shopId_and_triage_bucket_and_receivedAt", ["shopId", "triage.bucket", "receivedAt"])
     .index("by_shop_bucket_reviewStatus_receivedAt", [
       "shopId",

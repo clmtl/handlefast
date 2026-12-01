@@ -130,6 +130,58 @@ async function fixture(bucket: "sav" | "review" | "other" = "review") {
 }
 
 describe("SAV triage", () => {
+  test("combines shop queues inside one organization without mixing workspaces", async () => {
+    const f = await fixture("sav");
+    const { client, organizationId, shopId } = f.workspace;
+    const secondShop = await client.mutation(api.shops.add, {
+      organizationId,
+      name: "Second shop",
+    });
+    const outside = await createWorkspace(f.t, "outside-inbox");
+    const second = await f.t.run(async (ctx) => {
+      const row = await ctx.db.get(f.receiptId);
+      if (!row?.humanReview) throw new Error("Missing open review");
+      const { _id, _creationTime, ...fields } = row;
+      await ctx.db.insert("emailReceipts", {
+        ...fields,
+        key: "outside",
+        organizationId: outside.organizationId,
+        shopId: outside.shopId,
+      });
+      return ctx.db.insert("emailReceipts", {
+        ...fields,
+        key: "second-shop",
+        shopId: secondShop,
+        receivedAt: row.receivedAt + 1,
+      });
+    });
+    const args = {
+      bucket: "sav" as const,
+      ticketStatus: "open" as const,
+      ticketsOnly: true,
+      asOf: Date.now(),
+      paginationOpts: { cursor: null, numItems: 1 },
+    };
+    const first = await client.query(api.emailTriage.list, { ...args, organizationId });
+    expect(first.page).toMatchObject([{ id: second, shopId: secondShop }]);
+    const next = await client.query(api.emailTriage.list, {
+      ...args,
+      organizationId,
+      paginationOpts: { ...args.paginationOpts, cursor: first.continueCursor },
+    });
+    expect(next.page).toMatchObject([{ id: f.receiptId, shopId }]);
+    expect(next.isDone).toBe(true);
+    expect((await client.query(api.emailTriage.list, { ...args, shopId })).page).toMatchObject([
+      { id: f.receiptId, shopId },
+    ]);
+    expect(
+      await client.query(api.humanReviews.overview, { organizationId, asOf: args.asOf }),
+    ).toMatchObject({ open: 2 });
+    await expect(
+      outside.client.query(api.emailTriage.list, { ...args, organizationId }),
+    ).rejects.toThrow("Forbidden");
+  });
+
   test("filters a unified ticket list by status and excludes historical messages", async () => {
     const f = await fixture("sav");
     const now = Date.now();
