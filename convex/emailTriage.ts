@@ -82,6 +82,7 @@ export const list = query({
     priority: v.optional(priorityValidator),
     asOf: v.number(),
     ticketsOnly: v.optional(v.boolean()),
+    ticketStatus: v.optional(reviewStatus),
     paginationOpts: paginationOptsValidator,
   },
   returns: v.object({
@@ -107,62 +108,67 @@ export const list = query({
   }),
   handler: async (
     ctx,
-    { shopId, bucket, category, priority, asOf, paginationOpts, ticketsOnly },
+    { shopId, bucket, category, priority, asOf, paginationOpts, ticketsOnly, ticketStatus },
   ) => {
     await requireShopMembership(ctx, shopId);
     const receipts = ctx.db.query("emailReceipts");
     const grouped = bucket === "sav" && ticketsOnly;
-    const filtered = grouped
-      ? category && priority
-        ? receipts.withIndex("by_shop_ticket_category_priority_date", (q) =>
-            q
-              .eq("shopId", shopId)
-              .eq("ticketVisible", true)
-              .eq("classification.category", category)
-              .eq("classification.priority", priority),
+    const filtered =
+      grouped && ticketStatus
+        ? receipts.withIndex("by_shop_ticket_status_date", (q) =>
+            q.eq("shopId", shopId).eq("ticketVisible", true).eq("humanReview.status", ticketStatus),
           )
-        : category
-          ? receipts.withIndex("by_shop_ticket_category_date", (q) =>
-              q
-                .eq("shopId", shopId)
-                .eq("ticketVisible", true)
-                .eq("classification.category", category),
-            )
-          : priority
-            ? receipts.withIndex("by_shop_ticket_priority_date", (q) =>
+        : grouped
+          ? category && priority
+            ? receipts.withIndex("by_shop_ticket_category_priority_date", (q) =>
                 q
                   .eq("shopId", shopId)
                   .eq("ticketVisible", true)
+                  .eq("classification.category", category)
                   .eq("classification.priority", priority),
               )
-            : receipts.withIndex("by_shop_ticket_date", (q) =>
-                q.eq("shopId", shopId).eq("ticketVisible", true),
-              )
-      : category && priority
-        ? receipts.withIndex("by_shop_bucket_category_priority_receivedAt", (q) =>
-            q
-              .eq("shopId", shopId)
-              .eq("triage.bucket", bucket)
-              .eq("classification.category", category)
-              .eq("classification.priority", priority),
-          )
-        : category
-          ? receipts.withIndex("by_shop_bucket_category_receivedAt", (q) =>
-              q
-                .eq("shopId", shopId)
-                .eq("triage.bucket", bucket)
-                .eq("classification.category", category),
-            )
-          : priority
-            ? receipts.withIndex("by_shop_bucket_priority_receivedAt", (q) =>
+            : category
+              ? receipts.withIndex("by_shop_ticket_category_date", (q) =>
+                  q
+                    .eq("shopId", shopId)
+                    .eq("ticketVisible", true)
+                    .eq("classification.category", category),
+                )
+              : priority
+                ? receipts.withIndex("by_shop_ticket_priority_date", (q) =>
+                    q
+                      .eq("shopId", shopId)
+                      .eq("ticketVisible", true)
+                      .eq("classification.priority", priority),
+                  )
+                : receipts.withIndex("by_shop_ticket_date", (q) =>
+                    q.eq("shopId", shopId).eq("ticketVisible", true),
+                  )
+          : category && priority
+            ? receipts.withIndex("by_shop_bucket_category_priority_receivedAt", (q) =>
                 q
                   .eq("shopId", shopId)
                   .eq("triage.bucket", bucket)
+                  .eq("classification.category", category)
                   .eq("classification.priority", priority),
               )
-            : receipts.withIndex("by_shopId_and_triage_bucket_and_receivedAt", (q) =>
-                q.eq("shopId", shopId).eq("triage.bucket", bucket),
-              );
+            : category
+              ? receipts.withIndex("by_shop_bucket_category_receivedAt", (q) =>
+                  q
+                    .eq("shopId", shopId)
+                    .eq("triage.bucket", bucket)
+                    .eq("classification.category", category),
+                )
+              : priority
+                ? receipts.withIndex("by_shop_bucket_priority_receivedAt", (q) =>
+                    q
+                      .eq("shopId", shopId)
+                      .eq("triage.bucket", bucket)
+                      .eq("classification.priority", priority),
+                  )
+                : receipts.withIndex("by_shopId_and_triage_bucket_and_receivedAt", (q) =>
+                    q.eq("shopId", shopId).eq("triage.bucket", bucket),
+                  );
     const result = await filtered
       .order("desc")
       .paginate({ ...paginationOpts, numItems: Math.min(50, paginationOpts.numItems) });

@@ -1,6 +1,7 @@
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
-import { ChevronRight, Ellipsis, Inbox, Mail } from "lucide-react";
+import { ChevronRight, Ellipsis, Inbox, Mail, SlidersHorizontal } from "lucide-react";
 import { useState } from "react";
+import { cn } from "@/lib/utils";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import {
@@ -9,10 +10,8 @@ import {
   type Priority,
   priorities,
 } from "../../convex/lib/emailClassificationPolicy";
-import { reviewStatuses } from "../../convex/lib/humanReviewPolicy";
 import { AttributionBadge } from "./attribution-badge";
-import { ClassificationBadges } from "./email-classification";
-import { Badge } from "./ui/badge";
+import { SavTicketStatus } from "./sav-ticket-status";
 import { Button } from "./ui/button";
 import { Card } from "./ui/card";
 import {
@@ -25,80 +24,156 @@ import { NativeSelect, NativeSelectOption } from "./ui/native-select";
 import { Skeleton } from "./ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 
-const buckets = { sav: "SAV", review: "À vérifier", other: "Hors SAV" } as const;
+const ticketTabs = {
+  open: "À traiter",
+  in_progress: "En cours",
+  waiting_customer: "En attente",
+  resolved: "Traités",
+  all: "Tous",
+} as const;
+
+const otherTabs = { review: "À vérifier", other: "Hors SAV" } as const;
+const buckets = { sav: "SAV", ...otherTabs } as const;
 type Bucket = keyof typeof buckets;
+export type InboxView = keyof typeof ticketTabs | keyof typeof otherTabs;
+
+const emptyState: Record<InboxView, string> = {
+  open: "Aucun ticket à traiter",
+  in_progress: "Aucun ticket en cours",
+  waiting_customer: "Aucun ticket en attente du client",
+  resolved: "Aucun ticket traité",
+  all: "Aucun ticket dans cette vue",
+  review: "Aucun email à vérifier",
+  other: "Aucun email hors SAV",
+};
+
+const timestamp = new Intl.DateTimeFormat("fr-FR", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+});
 
 export function EmailTriageInbox({
   shopId,
   openEmail,
+  view,
+  onViewChange,
 }: {
   shopId: Id<"shops">;
   openEmail: (id: Id<"emailReceipts">) => void;
+  view: InboxView;
+  onViewChange: (view: InboxView) => void;
 }) {
-  const [bucket, setBucket] = useState<Bucket>("sav");
+  const [asOf] = useState(Date.now);
+  const counts = useQuery(api.humanReviews.overview, { shopId, asOf, ticketsOnly: true });
   const [category, setCategory] = useState<Category | "">("");
   const [priority, setPriority] = useState<Priority | "">("");
+  const other = view === "review" || view === "other";
+  const tabs = other ? otherTabs : ticketTabs;
+  const filters = view === "all";
+  const tabCounts = counts
+    ? {
+        open: `${counts.open}${counts.openMore ? "+" : ""}`,
+        in_progress: `${counts.inProgress}${counts.inProgressMore ? "+" : ""}`,
+        waiting_customer: `${counts.waiting}${counts.waitingMore ? "+" : ""}`,
+      }
+    : undefined;
+
   return (
-    <Card className="gap-0 py-0">
-      <Tabs value={bucket} onValueChange={(value) => setBucket(value as Bucket)} className="gap-0">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b p-4 sm:px-5">
-          <TabsList aria-label="Classement des emails">
-            {Object.entries(buckets).map(([value, label]) => (
-              <TabsTrigger key={value} value={value}>
-                {label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-          {bucket === "sav" && (
-            <div className="flex flex-wrap items-center gap-2">
-              <NativeSelect
-                aria-label="Filtrer par catégorie"
-                value={category}
-                onChange={(event) => setCategory(event.target.value as Category | "")}
-                className="max-w-56"
-              >
-                <NativeSelectOption value="">Catégories</NativeSelectOption>
-                {Object.entries(categories).map(([value, label]) => (
-                  <NativeSelectOption key={value} value={value}>
-                    {label}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-              <NativeSelect
-                aria-label="Filtrer par importance"
-                value={priority}
-                onChange={(event) => setPriority(event.target.value as Priority | "")}
-              >
-                <NativeSelectOption value="">Importances</NativeSelectOption>
-                {Object.entries(priorities).map(([value, label]) => (
-                  <NativeSelectOption key={value} value={value}>
-                    {label}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-              {(category || priority) && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setCategory("");
-                    setPriority("");
-                  }}
+    <Card className="overflow-hidden gap-0 py-0">
+      <Tabs
+        value={view}
+        onValueChange={(value) => onViewChange(value as InboxView)}
+        className="gap-0"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b px-4 py-3.5 sm:px-6">
+          <TabsList
+            aria-label={other ? "Classement des autres emails" : "Statut des tickets"}
+            className="h-auto max-w-full flex-wrap justify-start gap-1.5 bg-transparent p-0 group-data-[orientation=horizontal]/tabs:h-auto"
+          >
+            {Object.entries(tabs).map(([value, label]) => {
+              const count = tabCounts?.[value as keyof typeof tabCounts];
+              return (
+                <TabsTrigger
+                  key={value}
+                  value={value}
+                  className="min-h-9 flex-initial rounded-lg px-2.5 text-foreground/75 data-[state=active]:bg-accent data-[state=active]:text-accent-foreground data-[state=active]:shadow-none sm:px-3"
                 >
-                  Réinitialiser
-                </Button>
-              )}
-            </div>
-          )}
+                  {label}
+                  {count !== undefined && (
+                    <span className="rounded-full bg-background/80 px-1.5 py-0.5 text-[11px] leading-none tabular-nums">
+                      {count}
+                    </span>
+                  )}
+                </TabsTrigger>
+              );
+            })}
+          </TabsList>
+          <Button
+            variant="ghost"
+            className="text-muted-foreground"
+            size="sm"
+            onClick={() => onViewChange(other ? "open" : "review")}
+          >
+            {other ? <Inbox aria-hidden="true" /> : <Mail aria-hidden="true" />}
+            {other ? "Tickets SAV" : "Autres emails"}
+          </Button>
         </div>
-        <TabsContent value={bucket}>
+        {filters && (
+          <div className="flex flex-wrap items-center gap-2 border-b bg-muted/30 px-4 py-3 sm:px-6">
+            <SlidersHorizontal
+              aria-hidden="true"
+              className="mr-1 hidden size-4 text-muted-foreground sm:block"
+            />
+            <NativeSelect
+              aria-label="Filtrer par catégorie"
+              value={category}
+              onChange={(event) => setCategory(event.target.value as Category | "")}
+              className="max-w-48 bg-card"
+            >
+              <NativeSelectOption value="">Toutes les catégories</NativeSelectOption>
+              {Object.entries(categories).map(([value, label]) => (
+                <NativeSelectOption key={value} value={value}>
+                  {label}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+            <NativeSelect
+              aria-label="Filtrer par importance"
+              value={priority}
+              onChange={(event) => setPriority(event.target.value as Priority | "")}
+              className="bg-card"
+            >
+              <NativeSelectOption value="">Toutes les importances</NativeSelectOption>
+              {Object.entries(priorities).map(([value, label]) => (
+                <NativeSelectOption key={value} value={value}>
+                  {label}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+            {(category || priority) && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setCategory("");
+                  setPriority("");
+                }}
+              >
+                Effacer les filtres
+              </Button>
+            )}
+          </div>
+        )}
+        <TabsContent value={view}>
           <TriageList
-            key={`${shopId}:${bucket}:${category}:${priority}`}
+            key={`${shopId}:${view}:${filters ? category : ""}:${filters ? priority : ""}`}
             shopId={shopId}
-            bucket={bucket}
+            asOf={asOf}
+            view={view}
             openEmail={openEmail}
-            category={bucket === "sav" ? category || undefined : undefined}
-            priority={bucket === "sav" ? priority || undefined : undefined}
+            category={filters ? category || undefined : undefined}
+            priority={filters ? priority || undefined : undefined}
           />
         </TabsContent>
       </Tabs>
@@ -108,21 +183,24 @@ export function EmailTriageInbox({
 
 function TriageList({
   shopId,
-  bucket,
+  asOf,
+  view,
   category,
   priority,
   openEmail,
 }: {
   shopId: Id<"shops">;
-  bucket: Bucket;
+  asOf: number;
+  view: InboxView;
   category?: Category;
   priority?: Priority;
   openEmail: (id: Id<"emailReceipts">) => void;
 }) {
-  const [asOf] = useState(Date.now);
+  const bucket = view === "review" || view === "other" ? view : "sav";
+  const ticketStatus = view === "review" || view === "other" || view === "all" ? undefined : view;
   const { results, status, loadMore } = usePaginatedQuery(
     api.emailTriage.list,
-    { shopId, bucket, asOf, category, priority, ticketsOnly: true },
+    { shopId, bucket, asOf, category, priority, ticketStatus, ticketsOnly: true },
     { initialNumItems: 25 },
   );
   const permissions = useQuery(api.emailTriage.permissions, { shopId });
@@ -140,6 +218,7 @@ function TriageList({
       setBusy(false);
     }
   }
+
   return (
     <>
       {error && (
@@ -148,17 +227,18 @@ function TriageList({
         </p>
       )}
       {status === "LoadingFirstPage" ? (
-        <div className="space-y-3 p-5">
-          <Skeleton className="h-12 w-full" />
-          <Skeleton className="h-12 w-full" />
+        <div className="space-y-3 p-5" role="status" aria-label="Chargement des tickets">
+          {[0, 1, 2].map((row) => (
+            <Skeleton key={row} className="h-16 w-full" />
+          ))}
         </div>
       ) : (
         !results.length && (
-          <div className="grid justify-items-center gap-2 p-12 text-center">
-            <Inbox className="size-6 text-muted-foreground" aria-hidden="true" />
-            <p className="text-sm text-muted-foreground">
-              {bucket === "sav" ? "Aucun ticket dans cette vue." : "Aucun email dans cette vue."}
-            </p>
+          <div className="grid justify-items-center gap-3 px-5 py-16 text-center">
+            <span className="grid size-12 place-items-center rounded-xl bg-accent text-primary">
+              <Inbox className="size-5" aria-hidden="true" />
+            </span>
+            <p className="text-sm font-medium">{emptyState[view]}</p>
           </div>
         )
       )}
@@ -166,64 +246,82 @@ function TriageList({
         {results.map((email) => (
           <li
             key={bucket === "sav" ? (email.conversationId ?? email.id) : email.id}
-            className="flex items-center px-3 hover:bg-muted/40 sm:px-5"
+            className="group flex items-start gap-1 pr-2 hover:bg-muted/35 sm:items-center sm:pr-4"
           >
             <button
               type="button"
               onClick={() => openEmail(email.id)}
-              className="flex min-w-0 flex-1 items-center gap-3 py-4 text-left"
+              className="grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-2 py-4 pl-4 text-left outline-offset-[-2px] focus-visible:outline-2 focus-visible:outline-ring sm:items-center sm:pl-6 md:grid-cols-[auto_minmax(0,1fr)_auto] md:gap-x-5"
             >
-              <span className="hidden size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground sm:grid">
-                <Mail className="size-4" aria-hidden="true" />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <span className="min-w-0 truncate text-sm font-semibold">{email.subject}</span>
-                  {bucket === "sav" && email.ticketStatus && (
-                    <Badge
-                      variant={email.ticketStatus === "waiting_customer" ? "secondary" : "outline"}
-                    >
-                      {reviewStatuses[email.ticketStatus]}
-                    </Badge>
-                  )}
-                </span>
-                <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                  {email.from}
-                </span>
-                {email.replyBy && (
-                  <span className="mt-1 inline-block">
-                    <AttributionBadge actor={email.replyBy} kind="reply" />
-                  </span>
+              <span
+                className={cn(
+                  "grid size-9 shrink-0 place-items-center rounded-lg text-sm font-semibold",
+                  bucket === "sav"
+                    ? "bg-accent text-accent-foreground"
+                    : "bg-muted text-muted-foreground",
                 )}
+                aria-hidden="true"
+              >
+                {email.from.trim().charAt(0).toUpperCase() || <Mail className="size-4" />}
+              </span>
+              <span className="min-w-0">
+                <span className="block truncate text-[15px] leading-5 font-semibold">
+                  {email.subject}
+                </span>
+                <span className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                  <span className="min-w-0 truncate">{email.from}</span>
+                  {email.classification && (
+                    <span className="max-w-full truncate">
+                      · {categories[email.classification.category]}
+                    </span>
+                  )}
+                  {email.classificationPending && !email.classification && (
+                    <span>· Classement en cours</span>
+                  )}
+                  {email.classification?.needsReview && (
+                    <span className="rounded bg-amber-50 px-1.5 py-0.5 font-medium text-amber-800">
+                      Catégorie à vérifier
+                    </span>
+                  )}
+                  {email.classification &&
+                    (email.classification.priority === "high" ||
+                      email.classification.priority === "urgent") && (
+                      <span
+                        className={cn(
+                          "rounded px-1.5 py-0.5 font-medium",
+                          email.classification.priority === "urgent"
+                            ? "bg-red-50 text-red-800"
+                            : "bg-amber-50 text-amber-800",
+                        )}
+                      >
+                        {priorities[email.classification.priority]}
+                      </span>
+                    )}
+                </span>
                 {email.snippet && (
-                  <span className="mt-1 block truncate text-sm text-muted-foreground">
+                  <span className="mt-1.5 block truncate text-sm text-muted-foreground">
                     {email.snippet}
                   </span>
                 )}
               </span>
-              <time
-                className="hidden whitespace-nowrap text-xs text-muted-foreground sm:block"
-                dateTime={new Date(email.receivedAt).toISOString()}
-              >
-                {new Date(email.receivedAt).toLocaleDateString("fr-FR")}
-              </time>
-              <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span className="col-start-2 flex min-w-0 flex-wrap items-center gap-2 md:col-start-3 md:flex-col md:items-end md:gap-1.5">
+                {email.ticketStatus && <SavTicketStatus status={email.ticketStatus} />}
+                {email.replyBy && <AttributionBadge actor={email.replyBy} kind="reply" />}
+                <time
+                  className="whitespace-nowrap text-xs text-muted-foreground"
+                  dateTime={new Date(email.receivedAt).toISOString()}
+                >
+                  {timestamp.format(email.receivedAt)}
+                </time>
+              </span>
             </button>
-            {bucket === "sav" && (
-              <div className="hidden max-w-52 px-3 xl:block">
-                <ClassificationBadges
-                  classification={email.classification}
-                  pending={email.classificationPending}
-                  showSource={false}
-                />
-              </div>
-            )}
-            {permissions?.canCorrect && (
+            {permissions?.canCorrect ? (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
                     variant="ghost"
                     size="icon"
+                    className="mt-2 shrink-0 text-muted-foreground sm:mt-0"
                     aria-label={`Déplacer ${email.subject}`}
                     disabled={busy}
                   >
@@ -243,12 +341,17 @@ function TriageList({
                     ))}
                 </DropdownMenuContent>
               </DropdownMenu>
+            ) : (
+              <ChevronRight
+                className="mt-5 size-4 shrink-0 text-muted-foreground sm:mt-0"
+                aria-hidden="true"
+              />
             )}
           </li>
         ))}
       </ul>
       {(status === "CanLoadMore" || status === "LoadingMore") && (
-        <div className="border-t p-4">
+        <div className="flex justify-center border-t p-4">
           <Button
             variant="outline"
             disabled={status === "LoadingMore"}

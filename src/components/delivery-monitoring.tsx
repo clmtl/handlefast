@@ -232,7 +232,7 @@ export function DeliveryMonitoring({ shopId }: { shopId: Id<"shops"> }) {
               ) : !email.enabled || email.shopDisabled ? (
                 <Link
                   to="/dashboard"
-                  search={{ view: "email", shop: shopId }}
+                  search={{ view: "playbook", settings: "receiving", shop: shopId }}
                   className="text-primary underline"
                 >
                   active la réception email
