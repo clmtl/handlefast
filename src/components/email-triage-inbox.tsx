@@ -1,5 +1,5 @@
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
-import { ChevronRight, Ellipsis, Inbox, Mail, SlidersHorizontal } from "lucide-react";
+import { ChevronRight, Ellipsis, Inbox, Mail, SlidersHorizontal, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { api } from "../../convex/_generated/api";
@@ -181,6 +181,16 @@ export function EmailTriageInbox({
   );
 }
 
+function DraftReadyBadge({ receiptId }: { receiptId: Id<"emailReceipts"> }) {
+  const ready = useQuery(api.humanReviews.hasDraftToApprove, { receiptId });
+  return ready ? (
+    <span className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-accent px-2.5 py-1 text-xs font-semibold text-accent-foreground">
+      <Sparkles aria-hidden="true" className="size-3.5 shrink-0" />
+      Brouillon IA à valider
+    </span>
+  ) : null;
+}
+
 function TriageList({
   shopId,
   asOf,
@@ -306,6 +316,7 @@ function TriageList({
               </span>
               <span className="col-start-2 flex min-w-0 flex-wrap items-center gap-2 md:col-start-3 md:flex-col md:items-end md:gap-1.5">
                 {email.ticketStatus && <SavTicketStatus status={email.ticketStatus} />}
+                {email.draftCandidate && <DraftReadyBadge receiptId={email.id} />}
                 {email.replyBy && <AttributionBadge actor={email.replyBy} kind="reply" />}
                 <time
                   className="whitespace-nowrap text-xs text-muted-foreground"
