@@ -17,11 +17,15 @@ les réponses aux conversations dans HandleFast.
 2. Demander [l’accès production SES](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html)
    dans cette même région pour envoyer aux clients. Décrire les emails de
    vérification, réponses SAV et suivis transactionnels de HandleFast et la
-   gestion des rebonds et plaintes. Activer la liste de suppression régionale
-   pour les rebonds et plaintes. Créer un jeu de configuration avec suivi des
-   envois, livraisons, rebonds et plaintes, puis l’affecter comme jeu par défaut
-   aux identités SES. Le tag `handlefast_delivery` corrèle les événements SAV et
-   suivi avec l’envoi correspondant.
+   gestion des rebonds et plaintes. Déployer la
+   [pile de notifications](../infra/amazon-ses-outbound/template.yaml)
+   avec le nom `handlefast-ses-outbound`, puis affecter son jeu de
+   configuration aux identités SES actives comme jeu par défaut. La pile
+   met les événements de rebond, de plainte et de rejet dans une file SQS
+   chiffrée, avec une rétention de 14 jours, et active la suppression SES
+   des rebonds permanents et des plaintes. Contrôler cette file et les
+   métriques de réputation SES. Le tag `handlefast_delivery` corrèle les
+   événements SAV et suivi avec l’envoi correspondant.
 3. Vérifier l’alignement DMARC au moyen du DKIM du domaine. Si le gestionnaire
    DNS permet le sous-domaine voulu, configurer aussi un
    [MAIL FROM personnalisé](https://docs.aws.amazon.com/ses/latest/dg/mail-from.html),
