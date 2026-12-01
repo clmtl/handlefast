@@ -1,17 +1,18 @@
 import { paginationOptsValidator } from "convex/server";
-import { ConvexError, v } from "convex/values";
-import { internalQuery, mutation, query } from "./_generated/server";
+import { ConvexError, type ObjectType, v } from "convex/values";
+import type { Id } from "./_generated/dataModel";
+import { internalQuery, mutation, type QueryCtx, query } from "./_generated/server";
 import { cancelAutomaticReply, routeSupportReply } from "./automaticReplies";
 import { queueClassification } from "./emailClassification";
 import { getOrCreateConversationId } from "./inboundEmails";
-import { requireShopMembership } from "./lib/authorization";
+import { requireInboxScope, requireShopMembership } from "./lib/authorization";
 import {
   categoryValidator,
   classificationValidator,
   priorityValidator,
 } from "./lib/emailClassificationPolicy";
 import { TRIAGE_VERSION, triageBucket } from "./lib/emailTriagePolicy";
-import { reviewStatus } from "./lib/humanReviewPolicy";
+import { hasAiDraftCandidate, reviewStatus } from "./lib/humanReviewPolicy";
 import {
   attribute,
   attribution,
@@ -74,21 +75,71 @@ export const context = internalQuery({
   },
 });
 
+const inboxFilters = {
+  bucket: triageBucket,
+  category: v.optional(categoryValidator),
+  priority: v.optional(priorityValidator),
+  ticketStatus: v.optional(reviewStatus),
+};
+
+function organizationInbox(
+  ctx: QueryCtx,
+  organizationId: Id<"organizations">,
+  { bucket, category, priority, ticketStatus }: ObjectType<typeof inboxFilters>,
+) {
+  const receipts = ctx.db.query("emailReceipts");
+  if (bucket !== "sav")
+    return receipts.withIndex("by_organizationId_and_triage_bucket_and_receivedAt", (q) =>
+      q.eq("organizationId", organizationId).eq("triage.bucket", bucket),
+    );
+  if (ticketStatus)
+    return receipts.withIndex("by_org_ticket_status_date", (q) =>
+      q
+        .eq("organizationId", organizationId)
+        .eq("ticketVisible", true)
+        .eq("humanReview.status", ticketStatus),
+    );
+  if (category && priority)
+    return receipts.withIndex("by_org_ticket_category_priority_date", (q) =>
+      q
+        .eq("organizationId", organizationId)
+        .eq("ticketVisible", true)
+        .eq("classification.category", category)
+        .eq("classification.priority", priority),
+    );
+  if (category)
+    return receipts.withIndex("by_org_ticket_category_date", (q) =>
+      q
+        .eq("organizationId", organizationId)
+        .eq("ticketVisible", true)
+        .eq("classification.category", category),
+    );
+  if (priority)
+    return receipts.withIndex("by_org_ticket_priority_date", (q) =>
+      q
+        .eq("organizationId", organizationId)
+        .eq("ticketVisible", true)
+        .eq("classification.priority", priority),
+    );
+  return receipts.withIndex("by_org_ticket_date", (q) =>
+    q.eq("organizationId", organizationId).eq("ticketVisible", true),
+  );
+}
+
 export const list = query({
   args: {
-    shopId: v.id("shops"),
-    bucket: triageBucket,
-    category: v.optional(categoryValidator),
-    priority: v.optional(priorityValidator),
+    shopId: v.optional(v.id("shops")),
+    organizationId: v.optional(v.id("organizations")),
+    ...inboxFilters,
     asOf: v.number(),
     ticketsOnly: v.optional(v.boolean()),
-    ticketStatus: v.optional(reviewStatus),
     paginationOpts: paginationOptsValidator,
   },
   returns: v.object({
     page: v.array(
       v.object({
         id: v.id("emailReceipts"),
+        shopId: v.id("shops"),
         conversationId: v.optional(v.id("supportConversations")),
         from: v.string(),
         subject: v.string(),
@@ -101,20 +152,20 @@ export const list = query({
         replyBy: v.optional(attribution),
         triagedByAi: v.boolean(),
         ticketStatus: v.optional(reviewStatus),
+        draftCandidate: v.optional(v.boolean()),
       }),
     ),
     isDone: v.boolean(),
     continueCursor: v.string(),
   }),
-  handler: async (
-    ctx,
-    { shopId, bucket, category, priority, asOf, paginationOpts, ticketsOnly, ticketStatus },
-  ) => {
-    await requireShopMembership(ctx, shopId);
+  handler: async (ctx, args) => {
+    const { bucket, category, priority, asOf, paginationOpts, ticketsOnly, ticketStatus } = args;
+    const { shopId, organizationId } = await requireInboxScope(ctx, args);
     const receipts = ctx.db.query("emailReceipts");
     const grouped = bucket === "sav" && ticketsOnly;
-    const filtered =
-      grouped && ticketStatus
+    const filtered = !shopId
+      ? organizationInbox(ctx, organizationId, args)
+      : grouped && ticketStatus
         ? receipts.withIndex("by_shop_ticket_status_date", (q) =>
             q.eq("shopId", shopId).eq("ticketVisible", true).eq("humanReview.status", ticketStatus),
           )
@@ -189,6 +240,7 @@ export const list = query({
           : null;
       page.push({
         id: receipt._id,
+        shopId: receipt.shopId,
         conversationId: message?.conversationId,
         from: message?.from.address ?? receipt.envelopeFrom,
         subject: message?.subject ?? "(sans objet)",
@@ -203,6 +255,10 @@ export const list = query({
         receivedAt: receipt.receivedAt,
         classification: bucket === "sav" ? (receipt.classification ?? null) : null,
         ticketStatus: bucket === "sav" ? receipt.humanReview?.status : undefined,
+        draftCandidate:
+          ticketStatus === "open" && bucket === "sav"
+            ? hasAiDraftCandidate(receipt.humanReview)
+            : undefined,
         classificationPending: bucket === "sav" && Boolean(receipt.classificationJob),
       });
     }

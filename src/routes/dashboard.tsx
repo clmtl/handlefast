@@ -112,6 +112,8 @@ export const Route = createFileRoute("/dashboard")({
   ): {
     view?: Section;
     shop?: string;
+    inboxShop?: string;
+    ticketShop?: string;
     review?: InboxView;
     settings?: SavSettingsView;
     email?: Id<"emailReceipts">;
@@ -125,6 +127,14 @@ export const Route = createFileRoute("/dashboard")({
             ? (search.view as Section)
             : undefined,
     shop: typeof search.shop === "string" ? search.shop : undefined,
+    inboxShop:
+      typeof search.inboxShop === "string" && /^(?:all|[a-z0-9]{32})$/.test(search.inboxShop)
+        ? search.inboxShop
+        : undefined,
+    ticketShop:
+      typeof search.ticketShop === "string" && /^[a-z0-9]{32}$/.test(search.ticketShop)
+        ? search.ticketShop
+        : undefined,
     review: inboxViews.find((view) => search.review === view),
     settings:
       search.view === "email"
@@ -165,17 +175,20 @@ function Dashboard() {
     wasReading.current = Boolean(search.email);
   }, [search.email]);
 
-  function openEmail(email: Id<"emailReceipts">) {
+  function openEmail(email: Id<"emailReceipts">, ticketShop?: Id<"shops">) {
     openedHere.current = email;
     lastOpener.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    void navigate({ search: (previous) => ({ ...previous, email }) });
+    void navigate({ search: (previous) => ({ ...previous, email, ticketShop }) });
   }
 
   function closeEmail() {
     if (openedHere.current === search.email && router.history.canGoBack()) router.history.back();
     else
-      void navigate({ search: (previous) => ({ ...previous, email: undefined }), replace: true });
+      void navigate({
+        search: (previous) => ({ ...previous, email: undefined, ticketShop: undefined }),
+        replace: true,
+      });
   }
 
   useEffect(() => {
@@ -186,6 +199,11 @@ function Dashboard() {
   if (!viewer?.hasCompletedOnboarding || viewer.hasPendingInvitation)
     return <LoadingScreen label="Chargement de ton espace…" />;
   const shop = viewer.shops.find((item) => item._id === search.shop) ?? viewer.shops[0];
+  const ticketShop = viewer.shops.find((item) => item._id === search.ticketShop) ?? shop;
+  const inboxShopId =
+    search.inboxShop === "all"
+      ? undefined
+      : (viewer.shops.find((item) => item._id === search.inboxShop) ?? shop)?._id;
   const profile = viewer.profile;
   const organizationId = viewer.activeOrganizationId;
   const membership = viewer.memberships.find((member) => member.organizationId === organizationId);
@@ -197,7 +215,13 @@ function Dashboard() {
       className="hf-dashboard"
       style={{ "--sidebar-width": "15.5rem" } as React.CSSProperties}
     >
-      <DashboardSidebar section={section} shop={search.shop} shopId={shop?._id} />
+      <DashboardSidebar
+        section={section}
+        shop={search.shop}
+        shopId={section === "inbox" ? inboxShopId : shop?._id}
+        organizationId={section === "inbox" ? organizationId : undefined}
+        inboxShop={search.inboxShop}
+      />
       <SidebarInset className="min-w-0 bg-background">
         <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-3 border-b bg-card px-4 sm:px-7">
           <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
@@ -248,6 +272,7 @@ function Dashboard() {
               </NativeSelect>
             )}
             {shop &&
+              section !== "inbox" &&
               (viewer.shops.length > 1 ? (
                 <NativeSelect
                   aria-label="Boutique active"
@@ -255,7 +280,12 @@ function Dashboard() {
                   className="max-w-32 sm:max-w-48"
                   onChange={(event) =>
                     void navigate({
-                      search: { ...search, shop: event.target.value, email: undefined },
+                      search: {
+                        ...search,
+                        shop: event.target.value,
+                        email: undefined,
+                        ticketShop: undefined,
+                      },
                     })
                   }
                 >
@@ -300,16 +330,17 @@ function Dashboard() {
               {workspaceError}
             </p>
           )}
-          {shop && search.email && (
+          {ticketShop && search.email && (
             <EmailConversationPage
               key={search.email}
               receiptId={search.email}
-              shopId={shop._id}
+              shopId={ticketShop._id}
+              shopName={section === "inbox" ? ticketShop.name : undefined}
               backLabel={section === "inbox" ? "Retour aux tickets" : "Retour"}
               onBack={closeEmail}
             />
           )}
-          <div hidden={Boolean(shop && search.email)}>
+          <div hidden={Boolean(ticketShop && search.email)}>
             <div className="mb-6 flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h1 className="text-2xl font-semibold tracking-tight sm:text-[2rem]">
@@ -331,17 +362,29 @@ function Dashboard() {
             </div>
             {section === "team" && organizationId ? (
               <TeamSettings key={organizationId} organizationId={organizationId} />
+            ) : section === "inbox" && organizationId && shop ? (
+              <EmailTriageInbox
+                key={organizationId}
+                shopId={inboxShopId}
+                shops={viewer.shops}
+                organizationId={organizationId}
+                canCorrect={Boolean(role && role !== "viewer")}
+                view={search.review ?? "open"}
+                onViewChange={(review) =>
+                  void navigate({ search: (previous) => ({ ...previous, review }) })
+                }
+                onShopChange={(inboxShop) =>
+                  void navigate({ search: (previous) => ({ ...previous, inboxShop }) })
+                }
+                openEmail={openEmail}
+              />
             ) : shop ? (
               <DashboardView
                 key={`${shop._id}:${section}`}
                 shopId={shop._id}
                 section={section}
                 shop={search.shop}
-                review={search.review}
                 settings={search.settings}
-                onInboxViewChange={(review) =>
-                  void navigate({ search: (previous) => ({ ...previous, review }) })
-                }
                 onSettingsViewChange={(settings) =>
                   void navigate({ search: (previous) => ({ ...previous, settings }) })
                 }
@@ -399,16 +442,24 @@ function DashboardSidebar({
   section,
   shop,
   shopId,
+  organizationId,
+  inboxShop,
 }: {
   section: Section;
   shop?: string;
   shopId?: Id<"shops">;
+  organizationId?: Id<"organizations">;
+  inboxShop?: string;
 }) {
   const { setOpenMobile } = useSidebar();
   const [asOf] = useState(Date.now);
   const counts = useQuery(
     api.humanReviews.overview,
-    shopId ? { shopId, asOf, ticketsOnly: true } : "skip",
+    shopId
+      ? { shopId, asOf, ticketsOnly: true }
+      : organizationId
+        ? { organizationId, asOf, ticketsOnly: true }
+        : "skip",
   );
   return (
     <Sidebar collapsible="icon" aria-label="Navigation principale">
@@ -452,7 +503,7 @@ function DashboardSidebar({
                     >
                       <Link
                         to="/dashboard"
-                        search={{ view: view === "overview" ? undefined : view, shop }}
+                        search={{ view: view === "overview" ? undefined : view, shop, inboxShop }}
                         aria-current={view === section ? "page" : undefined}
                         onClick={() => setOpenMobile(false)}
                       >
@@ -491,31 +542,18 @@ function DashboardView({
   section,
   shopId,
   shop,
-  review,
   settings,
-  onInboxViewChange,
   onSettingsViewChange,
   openEmail,
 }: {
   section: Section;
   shopId: Id<"shops">;
   shop?: string;
-  review?: InboxView;
   settings?: SavSettingsView;
-  onInboxViewChange: (view: InboxView) => void;
   onSettingsViewChange: (settings: SavSettingsView) => void;
   openEmail: (id: Id<"emailReceipts">) => void;
 }) {
   switch (section) {
-    case "inbox":
-      return (
-        <EmailTriageInbox
-          shopId={shopId}
-          view={review ?? "open"}
-          onViewChange={onInboxViewChange}
-          openEmail={openEmail}
-        />
-      );
     case "playbook":
       return (
         <Tabs
