@@ -1,19 +1,28 @@
 import { useAction, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
-import { ArrowLeft, ChevronDown, Languages, Mail, Package, Paperclip, Send } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowLeft,
+  ChevronDown,
+  Languages,
+  Mail,
+  Package,
+  Paperclip,
+  Send,
+  Sparkles,
+} from "lucide-react";
 import PostalMime, { type Email } from "postal-mime";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
-import { reviewStatuses } from "../../convex/lib/humanReviewPolicy";
 import { AttributionBadge } from "./attribution-badge";
 import { AutomaticReplyPanel } from "./automatic-replies";
 import { EmailClassification } from "./email-classification";
 import { HumanReviewPanel } from "./human-review-panel";
 import { OrderContext } from "./order-context";
+import { SavTicketStatus } from "./sav-ticket-status";
 import { SavTicketWorkflow } from "./sav-ticket-workflow";
 import { TicketActivity } from "./ticket-activity";
-import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Skeleton } from "./ui/skeleton";
 
@@ -33,10 +42,23 @@ export function EmailConversationPage({
   const [includeOlder, setIncludeOlder] = useState(false);
   const [showOrder, setShowOrder] = useState(false);
   const title = useRef<HTMLHeadingElement>(null);
+  const replyCard = useRef<HTMLDivElement>(null);
   const messages = useQuery(api.emailConversations.timeline, { receiptId, shopId, includeOlder });
   const selected = messages?.find((message) => message.receiptId === receiptId);
   const incoming = messages?.filter((message) => message.direction === "inbound").at(-1);
   const last = messages?.at(-1);
+  const reply = useQuery(
+    api.humanReviews.get,
+    incoming?.receiptId ? { receiptId: incoming.receiptId } : "skip",
+  );
+  const showReplyShortcut = Boolean(
+    reply?.review?.proposal?.draftReply &&
+      reply.draftLanguageMatches &&
+      !reply.review.job &&
+      !reply.stepRequiresConfirmation &&
+      incoming?.ticketStatus !== "waiting_customer" &&
+      incoming?.ticketStatus !== "resolved",
+  );
   const classificationReceiptId =
     selected?.direction === "inbound" ? receiptId : incoming?.receiptId;
   const subject =
@@ -59,26 +81,35 @@ export function EmailConversationPage({
       >
         <ArrowLeft aria-hidden="true" /> {backLabel}
       </Button>
-      <header className="border-b pb-5">
-        <h1
-          id="conversation-title"
-          ref={title}
-          tabIndex={-1}
-          className="max-w-4xl break-words text-2xl font-semibold tracking-tight focus:outline-none sm:text-3xl"
-        >
-          {subject || "Conversation"}
-        </h1>
-        {incoming && (
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <p className="break-words text-sm text-muted-foreground">{incoming.sender}</p>
-            {incoming.ticketStatus && (
-              <Badge
-                variant={incoming.ticketStatus === "waiting_customer" ? "secondary" : "outline"}
-              >
-                {reviewStatuses[incoming.ticketStatus]}
-              </Badge>
-            )}
-          </div>
+      <header className="flex flex-wrap items-start justify-between gap-4 border-b pb-5 sm:gap-6">
+        <div className="min-w-0 flex-1 basis-72">
+          <h1
+            id="conversation-title"
+            ref={title}
+            tabIndex={-1}
+            className="max-w-4xl break-words text-2xl font-semibold tracking-tight focus:outline-none sm:text-3xl"
+          >
+            {subject || "Conversation"}
+          </h1>
+          {incoming && (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <p className="break-words text-sm text-muted-foreground">{incoming.sender}</p>
+              {incoming.ticketStatus && <SavTicketStatus status={incoming.ticketStatus} />}
+            </div>
+          )}
+        </div>
+        {showReplyShortcut && (
+          <Button
+            type="button"
+            variant="secondary"
+            className="bg-accent text-accent-foreground hover:bg-accent/70"
+            onClick={() => {
+              replyCard.current?.scrollIntoView({ block: "start" });
+              replyCard.current?.focus({ preventScroll: true });
+            }}
+          >
+            <Sparkles aria-hidden="true" /> Voir le brouillon IA <ArrowDown aria-hidden="true" />
+          </Button>
         )}
       </header>
       {messages === undefined && (
@@ -93,9 +124,12 @@ export function EmailConversationPage({
         </p>
       )}
       {Boolean(messages?.length) && (
-        <div className="grid items-start gap-6 pt-6 xl:grid-cols-[minmax(0,1fr)_19rem]">
+        <div className="grid items-start gap-6 pt-6 lg:grid-cols-[minmax(0,1fr)_17rem] xl:grid-cols-[minmax(0,1fr)_19rem]">
           <div className="min-w-0 space-y-4">
-            <section aria-label="Messages de la conversation">
+            <section aria-labelledby="conversation-messages">
+              <h2 id="conversation-messages" className="mb-3 text-base font-semibold">
+                Conversation
+              </h2>
               {!includeOlder && (messages?.length ?? 0) >= 25 && (
                 <Button
                   type="button"
@@ -119,14 +153,32 @@ export function EmailConversationPage({
               </ol>
             </section>
             {incoming?.receiptId && (
-              <HumanReviewPanel key={incoming.receiptId} receiptId={incoming.receiptId} />
+              <div
+                ref={replyCard}
+                tabIndex={-1}
+                className="scroll-mt-20 rounded-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <HumanReviewPanel
+                  key={incoming.receiptId}
+                  receiptId={incoming.receiptId}
+                  value={reply}
+                />
+              </div>
             )}
           </div>
           {incoming?.receiptId && (
             <aside
-              className="min-w-0 space-y-3 xl:sticky xl:top-24"
+              className="min-w-0 space-y-3 lg:sticky lg:top-24"
               aria-label="Informations sur la conversation"
             >
+              <SavTicketWorkflow
+                key={incoming.receiptId}
+                receiptId={incoming.receiptId}
+                settled={
+                  incoming.ticketStatus === "resolved" ||
+                  incoming.ticketStatus === "waiting_customer"
+                }
+              />
               {classificationReceiptId && (
                 <EmailClassification
                   key={classificationReceiptId}
@@ -151,7 +203,6 @@ export function EmailConversationPage({
                   </div>
                 )}
               </details>
-              <SavTicketWorkflow key={incoming.receiptId} receiptId={incoming.receiptId} />
               <AutomaticReplyPanel receiptId={incoming.receiptId} showSent={false} />
               <TicketActivity receiptId={incoming.receiptId} />
             </aside>
@@ -188,7 +239,7 @@ function MessageCard({ message, expanded }: { message: Message; expanded: boolea
   return (
     <article
       ref={card}
-      className={`overflow-hidden rounded-xl border ${outbound ? "border-primary/15 bg-primary/[0.035]" : "bg-card"}`}
+      className={`overflow-hidden rounded-xl border ${outbound ? "bg-muted/35" : "bg-card"}`}
     >
       <button
         type="button"
