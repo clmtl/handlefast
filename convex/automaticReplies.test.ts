@@ -67,6 +67,64 @@ test("shop mail uses the key for its sender domain and never falls back to the l
   expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
+function enableSes() {
+  vi.stubEnv("SES_REGION", "eu-west-1");
+  vi.stubEnv("SES_SHOP_DOMAINS", JSON.stringify(["fixture.example"]));
+  vi.stubEnv(
+    "SES_SHOP_CREDENTIALS",
+    JSON.stringify({ accessKeyId: "fixture-shop", secretAccessKey: "fixture-secret" }),
+  );
+}
+
+test("SES signs with shop credentials and preserves the visible From and reply routing", async () => {
+  enableSes();
+  const mock = vi.fn(async (_request: Request) => Response.json({ MessageId: "ses-id" }));
+  vi.stubGlobal("fetch", mock);
+  const replyTo = "reply@handlefast.io";
+  const parent = "<parent@example.com>";
+  await expect(
+    deliverEmail(
+      {
+        from: "sav@fixture.example",
+        to: ["customer@example.com"],
+        reply_to: replyTo,
+        subject: "Re: Où est mon colis ?",
+        text: "Bonjour",
+        headers: {
+          "In-Reply-To": parent,
+          References: [
+            ...Array.from({ length: 10 }, (_, i) => `<${i}${"x".repeat(150)}@example.com>`),
+            parent,
+          ].join(" "),
+          "Auto-Submitted": "auto-replied",
+        },
+      },
+      "handlefast-auto/fixture",
+    ),
+  ).resolves.toEqual({ id: "ses-id" });
+  const request = mock.mock.calls[0][0];
+  expect(request.url).toBe("https://email.eu-west-1.amazonaws.com/v2/email/outbound-emails");
+  expect(request.headers.get("authorization")).toContain("Credential=fixture-shop/");
+  const body = (await request.json()) as {
+    Content: { Simple: { Headers: { Name: string; Value: string }[] } };
+  };
+  expect(body).toMatchObject({
+    FromEmailAddress: "sav@fixture.example",
+    Destination: { ToAddresses: ["customer@example.com"] },
+    ReplyToAddresses: [replyTo],
+    EmailTags: [{ Name: "handlefast_delivery", Value: "handlefast-auto_fixture" }],
+  });
+  const headers = body.Content.Simple.Headers;
+  expect(headers).toEqual(
+    expect.arrayContaining([
+      { Name: "In-Reply-To", Value: parent },
+      { Name: "Auto-Submitted", Value: "auto-replied" },
+      { Name: "References", Value: expect.stringMatching(/<parent@example\.com>$/) },
+    ]),
+  );
+  expect(headers.find(({ Name }) => Name === "References")?.Value.length).toBeLessThanOrEqual(986);
+});
+
 function createBackend() {
   const t = convexTest({ schema, modules });
   betterAuthTest.register(t);
@@ -923,6 +981,43 @@ test("reply aliases validate status, domain, retention and reception; another se
     await ctx.db.patch(f.receiptId, { expiresAt: Date.now() - 1 });
   });
   expect((await reserve(address)).status).toBe("rejected");
+});
+
+test("SES dispatch interrupted after claiming goes to review without resending", async () => {
+  enableSes();
+  const f = await fixture(),
+    r = await ready(f);
+  const claim = await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id });
+  expect(claim?.provider).toBe("ses");
+  vi.setSystemTime(Date.now() + 120001);
+  await f.t.mutation(internal.automaticReplies.recover, {});
+  expect(await requireRow(f)).toMatchObject({
+    status: "uncertain",
+    acceptanceUncertain: true,
+    reason: "delivery_unknown",
+  });
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id })).toBeNull();
+});
+
+test("SES throttling retries through the original provider after a rollout change", async () => {
+  enableSes();
+  const f = await fixture(),
+    r = await ready(f);
+  const mock = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({}, { status: 429 }))
+    .mockRejectedValueOnce(new TypeError("Network lost"));
+  vi.stubGlobal("fetch", mock);
+  await f.t.action(internal.automaticReplyProcessing.send, { id: r._id });
+  expect(await requireRow(f)).toMatchObject({ status: "retrying", sendProvider: "ses" });
+  vi.stubEnv("SES_SHOP_DOMAINS", "[]");
+  vi.setSystemTime(Date.now() + 60001);
+  await f.t.action(internal.automaticReplyProcessing.send, { id: r._id });
+  expect(await requireRow(f)).toMatchObject({ status: "uncertain", attempts: 2 });
+  expect(mock.mock.calls.map(([request]) => request.url)).toEqual([
+    "https://email.eu-west-1.amazonaws.com/v2/email/outbound-emails",
+    "https://email.eu-west-1.amazonaws.com/v2/email/outbound-emails",
+  ]);
 });
 
 test("a later definitive error cannot erase an earlier unknown sending outcome", async () => {

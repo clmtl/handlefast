@@ -1,5 +1,5 @@
 import { type Infer, v } from "convex/values";
-import { emailPayload } from "./automaticReplyPolicy";
+import { emailPayload, emailSendProvider } from "./automaticReplyPolicy";
 import { trackingScenario } from "./savPlaybook";
 
 export const deliveryMode = v.union(v.literal("off"), v.literal("simulation"), v.literal("live"));
@@ -129,6 +129,7 @@ export const noticeFields = {
   conversationId: v.optional(v.id("supportConversations")),
   cancelledBy: v.optional(v.id("profiles")),
   sendDeadline: v.optional(v.number()),
+  sendProvider: v.optional(emailSendProvider),
   providerId: v.optional(v.string()),
   sentAt: v.optional(v.number()),
 };

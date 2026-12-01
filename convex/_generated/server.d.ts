@@ -37,6 +37,11 @@ type Env = {
   readonly REQUIRE_EMAIL_APPROVAL: string | undefined;
   readonly RESEND_API_KEY: string | undefined;
   readonly RESEND_SHOP_API_KEYS: string | undefined;
+  readonly SES_AUTH_CREDENTIALS: string | undefined;
+  readonly SES_AUTH_ENABLED: string | undefined;
+  readonly SES_REGION: string | undefined;
+  readonly SES_SHOP_CREDENTIALS: string | undefined;
+  readonly SES_SHOP_DOMAINS: string | undefined;
   readonly SITE_URL: string;
   readonly STOREFRONT_TRACKING_PILOT: string | undefined;
   readonly TRACK17_API_KEY: string | undefined;
