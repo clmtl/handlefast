@@ -13,6 +13,11 @@ export function getInboundEmailDomain() {
   return configuredDomain || defaultInboundEmailDomain;
 }
 
+export function forwardingAddress(route: Doc<"inboundEmailRoutes">) {
+  const relay = env.INBOUND_SES_FORWARDING_DOMAIN?.trim().toLowerCase();
+  return relay ? `${route.localPart}@${relay}` : route.address;
+}
+
 export async function ensureInboundEmailRouteForShop(
   ctx: MutationCtx,
   shop: Doc<"shops">,

@@ -134,16 +134,21 @@ for (const shop of storefrontTrackingShops) {
 http.route({
   path: "/webhooks/cloudflare/email-routing",
   method: "POST",
-  handler: httpAction(async (ctx, req) => {
+  handler: emailUploadWebhook(() => env.CLOUDFLARE_EMAIL_WEBHOOK_SECRET),
+});
+http.route({
+  path: "/webhooks/amazon-ses/email-routing",
+  method: "POST",
+  handler: emailUploadWebhook(() => env.INBOUND_SES_WEBHOOK_SECRET),
+});
+
+function emailUploadWebhook(secret: () => string | undefined) {
+  return httpAction(async (ctx, req) => {
     if (Number(req.headers.get("content-length")) > maxWebhookBytes)
       return jsonResponse({ error: "PayloadTooLarge" }, 413);
     const body = await readWebhookBody(req);
     if (body === null) return jsonResponse({ error: "PayloadTooLarge" }, 413);
-    const verification = await verifyWebhookSignature(
-      req.headers,
-      body,
-      env.CLOUDFLARE_EMAIL_WEBHOOK_SECRET,
-    );
+    const verification = await verifyWebhookSignature(req.headers, body, secret());
 
     if (!verification.ok) {
       const status = verification.reason === "WebhookSecretMissing" ? 500 : 401;
@@ -180,8 +185,8 @@ http.route({
       return jsonResponse(result, 202);
     }
     return jsonResponse({ error: "InvalidOperation" }, 400);
-  }),
-});
+  });
+}
 
 async function readWebhookBody(req: Request): Promise<string | null> {
   if (!req.body) return "";
