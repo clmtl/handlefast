@@ -2,13 +2,20 @@ import { paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalMutation, type MutationCtx, mutation, query } from "./_generated/server";
+import {
+  internalMutation,
+  type MutationCtx,
+  mutation,
+  type QueryCtx,
+  query,
+} from "./_generated/server";
 import { requireShopMembership } from "./lib/authorization";
-import { activeAutoReply } from "./lib/automaticReplyPolicy";
+import { activeAutoReply, signSupportReply } from "./lib/automaticReplyPolicy";
 import { categoryValidator, priorityValidator } from "./lib/emailClassificationPolicy";
 import { humanReviewContext, reviewReplyContext } from "./lib/humanReviewContext";
 import {
   blockReason,
+  hasAiDraftCandidate,
   humanReviewValidator,
   type PostReplyStatus,
   proposalValidator,
@@ -192,6 +199,48 @@ export const saveDraft = mutation({
   },
 });
 
+async function reviewSendTarget(
+  ctx: QueryCtx,
+  receipt: Doc<"emailReceipts">,
+  context: Awaited<ReturnType<typeof humanReviewContext>>,
+  reply: ReturnType<typeof reviewReplyContext>,
+) {
+  const automatic = context.automatic;
+  return !automatic ||
+    automatic.attempts === 0 ||
+    canFollowUp(automatic, context.workflowRevision) ||
+    (automatic.status === "sent" &&
+      reply.proposal?.recommendation?.action === "reply" &&
+      reply.pendingStep &&
+      !reply.stepRequiresConfirmation)
+    ? await manualReplyTarget(ctx, receipt, automatic?.status === "sent")
+    : null;
+}
+
+export const hasDraftToApprove = query({
+  args: { receiptId: v.id("emailReceipts") },
+  returns: v.boolean(),
+  handler: async (ctx, { receiptId }) => {
+    const receipt = await ctx.db.get(receiptId);
+    if (!receipt || receipt.expiresAt <= Date.now()) return false;
+    const { shop } = await requireShopMembership(ctx, receipt.shopId);
+    if (receipt.triage?.bucket !== "sav" || !hasAiDraftCandidate(receipt.humanReview)) return false;
+    const context = await humanReviewContext(ctx, receipt);
+    if (blocksReview(context.automatic, context.workflowRevision)) return false;
+    const reply = reviewReplyContext(
+      receipt.humanReview,
+      context,
+      receipt.classification,
+      shop.supportSignatureName ?? shop.name,
+    );
+    return Boolean(
+      reply.draft &&
+        signSupportReply(reply.draft, shop.supportSignatureName).length <= 6000 &&
+        (await reviewSendTarget(ctx, receipt, context, reply)),
+    );
+  },
+});
+
 export const get = query({
   args: { receiptId: v.id("emailReceipts") },
   returns: v.union(
@@ -215,13 +264,8 @@ export const get = query({
     if (!receipt || receipt.expiresAt <= Date.now()) return null;
     const { membership, shop } = await requireShopMembership(ctx, receipt.shopId);
     if (receipt.triage?.bucket !== "sav" || receipt.status !== "processed") return null;
-    const automatic = await ctx.db
-      .query("automaticReplies")
-      .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
-      .order("desc")
-      .first();
     const context = await humanReviewContext(ctx, receipt);
-    if (blocksReview(automatic, context.workflowRevision)) return null;
+    if (blocksReview(context.automatic, context.workflowRevision)) return null;
     const reply = reviewReplyContext(
       receipt.humanReview,
       context,
@@ -229,16 +273,7 @@ export const get = query({
       shop.supportSignatureName ?? shop.name,
     );
     const target =
-      membership.role !== "viewer" &&
-      (!automatic ||
-        automatic.attempts === 0 ||
-        canFollowUp(automatic, context.workflowRevision) ||
-        (automatic.status === "sent" &&
-          reply.proposal?.recommendation?.action === "reply" &&
-          reply.pendingStep &&
-          !reply.stepRequiresConfirmation))
-        ? await manualReplyTarget(ctx, receipt, automatic?.status === "sent")
-        : null;
+      membership.role === "viewer" ? null : await reviewSendTarget(ctx, receipt, context, reply);
     return {
       suggestedDraft: reply.suggestedDraft,
       suggestedStepPending: Boolean(reply.pendingStep),
@@ -260,7 +295,7 @@ export const get = query({
 });
 
 function reviewList(
-  ctx: import("./_generated/server").QueryCtx,
+  ctx: QueryCtx,
   shopId: Id<"shops">,
   status: keyof typeof reviewStatuses,
   ticketsOnly?: boolean,

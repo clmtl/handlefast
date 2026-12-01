@@ -119,6 +119,20 @@ export const humanReviewValidator = v.object({
   draftUpdatedAt: v.optional(v.number()),
 });
 
+export function hasAiDraftCandidate(review: typeof humanReviewValidator.type | undefined) {
+  const proposal = review?.proposal;
+  return Boolean(
+    review?.status === "open" &&
+      !review.job &&
+      review.draftLocale &&
+      proposal?.source === "ai" &&
+      proposal.version >= REVIEW_VERSION &&
+      proposal.draftReply.trim() &&
+      (review.editedDraft === undefined ||
+        review.editedDraft.trim() === proposal.draftReply.trim()),
+  );
+}
+
 // The enable flag alone is not permission; an explicit category/importance rule is required.
 export function replyBlockReason(
   enabled: boolean,

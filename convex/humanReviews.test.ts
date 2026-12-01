@@ -9,6 +9,7 @@ import { prepareHumanReview } from "./lib/humanReviewModel";
 import {
   normalizeProposal,
   type Proposal,
+  REVIEW_VERSION,
   replyBlockReason,
   reviewFallback,
 } from "./lib/humanReviewPolicy";
@@ -985,6 +986,7 @@ test("one approval records a simple SAV step and applies the proposed status onl
   vi.stubEnv("RESEND_SHOP_API_KEYS", JSON.stringify({ "fixture.example": "re_test" }));
   model.mockResolvedValueOnce({
     ...proposal,
+    version: REVIEW_VERSION,
     procedureId: "returned_to_sender",
     recommendation: { action: "reply", stepId: "address", afterReply: "waiting_customer" },
     draftReply: text,
@@ -993,6 +995,17 @@ test("one approval records a simple SAV step and applies the proposed status onl
   const reply = await f.shop.client.query(api.humanReviews.get, { receiptId });
   if (!reply?.sendTarget || !reply.review?.generatedAt) throw new Error("Missing approval target");
   expect(reply).toMatchObject({ suggestedStepPending: true, stepRequiresConfirmation: false });
+  expect(await f.shop.client.query(api.humanReviews.hasDraftToApprove, { receiptId })).toBe(true);
+  await f.t.run(async (ctx) => {
+    const row = await ctx.db.get(receiptId);
+    if (!row?.humanReview) throw new Error("Missing review");
+    await ctx.db.patch(receiptId, { humanReview: { ...row.humanReview, contextKey: "stale" } });
+  });
+  expect(await f.shop.client.query(api.humanReviews.hasDraftToApprove, { receiptId })).toBe(false);
+  await f.t.run(async (ctx) => {
+    if (!reply.review) throw new Error("Missing review");
+    await ctx.db.patch(receiptId, { humanReview: reply.review });
+  });
   const args = {
     receiptId,
     ...reply.sendTarget,
@@ -1021,6 +1034,7 @@ test("one approval records a simple SAV step and applies the proposed status onl
     confirmed: false,
   });
   expect((await current(f))?.humanReview?.status).toBe("open");
+  expect(await f.shop.client.query(api.humanReviews.hasDraftToApprove, { receiptId })).toBe(false);
   const claimed = await f.t.mutation(internal.automaticReplies.claimSend, { id: queued._id });
   if (!claimed) throw new Error("Missing accepted claim");
   await f.t.mutation(internal.automaticReplies.sent, {

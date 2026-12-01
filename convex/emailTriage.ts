@@ -11,7 +11,7 @@ import {
   priorityValidator,
 } from "./lib/emailClassificationPolicy";
 import { TRIAGE_VERSION, triageBucket } from "./lib/emailTriagePolicy";
-import { reviewStatus } from "./lib/humanReviewPolicy";
+import { hasAiDraftCandidate, reviewStatus } from "./lib/humanReviewPolicy";
 import {
   attribute,
   attribution,
@@ -101,6 +101,7 @@ export const list = query({
         replyBy: v.optional(attribution),
         triagedByAi: v.boolean(),
         ticketStatus: v.optional(reviewStatus),
+        draftCandidate: v.optional(v.boolean()),
       }),
     ),
     isDone: v.boolean(),
@@ -203,6 +204,10 @@ export const list = query({
         receivedAt: receipt.receivedAt,
         classification: bucket === "sav" ? (receipt.classification ?? null) : null,
         ticketStatus: bucket === "sav" ? receipt.humanReview?.status : undefined,
+        draftCandidate:
+          ticketStatus === "open" && bucket === "sav"
+            ? hasAiDraftCandidate(receipt.humanReview)
+            : undefined,
         classificationPending: bucket === "sav" && Boolean(receipt.classificationJob),
       });
     }
