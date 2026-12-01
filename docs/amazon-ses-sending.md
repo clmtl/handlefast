@@ -33,6 +33,10 @@ les réponses aux conversations dans HandleFast.
    limiter `ses:FromAddress` aux adresses approuvées. Le compte utilisé pour
    l’exploitation AWS conserve les droits de modification des identités et le
    compte d’envoi de l’application conserve uniquement ses droits d’envoi.
+   Pour un test sandbox vers un domaine vérifié dans ce même compte SES,
+   autoriser aussi l’ARN de cette identité si SES le demande. Limiter le
+   destinataire de test avec `ses:Recipients` et garder la même limite
+   `ses:FromAddress`.
    Voir les [conditions IAM SES](https://docs.aws.amazon.com/ses/latest/dg/control-user-access.html).
 
 ## Activer par déploiement
