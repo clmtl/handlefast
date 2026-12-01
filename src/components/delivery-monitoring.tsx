@@ -113,7 +113,11 @@ export function DeliveryMonitoring({ shopId }: { shopId: Id<"shops"> }) {
               <Truck className="size-5" aria-hidden="true" />
             </span>
             <div>
-              <h2 className="font-semibold">Notifications de retard</h2>
+              <h2 className="font-semibold">
+                {config?.trackingUpdates
+                  ? "Emails de suivi de livraison"
+                  : "Notifications de retard"}
+              </h2>
               <p className="text-sm text-muted-foreground">
                 {config
                   ? `${config.maxDays} jours ${config.calendar === "business" ? "ouvrés" : "calendaires"} · Contrôle à ${String(config.hour).padStart(2, "0")} h`
@@ -387,12 +391,16 @@ export function DeliveryMonitoring({ shopId }: { shopId: Id<"shops"> }) {
             <DialogTitle>
               {settings.approvalRequired
                 ? "Activer la surveillance des retards"
-                : "Activer les notifications de retard"}
+                : config?.trackingUpdates
+                  ? "Activer les emails de suivi"
+                  : "Activer les notifications de retard"}
             </DialogTitle>
             <DialogDescription>
               {settings.approvalRequired
                 ? "HandleFast repère les retards sur les nouvelles commandes. Tu confirmes chaque avis avant l’envoi."
-                : "Les nouvelles commandes deviennent éligibles. HandleFast enverra au plus un email par commande en retard, si le client n’a pas déjà contacté le SAV à son sujet."}
+                : config?.trackingUpdates
+                  ? "HandleFast enverra jusqu’à deux emails avec un lien de suivi, à mi-délai et à la fin du délai, pour les nouvelles commandes éligibles. Il vérifie la livraison et les contacts avec le SAV avant chaque envoi."
+                  : "Les nouvelles commandes deviennent éligibles. HandleFast enverra au plus un email par commande en retard, si le client n’a pas déjà contacté le SAV à son sujet."}
             </DialogDescription>
           </DialogHeader>
           {feedback && (
@@ -465,7 +473,10 @@ function DeliveryRows({ shopId, history }: { shopId: Id<"shops">; history: boole
           {results.map((row) => (
             <li key={row.id} className="rounded-md border p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="font-medium">{row.orderName}</h3>
+                <h3 className="font-medium">
+                  {row.orderName}
+                  {row.midpoint ? " · Mi-délai" : ""}
+                </h3>
                 <Badge variant="outline">
                   {row.status === "none" && row.simulation && row.reason === "eligible"
                     ? "Candidat en simulation"
