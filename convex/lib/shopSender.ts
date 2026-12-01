@@ -1,7 +1,15 @@
 import type { Doc } from "../_generated/dataModel";
 import { env } from "../_generated/server";
-import { validMailbox } from "./automaticReplyPolicy";
+import { type EmailSendProvider, validMailbox } from "./automaticReplyPolicy";
 import { getInboundEmailDomain } from "./inboundEmailRoutes";
+
+import { sesCredentials, sesShopDomain } from "./sesEmail";
+
+export function shopEmailProvider(address: string): EmailSendProvider {
+  return sesShopDomain(address.slice(address.lastIndexOf("@") + 1).toLowerCase())
+    ? "ses"
+    : "resend";
+}
 
 export function shopResendKey(address: string) {
   if (!validMailbox(address) || !env.RESEND_SHOP_API_KEYS) return null;
@@ -41,5 +49,7 @@ export function verifiedShopSender(shop: Doc<"shops"> | null) {
     (senders as Record<string, unknown>)[shop._id] !== address
   )
     return null;
-  return shopResendKey(address) ? address : null;
+  const credentials =
+    shopEmailProvider(address) === "ses" ? sesCredentials("shop") : shopResendKey(address);
+  return credentials ? address : null;
 }
