@@ -130,6 +130,40 @@ async function fixture(bucket: "sav" | "review" | "other" = "review") {
 }
 
 describe("SAV triage", () => {
+  test("filters a unified ticket list by status and excludes historical messages", async () => {
+    const f = await fixture("sav");
+    const now = Date.now();
+    const waitingId = await f.t.run(async (ctx) => {
+      const current = await ctx.db.get(f.receiptId);
+      if (!current?.humanReview) throw new Error("Missing open review");
+      const { _id, _creationTime, ...fields } = current;
+      await ctx.db.insert("emailReceipts", { ...fields, key: "historical", ticketVisible: false });
+      return await ctx.db.insert("emailReceipts", {
+        ...fields,
+        key: "waiting",
+        humanReview: { ...current.humanReview, status: "waiting_customer", job: undefined },
+      });
+    });
+    const args = {
+      shopId: f.workspace.shopId,
+      bucket: "sav" as const,
+      ticketsOnly: true,
+      asOf: now,
+      paginationOpts: { cursor: null, numItems: 10 },
+    };
+    const open = await f.workspace.client.query(api.emailTriage.list, {
+      ...args,
+      ticketStatus: "open",
+    });
+    const waiting = await f.workspace.client.query(api.emailTriage.list, {
+      ...args,
+      ticketStatus: "waiting_customer",
+    });
+    expect(open.page.map(({ id }) => id)).toEqual([f.receiptId]);
+    expect(waiting.page).toMatchObject([{ id: waitingId, ticketStatus: "waiting_customer" }]);
+    expect((await f.workspace.client.query(api.emailTriage.list, args)).page).toHaveLength(2);
+  });
+
   test("a filtered intermediate reply does not split a later SAV response from its conversation", async () => {
     const f = await fixture("sav");
     if (f.result.status !== "received") throw new Error("Expected SAV");

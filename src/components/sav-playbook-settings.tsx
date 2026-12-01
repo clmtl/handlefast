@@ -36,13 +36,7 @@ export function SavPlaybookSettings({ shopId }: { shopId: Id<"shops"> }) {
   if (!data) return <Skeleton className="h-40 w-full max-w-3xl" />;
   const procedure = data.procedures.find(({ id }) => id === selected);
   return (
-    <section className="mx-auto max-w-5xl space-y-5">
-      <header>
-        <h1 className="text-2xl font-semibold">Process et modèles SAV</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Personnalise les consignes et les modèles que Handlefast adapte à chaque client.
-        </p>
-      </header>
+    <section aria-label="Process et modèles" className="space-y-5">
       <div className="grid items-start gap-4 md:grid-cols-[15rem_minmax(0,1fr)]">
         <label htmlFor={sectionId} className="rounded-xl border bg-card p-4 text-sm font-medium">
           Paramètres à modifier
