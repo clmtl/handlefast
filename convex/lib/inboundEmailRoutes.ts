@@ -13,6 +13,22 @@ export function getInboundEmailDomain() {
   return configuredDomain || defaultInboundEmailDomain;
 }
 
+function sesForwardingDomain(shopId: Doc<"shops">["_id"]) {
+  const relay = env.INBOUND_SES_FORWARDING_DOMAIN?.trim().toLowerCase();
+  if (!relay) return null;
+  try {
+    const shops: unknown = JSON.parse(env.INBOUND_SES_SHOP_IDS ?? "[]");
+    return Array.isArray(shops) && shops.includes(shopId) ? relay : null;
+  } catch {
+    return null;
+  }
+}
+
+export function forwardingAddress(route: Doc<"inboundEmailRoutes">) {
+  const relay = sesForwardingDomain(route.shopId);
+  return relay ? `${route.localPart}@${relay}` : route.address;
+}
+
 export async function ensureInboundEmailRouteForShop(
   ctx: MutationCtx,
   shop: Doc<"shops">,
@@ -97,7 +113,7 @@ export function replyAlias(
   token: string,
 ) {
   const prefix = route.localPart.startsWith("hf_prod_") ? "hf_prod" : "hf";
-  return `${prefix}_${type}_${token}@${route.domain}`;
+  return `${prefix}_${type}_${token}@${sesForwardingDomain(route.shopId) ?? route.domain}`;
 }
 
 // Per-response Reply-To aliases preserve threads even when a sending provider rewrites Message-ID.
