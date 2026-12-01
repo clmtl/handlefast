@@ -8,8 +8,10 @@ import { emailPayload } from "./lib/automaticReplyPolicy";
 import { ensureDeliveryPromise, inspectDelivery } from "./lib/deliveryContext";
 import {
   DAY,
+  type DeliveryConfig,
   delayEmail,
   deliveryConfig,
+  deliveryDeadline,
   deliveryMode,
   deliveryReason,
   NOTICE_LEASE,
@@ -19,9 +21,11 @@ import {
   storedDeliveryConfig,
   validDeliveryConfig,
 } from "./lib/deliveryPolicy";
+import { deliveryUpdateEmail } from "./lib/deliveryUpdateEmail";
 import { replyAlias } from "./lib/inboundEmailRoutes";
 import { shopLocale, supportedEmailLanguage } from "./lib/shopLanguage";
 import { verifiedShopSender } from "./lib/shopSender";
+import { trackingUpdateShop } from "./lib/storefrontTrackingShops";
 import { approveTrackingNotice, inspectTrackingNotice } from "./lib/trackingNotice";
 
 async function startScan(
@@ -43,6 +47,7 @@ async function startScan(
     revision: policy.revision,
     simulation,
     scheduled,
+    cutoff: Date.now() - 365 * DAY,
     cursor: null,
   });
 }
@@ -54,6 +59,7 @@ export const get = query({
       v.object({
         ...deliveryConfig,
         mode: deliveryMode,
+        trackingUpdates: v.boolean(),
         liveFrom: v.union(v.number(), v.null()),
         lastSimulationAt: v.union(v.number(), v.null()),
         lastScanAt: v.union(v.number(), v.null()),
@@ -81,6 +87,7 @@ export const get = query({
             holidays: p.holidays,
             hour: p.hour,
             mode: p.mode,
+            trackingUpdates: p.trackingUpdates === true,
             liveFrom: p.liveFrom ?? null,
             lastSimulationAt: p.lastSimulationAt ?? null,
             lastScanAt: p.lastScanAt ?? null,
@@ -94,7 +101,7 @@ export const get = query({
           }
         : null,
       canManage: ["owner", "admin"].includes(membership.role),
-      approvalRequired: env.REQUIRE_EMAIL_APPROVAL === "true",
+      approvalRequired: env.REQUIRE_EMAIL_APPROVAL === "true" && !p?.trackingUpdates,
       configured: Boolean(verifiedShopSender(shop)),
     };
   },
@@ -105,77 +112,143 @@ export const save = mutation({
   handler: async (ctx, { shopId, mode, locale: _legacyLocale, ...config }) => {
     const { membership, profile, shop } = await requireShopMembership(ctx, shopId);
     assertCanManageOrganization(membership);
-    config.holidays = [...config.holidays].sort();
-    if (!validDeliveryConfig(config)) throw new ConvexError("InvalidDeliveryPolicy");
-    const existing = await ctx.db
-      .query("deliveryPolicies")
-      .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
-      .unique();
-    const same =
-      existing &&
-      Object.entries(config).every(
-        ([key, value]) =>
-          JSON.stringify(existing[key as keyof typeof config]) === JSON.stringify(value),
-      );
-    if (same && existing.mode === mode) {
-      if (mode === "simulation") await startScan(ctx, existing, true);
-      return null;
-    }
-    if (mode === "live") {
-      const connection = await ctx.db
-        .query("shopifyConnections")
-        .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
-        .unique();
-      const route = await ctx.db
-        .query("inboundEmailRoutes")
-        .withIndex("by_shopId_and_status", (q) => q.eq("shopId", shopId).eq("status", "active"))
-        .first();
-      if (
-        !verifiedShopSender(shop) ||
-        shop.status === "disabled" ||
-        connection?.status !== "active" ||
-        !route
-      )
-        throw new ConvexError("DeliveryServiceUnavailable");
-      if (!supportedEmailLanguage(connection.primaryLocale))
-        throw new ConvexError("ShopLanguageUnavailable");
-      if (
-        !same ||
-        !existing?.lastSimulationAt ||
-        existing.lastSimulationAt < Date.now() - DAY ||
-        existing.simulatedVersionId !== existing.versionId
-      )
-        throw new ConvexError("SimulateBeforeLive");
-    }
-    const versionId = same
-      ? existing.versionId
-      : await ctx.db.insert("deliveryPolicyVersions", {
-          shopId,
-          ...config,
-          effectiveAt: Date.now(),
-        });
-    const values = {
-      shopId,
-      ...config,
+    const existing = await policyForShop(ctx, shopId);
+    return savePolicy(
+      ctx,
+      shop,
+      profile._id,
       mode,
-      versionId,
-      revision: (existing?.revision ?? 0) + 1,
-      updatedAt: Date.now(),
-      updatedBy: profile._id,
-      nextRunAt: nextDeliveryRun(Date.now(), config.timezone, config.hour),
-      scanToken: undefined,
-      scanStartedAt: undefined,
-      liveFrom:
-        mode === "live" ? (existing?.mode === "live" ? existing.liveFrom : Date.now()) : undefined,
-    };
-    const id = existing ? existing._id : await ctx.db.insert("deliveryPolicies", values);
-    if (existing) await ctx.db.patch(id, values);
-    const saved = await ctx.db.get(id);
-    // Saving never sends a backlog: show a simulation first, including after a mode change.
-    if (saved && mode !== "off") await startScan(ctx, saved, true);
-    return null;
+      config,
+      existing,
+      Boolean(existing?.trackingUpdates),
+    );
   },
 });
+
+function policyForShop(ctx: MutationCtx, shopId: Id<"shops">) {
+  return ctx.db
+    .query("deliveryPolicies")
+    .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
+    .unique();
+}
+
+async function savePolicy(
+  ctx: MutationCtx,
+  shop: Doc<"shops">,
+  updatedBy: Id<"profiles">,
+  mode: Doc<"deliveryPolicies">["mode"],
+  config: DeliveryConfig,
+  existing: Doc<"deliveryPolicies"> | null,
+  trackingUpdates: boolean,
+) {
+  config.holidays = [...config.holidays].sort();
+  if (!validDeliveryConfig(config)) throw new ConvexError("InvalidDeliveryPolicy");
+  const same =
+    existing &&
+    Boolean(existing.trackingUpdates) === trackingUpdates &&
+    Object.entries(config).every(
+      ([key, value]) =>
+        JSON.stringify(existing[key as keyof typeof config]) === JSON.stringify(value),
+    );
+  if (same && existing.mode === mode) {
+    if (mode === "simulation") await startScan(ctx, existing, true);
+    return null;
+  }
+  if (mode === "live") {
+    const connection = await ctx.db
+      .query("shopifyConnections")
+      .withIndex("by_shopId", (q) => q.eq("shopId", shop._id))
+      .unique();
+    const route = await ctx.db
+      .query("inboundEmailRoutes")
+      .withIndex("by_shopId_and_status", (q) => q.eq("shopId", shop._id).eq("status", "active"))
+      .first();
+    if (
+      !verifiedShopSender(shop) ||
+      shop.status === "disabled" ||
+      connection?.status !== "active" ||
+      !route ||
+      (trackingUpdates &&
+        (!trackingUpdateShop(connection.domain) ||
+          route.verifiedSupportEmail !== shop.supportEmail))
+    )
+      throw new ConvexError("DeliveryServiceUnavailable");
+    if (!supportedEmailLanguage(connection.primaryLocale))
+      throw new ConvexError("ShopLanguageUnavailable");
+    if (
+      !same ||
+      !existing?.lastSimulationAt ||
+      existing.lastSimulationAt < Date.now() - DAY ||
+      existing.simulatedVersionId !== existing.versionId
+    )
+      throw new ConvexError("SimulateBeforeLive");
+  }
+  const versionId = same
+    ? existing.versionId
+    : await ctx.db.insert("deliveryPolicyVersions", {
+        shopId: shop._id,
+        ...config,
+        effectiveAt: Date.now(),
+      });
+  const values = {
+    shopId: shop._id,
+    ...config,
+    mode,
+    trackingUpdates: trackingUpdates || undefined,
+    versionId,
+    revision: (existing?.revision ?? 0) + 1,
+    updatedAt: Date.now(),
+    updatedBy,
+    nextRunAt: nextDeliveryRun(Date.now(), config.timezone, config.hour),
+    scanToken: undefined,
+    scanStartedAt: undefined,
+    liveFrom:
+      mode === "live" ? (existing?.mode === "live" ? existing.liveFrom : Date.now()) : undefined,
+  };
+  const id = existing ? existing._id : await ctx.db.insert("deliveryPolicies", values);
+  if (existing) await ctx.db.patch(id, values);
+  const saved = await ctx.db.get(id);
+  // Saving never sends a backlog: show a simulation first, including after a mode change.
+  if (saved && mode !== "off") await startScan(ctx, saved, true);
+  return null;
+}
+
+export const configureTrackingUpdates = internalMutation({
+  args: {
+    organizationId: v.id("organizations"),
+    shopId: v.id("shops"),
+    mode: deliveryMode,
+    ...deliveryConfig,
+  },
+  returns: v.null(),
+  handler: async (ctx, { organizationId, shopId, mode, ...config }) => {
+    const [shop, owner, connection, existing] = await Promise.all([
+      ctx.db.get(shopId),
+      ctx.db
+        .query("memberships")
+        .withIndex("by_organizationId_and_role", (q) =>
+          q.eq("organizationId", organizationId).eq("role", "owner"),
+        )
+        .first(),
+      ctx.db
+        .query("shopifyConnections")
+        .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
+        .unique(),
+      policyForShop(ctx, shopId),
+    ]);
+    if (
+      !shop ||
+      shop.organizationId !== organizationId ||
+      !owner ||
+      connection?.status !== "active" ||
+      !trackingUpdateShop(connection.domain)
+    ) {
+      throw new ConvexError("TrackingUpdatesUnavailable");
+    }
+    return savePolicy(ctx, shop, owner.profileId, mode, config, existing, true);
+  },
+});
+
 export const simulate = mutation({
   args: { shopId: v.id("shops") },
   returns: v.null(),
@@ -203,6 +276,7 @@ export const list = query({
         timezone: v.string(),
         estimated: v.boolean(),
         status: noticeStatus,
+        midpoint: v.boolean(),
         reason: deliveryReason,
         simulation: v.boolean(),
         updatedAt: v.number(),
@@ -245,8 +319,13 @@ export const list = query({
       const rowLanguage = order?.customerLocale
         ? supportedEmailLanguage(order.customerLocale)
         : language;
+      const update =
+        policy?.trackingUpdates && rowLanguage && shop
+          ? await inspectDelivery(ctx, row, true)
+          : null;
       page.push({
         id: row._id,
+        midpoint: row.deliveryStage === "midpoint",
         orderName: row.orderName,
         email: (row.attempts > 0 ? row.payload?.to[0] : row.email) ?? null,
         deadlineAt: row.deadlineAt,
@@ -259,13 +338,28 @@ export const list = query({
         sentAt: row.sentAt ?? null,
         text:
           (row.status !== "cancelled" || row.attempts > 0 ? row.payload?.text : undefined) ??
-          (rowLanguage
-            ? delayEmail(rowLanguage, row.orderName, shop?.supportSignatureName ?? shop?.name ?? "")
-                .text
-            : ""),
+          (update && rowLanguage && shop && update.trackingLinks.length
+            ? deliveryUpdateEmail(
+                rowLanguage,
+                row.orderName,
+                shop.supportSignatureName ?? shop.name,
+                row.deliveryStage === "midpoint",
+                update.trackingLinks,
+                update.outForDelivery,
+              ).text
+            : policy?.trackingUpdates
+              ? ""
+              : rowLanguage
+                ? delayEmail(
+                    rowLanguage,
+                    row.orderName,
+                    shop?.supportSignatureName ?? shop?.name ?? "",
+                  ).text
+                : ""),
         canApprove:
           canSend &&
           env.REQUIRE_EMAIL_APPROVAL === "true" &&
+          !policy?.trackingUpdates &&
           membership.role === "owner" &&
           policy?.mode === "live" &&
           !row.estimated &&
@@ -289,6 +383,7 @@ export const scanPage = internalMutation({
     revision: v.number(),
     simulation: v.boolean(),
     scheduled: v.optional(v.boolean()),
+    cutoff: v.optional(v.number()),
     cursor: v.union(v.string(), v.null()),
   },
   returns: v.null(),
@@ -299,65 +394,34 @@ export const scanPage = internalMutation({
       .unique();
     if (!policy || policy.scanToken !== args.token || policy.revision !== args.revision)
       return null;
+    // Convex cursors bind to the exact index range for the whole scan.
+    const cutoff = args.cutoff ?? Date.now() - 365 * DAY;
     const result = await ctx.db
       .query("shopifyOrders")
       .withIndex("by_shopId_and_placedAt", (q) =>
-        q.eq("shopId", args.shopId).gt("placedAt", Date.now() - 365 * DAY),
+        q.eq("shopId", args.shopId).gt("placedAt", cutoff),
       )
-      .paginate({ numItems: 10, cursor: args.cursor });
+      .paginate({ numItems: 10, cursor: args.cutoff === undefined ? null : args.cursor });
     const simulation = args.simulation || policy.mode !== "live";
     // Jobs queued before the rollout still advance the schedule as they did before.
     const scheduled = args.scheduled ?? true;
     for (const order of result.page) {
-      const id = await ensureDeliveryPromise(ctx, order),
-        row = id ? await ctx.db.get(id) : null;
-      if (!row || (simulation && row.status !== "none")) continue;
-      const info = await inspectDelivery(ctx, row);
-      const from = verifiedShopSender(info.shop ?? null);
-      const reason =
-        !simulation && (row.estimated || row.placedAt < (policy.liveFrom ?? Infinity))
-          ? "historical"
-          : info.reason;
-      const overdue = row.deadlineAt < Date.now();
-      const attention =
-        overdue &&
-        row.status !== "sent" &&
-        (["uncertain", "failed"].includes(row.status) ||
-          !["delivered", "cancelled", "refunded", "historical", "expired"].includes(reason));
-      await ctx.db.patch(row._id, {
-        orderName: order.name,
-        email: order.email,
-        updatedAt: Date.now(),
-        reason: row.attempts > 0 && reason === "eligible" ? row.reason : reason,
-        attention,
-        wasOverdue: row.wasOverdue || overdue,
-        evaluatedMode: simulation ? "simulation" : "live",
-      });
-      if (
-        !simulation &&
-        env.REQUIRE_EMAIL_APPROVAL !== "true" &&
-        reason === "eligible" &&
-        !row.cancelledBy &&
-        row.attempts === 0 &&
-        ["none", "cancelled"].includes(row.status) &&
-        info.route &&
-        info.shop &&
-        info.language &&
-        order.email &&
-        from
-      ) {
-        await queueNotice(
-          ctx,
-          row,
-          policy,
-          order,
-          info.route,
-          info.shop,
-          info.language,
-          info.contextKey,
-          from,
-        );
+      const id = await ensureDeliveryPromise(ctx, order);
+      const final = id ? await ctx.db.get(id) : null;
+      if (!final) continue;
+      const rows = [final];
+      if (policy.trackingUpdates && final.promise && final.promise.maxDays > 1) {
+        const midpointAt = deliveryDeadline(final.placedAt, {
+          ...final.promise,
+          maxDays: Math.ceil(final.promise.maxDays / 2),
+        });
+        if (Date.now() > midpointAt - 2 * DAY && Date.now() <= final.deadlineAt) {
+          const midpointId = await ensureDeliveryPromise(ctx, order, "midpoint");
+          const midpoint = midpointId ? await ctx.db.get(midpointId) : null;
+          if (midpoint) rows.push(midpoint);
+        }
       }
+      for (const row of rows) await evaluateNotice(ctx, row, policy, simulation);
     }
     if (!result.isDone) {
       await ctx.db.patch(policy._id, {
@@ -366,6 +430,7 @@ export const scanPage = internalMutation({
       });
       await ctx.scheduler.runAfter(0, internal.deliveryMonitoring.scanPage, {
         ...args,
+        cutoff,
         cursor: result.continueCursor,
       });
     } else
@@ -383,6 +448,70 @@ export const scanPage = internalMutation({
     return null;
   },
 });
+
+async function evaluateNotice(
+  ctx: MutationCtx,
+  row: Doc<"delayNotices">,
+  policy: Doc<"deliveryPolicies">,
+  simulation: boolean,
+) {
+  if (simulation && row.status !== "none") return;
+  const historical = row.estimated || row.placedAt < (policy.liveFrom ?? Infinity);
+  const expiry = row.promise
+    ? deliveryDeadline(row.placedAt, row.promise) + 7 * DAY
+    : row.deadlineAt;
+  const prepareTracking = Boolean(
+    policy.trackingUpdates && !simulation && !historical && !row.cancelledBy && Date.now() < expiry,
+  );
+  const info = await inspectDelivery(ctx, row, policy.trackingUpdates, prepareTracking);
+  const { order, route, shop, language } = info;
+  if (!order) return;
+  const from = verifiedShopSender(shop);
+  const reason = !simulation && historical ? "historical" : info.reason;
+  for (const shipment of info.refresh) {
+    await ctx.db.patch(shipment._id, { deliveryTrackingUntil: expiry, autoTrackAt: Date.now() });
+  }
+  const overdue = row.deadlineAt < Date.now();
+  const attention =
+    overdue &&
+    row.status !== "sent" &&
+    (["uncertain", "failed"].includes(row.status) ||
+      !["delivered", "cancelled", "refunded", "historical", "expired"].includes(reason));
+  await ctx.db.patch(row._id, {
+    orderName: order.name,
+    email: order.email,
+    updatedAt: Date.now(),
+    reason: row.attempts > 0 && reason === "eligible" ? row.reason : reason,
+    attention,
+    wasOverdue: row.wasOverdue || overdue,
+    evaluatedMode: simulation ? "simulation" : "live",
+  });
+  if (
+    !simulation &&
+    (policy.trackingUpdates || env.REQUIRE_EMAIL_APPROVAL !== "true") &&
+    reason === "eligible" &&
+    !row.cancelledBy &&
+    row.attempts === 0 &&
+    ["none", "cancelled"].includes(row.status) &&
+    route &&
+    shop &&
+    language &&
+    order.email &&
+    from
+  ) {
+    const mail = policy.trackingUpdates
+      ? deliveryUpdateEmail(
+          language,
+          order.name,
+          shop.supportSignatureName ?? shop.name,
+          row.deliveryStage === "midpoint",
+          info.trackingLinks,
+          info.outForDelivery,
+        )
+      : delayEmail(language, order.name, shop.supportSignatureName ?? shop.name);
+    await queueNotice(ctx, row, policy, order, route, shop, info.contextKey, from, mail);
+  }
+}
 
 async function stop(
   ctx: MutationCtx,
@@ -425,15 +554,14 @@ async function queueNotice(
   order: Doc<"shopifyOrders">,
   route: Doc<"inboundEmailRoutes">,
   shop: Doc<"shops">,
-  language: NonNullable<ReturnType<typeof supportedEmailLanguage>>,
   contextKey: string,
   from: string,
+  mail: { subject: string; text: string },
   approvedBy?: Id<"profiles">,
 ) {
   const email = order.email;
   if (!email) throw new ConvexError("NotificationUnavailable");
-  const replyToken = row.replyToken ?? crypto.randomUUID(),
-    mail = delayEmail(language, order.name, shop.supportSignatureName ?? shop.name);
+  const replyToken = row.replyToken ?? crypto.randomUUID();
   const conversationId =
     row.conversationId && (await ctx.db.get(row.conversationId))
       ? row.conversationId
@@ -497,6 +625,7 @@ export const approve = mutation({
       .unique();
     if (
       policy?.mode !== "live" ||
+      policy.trackingUpdates ||
       row.estimated ||
       row.placedAt < (policy.liveFrom ?? Infinity) ||
       row.attempts > 0 ||
@@ -525,9 +654,9 @@ export const approve = mutation({
       info.order,
       info.route,
       info.shop,
-      info.language,
       info.contextKey,
       from,
+      delayEmail(info.language, info.order.name, info.shop.supportSignatureName ?? info.shop.name),
       profile._id,
     );
     return null;
@@ -546,7 +675,8 @@ export const claimSend = internalMutation({
       !row.payload
     )
       return null;
-    if (env.REQUIRE_EMAIL_APPROVAL === "true" && !row.approvedBy) {
+    const policy = row.trackingScenario ? null : await policyForShop(ctx, row.shopId);
+    if (env.REQUIRE_EMAIL_APPROVAL === "true" && !row.approvedBy && !policy?.trackingUpdates) {
       await stop(ctx, row, "approval_required");
       return null;
     }
@@ -567,10 +697,6 @@ export const claimSend = internalMutation({
         return null;
       }
     } else {
-      const policy = await ctx.db
-        .query("deliveryPolicies")
-        .withIndex("by_shopId", (q) => q.eq("shopId", row.shopId))
-        .unique();
       if (
         policy?.mode !== "live" ||
         policy.revision !== row.revision ||
@@ -581,7 +707,7 @@ export const claimSend = internalMutation({
         await stop(ctx, row, "policy_changed");
         return null;
       }
-      const info = await inspectDelivery(ctx, row);
+      const info = await inspectDelivery(ctx, row, policy.trackingUpdates);
       if (
         info.reason !== "eligible" ||
         info.contextKey !== row.contextKey ||

@@ -24,6 +24,7 @@ export const policyFields = {
   shopId: v.id("shops"),
   ...storedDeliveryConfig,
   mode: deliveryMode,
+  trackingUpdates: v.optional(v.boolean()),
   revision: v.number(),
   versionId: v.id("deliveryPolicyVersions"),
   liveFrom: v.optional(v.number()),
@@ -56,7 +57,7 @@ export const deliveryReasons = {
   reception: "Réception SAV indisponible",
   recipient: "Adresse du client absente ou invalide",
   shop_language_unavailable: "Langue de la boutique indisponible pour l’envoi",
-  contacted: "Client déjà en contact pour cette commande",
+  contacted: "Client déjà en contact avec le SAV",
   ambiguous_contact: "Contact client sans commande identifiable",
   pending_email: "Email entrant encore à traiter",
   policy_changed: "Configuration modifiée",
@@ -104,6 +105,7 @@ export const noticeFields = {
   placedAt: v.number(),
   promise: v.optional(v.object(promiseFields)),
   trackingScenario: v.optional(trackingScenario),
+  deliveryStage: v.optional(v.literal("midpoint")),
   shipmentId: v.optional(v.id("orderShipments")),
   trackingEventAt: v.optional(v.number()),
   deadlineAt: v.number(),
@@ -211,6 +213,22 @@ export function nextDeliveryRun(now: number, timezone: string, hour: number) {
     today = localTime(date, hour, timezone);
   return today > now ? today : localTime(addDate(date, 1), hour, timezone);
 }
+export function deliveryBusinessDay(
+  now: number,
+  policy: Pick<DeliveryConfig, "calendar" | "timezone" | "holidays">,
+) {
+  const { date } = localParts(now, policy.timezone);
+  return countsTowardDelivery(date, policy);
+}
+
+function countsTowardDelivery(date: string, policy: Pick<DeliveryConfig, "calendar" | "holidays">) {
+  const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
+  return (
+    policy.calendar === "calendar" ||
+    (weekday !== 0 && weekday !== 6 && !policy.holidays.includes(date))
+  );
+}
+
 export function deliveryDeadline(
   placedAt: number,
   policy: Pick<DeliveryConfig, "maxDays" | "calendar" | "timezone" | "holidays">,
@@ -219,12 +237,7 @@ export function deliveryDeadline(
     remaining = policy.maxDays;
   while (remaining > 0) {
     date = addDate(date, 1);
-    const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
-    if (
-      policy.calendar === "calendar" ||
-      (weekday !== 0 && weekday !== 6 && !policy.holidays.includes(date))
-    )
-      remaining--;
+    if (countsTowardDelivery(date, policy)) remaining--;
   }
   return localTime(addDate(date, 1), 0, policy.timezone) - 1;
 }

@@ -135,7 +135,7 @@ async function requestParcel(
 ) {
   let requested = shipment.storefrontTrackingRequestedAt !== undefined;
   if (env.TRACK17_API_KEY && !isCompletedStorefrontShipment(shipment.status)) {
-    if (!requested && !shipment.registered) {
+    if (!requested && (!shipment.registered || shipment.deliveryTrackingUntil !== undefined)) {
       await ctx.db.patch(shipment._id, { autoTrackAt: now, storefrontTrackingRequestedAt: now });
       requested = true;
     } else if (shipment.autoTrackAt === undefined) {
