@@ -27,7 +27,12 @@ const config = {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(Date.parse("2026-10-01T10:00:00Z"));
-  vi.stubEnv("RESEND_SHOP_API_KEYS", JSON.stringify({ "fixture.example": "re_fixture" }));
+  vi.stubEnv("SES_REGION", "eu-west-1");
+  vi.stubEnv("SES_SHOP_DOMAINS", JSON.stringify(["fixture.example"]));
+  vi.stubEnv(
+    "SES_SHOP_CREDENTIALS",
+    JSON.stringify({ accessKeyId: "fixture-shop", secretAccessKey: "fixture-secret" }),
+  );
   vi.stubEnv("OPENAI_API_KEY", "synthetic");
   vi.stubGlobal(
     "fetch",
@@ -630,7 +635,7 @@ test("live sends once per stable Shopify order identity, even after duplicate sc
   await scan(f, false);
   const n = await notice(f);
   expect(n.status).toBe("queued");
-  const mock = vi.fn(async () => Response.json({ id: "accepted-notice" }));
+  const mock = vi.fn(async () => Response.json({ MessageId: "accepted-notice" }));
   vi.stubGlobal("fetch", mock);
   await f.t.action(internal.deliveryNotificationProcessing.send, { id: n._id });
   expect(await notice(f)).toMatchObject({
@@ -688,25 +693,30 @@ test.each([
   expect(vi.mocked(fetch)).not.toHaveBeenCalled();
 });
 
-test("frozen retry uses one idempotency key and retains ambiguous outcomes", async () => {
+test("throttling retries keep the frozen notice and delivery tag", async () => {
   const f = await fixture(true);
   await scan(f, false);
   const n = await notice(f),
     mock = vi
       .fn()
-      .mockRejectedValueOnce(new TypeError("lost response"))
-      .mockResolvedValue(Response.json({ id: "accepted" }));
+      .mockResolvedValueOnce(Response.json({}, { status: 429 }))
+      .mockResolvedValue(Response.json({ MessageId: "accepted" }));
   vi.stubGlobal("fetch", mock);
   await f.t.action(internal.deliveryNotificationProcessing.send, { id: n._id });
   expect((await notice(f)).status).toBe("retrying");
   vi.setSystemTime(Date.now() + 60001);
   await f.t.action(internal.deliveryNotificationProcessing.send, { id: n._id });
   expect((await notice(f)).status).toBe("sent");
-  expect(mock.mock.calls[0][1].body).toBe(mock.mock.calls[1][1].body);
-  expect(mock.mock.calls[0][1].headers["Idempotency-Key"]).toBe(`handlefast-delay/${n._id}`);
+  const [first, second] = await Promise.all(
+    mock.mock.calls.map(([request]) => (request as Request).json()),
+  );
+  expect(first).toEqual(second);
+  expect(first).toMatchObject({
+    EmailTags: [{ Name: "handlefast_delivery", Value: `handlefast-delay_${n._id}` }],
+  });
 });
 
-test("lost acceptance followed by rejection remains uncertain; recovery never sends after its deadline", async () => {
+test("a lost response remains uncertain and recovery never retries the notice", async () => {
   const f = await fixture(true);
   await scan(f, false);
   const n = await notice(f),
@@ -722,7 +732,7 @@ test("lost acceptance followed by rejection remains uncertain; recovery never se
   vi.setSystemTime(Date.now() + DAY);
   await f.t.mutation(internal.deliveryMonitoring.recover, {});
   await f.t.action(internal.deliveryNotificationProcessing.send, { id: n._id });
-  expect(mock).toHaveBeenCalledTimes(2);
+  expect(mock).toHaveBeenCalledTimes(1);
 });
 
 test("replies to notices become human SAV conversations with the correct cached order", async () => {
@@ -834,7 +844,7 @@ test("recovery is bounded to three attempts and terminal provider errors remain 
   expect(await notice(f)).toMatchObject({ status: "failed", attempts: 3, attention: true });
 });
 
-test("interrupted sends recover using the original payload and mark expired acceptance as uncertain", async () => {
+test("an interrupted send immediately requires review without resending", async () => {
   const f = await fixture(true);
   await scan(f, false);
   const n = await notice(f),
@@ -842,7 +852,7 @@ test("interrupted sends recover using the original payload and mark expired acce
   expect(claim).not.toBeNull();
   vi.setSystemTime(Date.now() + 120001);
   await f.t.mutation(internal.deliveryMonitoring.recover, {});
-  expect(await notice(f)).toMatchObject({ status: "retrying", acceptanceUncertain: true });
+  expect(await notice(f)).toMatchObject({ status: "uncertain", acceptanceUncertain: true });
   vi.setSystemTime(Date.now() + 3 * 3600000);
   await f.t.mutation(internal.deliveryMonitoring.recover, {});
   expect((await notice(f)).status).toBe("uncertain");

@@ -28,10 +28,18 @@ const classification: Classification = {
   version: 1,
 };
 const plan: ReplyPlan = { intent: "reference", language: "fr", confidence: 0.99 };
+function enableSes() {
+  vi.stubEnv("SES_REGION", "eu-west-1");
+  vi.stubEnv("SES_SHOP_DOMAINS", JSON.stringify(["fixture.example"]));
+  vi.stubEnv(
+    "SES_SHOP_CREDENTIALS",
+    JSON.stringify({ accessKeyId: "fixture-shop", secretAccessKey: "fixture-secret" }),
+  );
+}
 beforeEach(() => {
   vi.useFakeTimers();
   vi.stubEnv("OPENAI_API_KEY", "synthetic");
-  vi.stubEnv("RESEND_SHOP_API_KEYS", JSON.stringify({ "fixture.example": "re_fixture" }));
+  enableSes();
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -39,9 +47,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("shop mail uses the key for its sender domain and never falls back to the login key", async () => {
-  vi.stubEnv("RESEND_API_KEY", "re_login");
-  const fetchMock = vi.fn().mockImplementation(async () => Response.json({ id: "fixture-id" }));
+test("shop mail requires an approved domain and its own SES credentials", async () => {
+  vi.stubEnv(
+    "SES_AUTH_CREDENTIALS",
+    JSON.stringify({ accessKeyId: "fixture-auth", secretAccessKey: "fixture-secret" }),
+  );
+  const fetchMock = vi.fn();
   vi.stubGlobal("fetch", fetchMock);
   const payload = {
     from: "sav@fixture.example",
@@ -51,33 +62,16 @@ test("shop mail uses the key for its sender domain and never falls back to the l
     text: "Test",
     headers: {},
   };
-  await expect(deliverEmail(payload, "fixture")).resolves.toEqual({ id: "fixture-id" });
-  expect(fetchMock).toHaveBeenCalledWith(
-    "https://api.resend.com/emails",
-    expect.objectContaining({
-      headers: expect.objectContaining({ Authorization: "Bearer re_fixture" }),
-    }),
-  );
+  const failed = { retryable: false, definite: true };
   await expect(deliverEmail({ ...payload, from: "sav@another.example" }, "other")).resolves.toEqual(
-    {
-      retryable: false,
-      definite: true,
-    },
+    failed,
   );
-  expect(fetchMock).toHaveBeenCalledTimes(1);
+  vi.stubEnv("SES_SHOP_CREDENTIALS", undefined);
+  await expect(deliverEmail(payload, "fixture")).resolves.toEqual(failed);
+  expect(fetchMock).not.toHaveBeenCalled();
 });
 
-function enableSes() {
-  vi.stubEnv("SES_REGION", "eu-west-1");
-  vi.stubEnv("SES_SHOP_DOMAINS", JSON.stringify(["fixture.example"]));
-  vi.stubEnv(
-    "SES_SHOP_CREDENTIALS",
-    JSON.stringify({ accessKeyId: "fixture-shop", secretAccessKey: "fixture-secret" }),
-  );
-}
-
 test("SES signs with shop credentials and preserves the visible From and reply routing", async () => {
-  enableSes();
   const mock = vi.fn(async (_request: Request) => Response.json({ MessageId: "ses-id" }));
   vi.stubGlobal("fetch", mock);
   const replyTo = "reply@handlefast.io";
@@ -558,7 +552,7 @@ test("freezes recipient, thread headers, subject and response; dispatch is claim
   await f.t.mutation(internal.automaticReplies.sent, {
     id: r._id,
     token: claim?.token ?? "",
-    providerId: "resend-test",
+    providerId: "ses-test",
   });
   expect((await requireRow(f)).status).toBe("sent");
   expect((await receipt(f))?.humanReview?.status).toBe("waiting_customer");
@@ -676,25 +670,27 @@ test("human cancellation prevents generation completion from resuming automatic 
   expect((await receipt(f))?.humanReview?.status).toBe("open");
 });
 
-test("network retry keeps identical body and idempotency key, records acceptance only once", async () => {
+test("throttling retry keeps the original body and records acceptance only once", async () => {
   const f = await fixture(),
     r = await ready(f);
   const mock = vi
     .fn()
-    .mockRejectedValueOnce(new TypeError("Network lost"))
-    .mockResolvedValue(Response.json({ id: "resend-one" }));
+    .mockResolvedValueOnce(Response.json({}, { status: 429 }))
+    .mockResolvedValue(Response.json({ MessageId: "ses-one" }));
   vi.stubGlobal("fetch", mock);
   await f.t.action(internal.automaticReplyProcessing.send, { id: r._id });
   expect((await requireRow(f)).status).toBe("retrying");
   vi.setSystemTime(Date.now() + 60001);
   await f.t.action(internal.automaticReplyProcessing.send, { id: r._id });
-  const requests = mock.mock.calls.map((call) => call[1] as RequestInit);
-  expect(requests[0].body).toBe(requests[1].body);
-  expect(requests[0].headers).toMatchObject({ "Idempotency-Key": `handlefast-auto/${r._id}` });
-  expect(requests[1].headers).toEqual(requests[0].headers);
+  const requests = mock.mock.calls.map(([request]) => request as Request);
+  const [first, second] = await Promise.all(requests.map((request) => request.json()));
+  expect(first).toEqual(second);
+  expect(first).toMatchObject({
+    EmailTags: [{ Name: "handlefast_delivery", Value: `handlefast-auto_${r._id}` }],
+  });
   expect(await requireRow(f)).toMatchObject({
     status: "sent",
-    providerId: "resend-one",
+    providerId: "ses-one",
     attempts: 2,
   });
   await f.t.action(internal.automaticReplyProcessing.send, { id: r._id });
@@ -703,8 +699,8 @@ test("network retry keeps identical body and idempotency key, records acceptance
 
 test.each([
   { status: 422, name: "validation_error", expected: "failed" },
-  { status: 409, name: "invalid_idempotent_request", expected: "failed" },
-  { status: 409, name: "concurrent_idempotent_requests", expected: "retrying" },
+  { status: 403, name: "access_denied", expected: "failed" },
+  { status: 503, name: "unavailable", expected: "uncertain" },
   { status: 429, name: "rate_limit_exceeded", expected: "retrying" },
 ])("handles provider rejection %j", async ({ status, name, expected }) => {
   const f = await fixture(),
@@ -984,11 +980,11 @@ test("reply aliases validate status, domain, retention and reception; another se
 });
 
 test("SES dispatch interrupted after claiming goes to review without resending", async () => {
-  enableSes();
   const f = await fixture(),
     r = await ready(f);
   const claim = await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id });
-  expect(claim?.provider).toBe("ses");
+  expect(claim).not.toBeNull();
+  expect(await requireRow(f)).toMatchObject({ sendProvider: "ses" });
   vi.setSystemTime(Date.now() + 120001);
   await f.t.mutation(internal.automaticReplies.recover, {});
   expect(await requireRow(f)).toMatchObject({
@@ -999,28 +995,39 @@ test("SES dispatch interrupted after claiming goes to review without resending",
   expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id })).toBeNull();
 });
 
-test("SES throttling retries through the original provider after a rollout change", async () => {
-  enableSes();
+test("SES throttling retries stop if the sender domain is disabled", async () => {
   const f = await fixture(),
     r = await ready(f);
-  const mock = vi
-    .fn()
-    .mockResolvedValueOnce(Response.json({}, { status: 429 }))
-    .mockRejectedValueOnce(new TypeError("Network lost"));
+  const mock = vi.fn().mockResolvedValueOnce(Response.json({}, { status: 429 }));
   vi.stubGlobal("fetch", mock);
   await f.t.action(internal.automaticReplyProcessing.send, { id: r._id });
   expect(await requireRow(f)).toMatchObject({ status: "retrying", sendProvider: "ses" });
   vi.stubEnv("SES_SHOP_DOMAINS", "[]");
   vi.setSystemTime(Date.now() + 60001);
   await f.t.action(internal.automaticReplyProcessing.send, { id: r._id });
-  expect(await requireRow(f)).toMatchObject({ status: "uncertain", attempts: 2 });
-  expect(mock.mock.calls.map(([request]) => request.url)).toEqual([
-    "https://email.eu-west-1.amazonaws.com/v2/email/outbound-emails",
-    "https://email.eu-west-1.amazonaws.com/v2/email/outbound-emails",
-  ]);
+  expect(await requireRow(f)).toMatchObject({ status: "uncertain", attempts: 1 });
+  expect(mock).toHaveBeenCalledTimes(1);
 });
 
-test("a later definitive error cannot erase an earlier unknown sending outcome", async () => {
+test("a legacy send awaiting retry requires review before any SES request", async () => {
+  const f = await fixture(),
+    r = await ready(f);
+  const mock = vi.fn();
+  vi.stubGlobal("fetch", mock);
+  await f.t.run((ctx) =>
+    ctx.db.patch(r._id, { status: "retrying", attempts: 1, sendProvider: "resend" }),
+  );
+  await f.t.action(internal.automaticReplyProcessing.send, { id: r._id });
+  expect(await requireRow(f)).toMatchObject({
+    status: "uncertain",
+    attempts: 1,
+    acceptanceUncertain: true,
+    reason: "delivery_unknown",
+  });
+  expect(mock).not.toHaveBeenCalled();
+});
+
+test("loss of the SES response requires review and never triggers a retry", async () => {
   const f = await fixture(),
     r = await ready(f);
   const mock = vi
@@ -1033,6 +1040,7 @@ test("a later definitive error cannot erase an earlier unknown sending outcome",
   await f.t.action(internal.automaticReplyProcessing.send, { id: r._id });
   expect(await requireRow(f)).toMatchObject({ status: "uncertain", acceptanceUncertain: true });
   expect((await receipt(f))?.humanReview?.status).toBe("open");
+  expect(mock).toHaveBeenCalledTimes(1);
 });
 
 test("uses the language of the customer even when the Shopify storefront is in French", async () => {

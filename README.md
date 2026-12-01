@@ -5,7 +5,7 @@
 L’adresse SAV de chaque boutique est autorisée explicitement sur le backend
 Convex et renseignée dans **Réception email**. La procédure
 [Amazon SES](docs/amazon-ses-sending.md) couvre la vérification des domaines,
-les emails de connexion et la migration progressive depuis Resend.
+les emails de connexion et l’activation du SAV pour chaque domaine.
 
 ## Import direct de l’historique Gmail
 
@@ -91,7 +91,7 @@ No automatic reply, spam/SAV classification, Shopify integration or sending pipe
 - Convex: `clement-llorens:handlefast-1a353:preview/staging`, URL `https://frugal-gecko-721.convex.cloud`.
 - Email Routing is enabled for `handlefast.io`; its catch-all points to `handlefast-staging`. Cloudflare reports the domain ready. The previous main Worker and Convex production deployment are unchanged.
 - Webhook secrets are configured on both services. The deployed backend passed synthetic upload/parsing/download checks at 1 KiB and 25 MiB. These checks do not prove SMTP delivery or forwarding from a real mailbox.
-- Resend has verified `handlefast.io`; its sending-only staging key is configured as `RESEND_API_KEY` on this Convex deployment, with `AUTH_EMAIL_FROM=HandleFast <auth@handlefast.io>`. Sending DNS records preserve Cloudflare's inbound routing. Signup deliberately requires email verification.
+- Staging uses the verified Amazon SES identity for `handlefast.io` and a dedicated `SES_AUTH_CREDENTIALS` credential, with `AUTH_EMAIL_FROM=HandleFast <auth@handlefast.io>`. Signup requires email verification.
 - Acceptance evidence (2026-10-28): the user received and verified the signup email and signed in. Gmail's forwarding confirmation arrived through Cloudflare and was readable in HandleFast. Forwarding is enabled with a copy retained in Gmail. A real message sent from another mailbox passed the support-address challenge (`Forwarding verified`); its text was readable and its PNG attachment downloaded successfully (2,460,949 bytes, 1496 × 1542 pixels).
 - Extended acceptance (2026-10-28): real text/HTML/Unicode and attachment integrity, replies reopening closed conversations, separate unrelated conversations, identical HTTP delivery replay, scheduled processing retry, explicit rejection while paused, and successful reception after resume all passed. A 26,210,470-byte MIME message passed through Gmail/Cloudflare; an oversize message was rejected with SMTP 552. See [the detailed acceptance evidence](docs/inbound-email-acceptance-2026-10-28.md).
 - The final pre-storage failure check also passed: after a deliberately failed webhook request, Cloudflare reported a temporary error. Gmail retried the same `Message-ID` about 6 minutes 20 seconds later; the normal Worker stored it and Convex processed it automatically. All fault injection has been removed, and reception is active and verified.
@@ -166,11 +166,11 @@ context. It uses cached order/parcel information and the existing backend-only
 Untouched shops automatically handle low- and normal-priority order status requests.
 Owners/admins can pause or customize the rules. The preset applies to new receipts. GPT-6 Luna
 selects a bounded response type, rendered using cached facts and reviewed
-French, English, Spanish or German templates in the shop’s primary Shopify language. Resend sends the reply with stable idempotency; individual
-Reply-To aliases preserve conversations across provider Message-ID rewrites.
+French, English, Spanish or German templates in the shop’s primary Shopify language. SES sends the reply, and individual Reply-To aliases preserve
+conversations across provider Message-ID rewrites.
 Uncertain requests and failed/ambiguous sends return to human handling. The reader
 shows the actual response and provider acceptance status. Uses existing backend
-`OPENAI_API_KEY` and `RESEND_API_KEY`; no Shopify/17TRACK calls are made by this
+`OPENAI_API_KEY` and `SES_SHOP_CREDENTIALS`; no Shopify/17TRACK calls are made by this
 pipeline. See [behavior and staging acceptance](docs/automatic-support-replies.md).
 
 
@@ -180,7 +180,7 @@ The dashboard's **Surveillance des retards** compares cached orders with each
 shop's maximum promised timeframe, calendar/business days, explicit holidays and
 local daily schedule. Start in simulation to inspect candidates and blockers;
 real sending requires a recent simulation and applies only to new orders after
-activation. One notification per order uses the shared Resend transport and a
+activation. One notification per order uses the shared SES transport and a
 reply alias that creates a human SAV task with the correct cached order.
 Scanning makes no Shopify/17TRACK calls. Notifications use validated templates
 in the shop’s primary Shopify language;

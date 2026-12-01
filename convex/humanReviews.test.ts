@@ -983,7 +983,12 @@ test("one approval records a simple SAV step and applies the proposed status onl
   const text = "Pouvez-vous confirmer votre adresse de livraison ?";
   await f.t.run((ctx) => ctx.db.patch(f.shop.shopId, { supportEmail: "sav@fixture.example" }));
   vi.stubEnv("VERIFIED_SHOP_SENDERS", JSON.stringify({ [f.shop.shopId]: "sav@fixture.example" }));
-  vi.stubEnv("RESEND_SHOP_API_KEYS", JSON.stringify({ "fixture.example": "re_test" }));
+  vi.stubEnv("SES_REGION", "eu-west-1");
+  vi.stubEnv("SES_SHOP_DOMAINS", JSON.stringify(["fixture.example"]));
+  vi.stubEnv(
+    "SES_SHOP_CREDENTIALS",
+    JSON.stringify({ accessKeyId: "fixture-shop", secretAccessKey: "fixture-secret" }),
+  );
   model.mockResolvedValueOnce({
     ...proposal,
     version: REVIEW_VERSION,
