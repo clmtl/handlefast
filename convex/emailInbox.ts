@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 import { action, env, internalQuery, mutation, query } from "./_generated/server";
 import { assertCanManageOrganization, requireShopMembership } from "./lib/authorization";
 import { receiptDoc, receiptStatus } from "./lib/emailReceiptValidators";
+import { forwardingAddress } from "./lib/inboundEmailRoutes";
 import { verifiedShopSender } from "./lib/shopSender";
 
 function normalizeSupportEmail(supportEmail: string) {
@@ -42,7 +43,7 @@ export const connection = query({
           .first()
       : null;
     return {
-      address: route?.address ?? null,
+      address: route ? forwardingAddress(route) : null,
       supportEmail: shop.supportEmail ?? "",
       sendingAddress: verifiedShopSender(shop),
       enabled: route?.status === "active" && shop.status !== "disabled",
@@ -77,7 +78,8 @@ export const beginTest = mutation({
       .withIndex("by_shopId_and_status", (q) => q.eq("shopId", shopId).eq("status", "active"))
       .first();
     if (!route || shop.status === "disabled") throw new ConvexError("ReceptionDisabled");
-    if (email === route.address) throw new ConvexError("UseYourShopSupportAddress");
+    if (email === route.address || email === forwardingAddress(route))
+      throw new ConvexError("UseYourShopSupportAddress");
     const now = Date.now();
     await ctx.db.patch(shopId, { supportEmail: email, updatedAt: now });
     await ctx.db.patch(route._id, { verifiedAt: undefined, verifiedSupportEmail: undefined });
@@ -105,7 +107,8 @@ export const saveSupportAddress = mutation({
       .order("desc")
       .first();
     if (!route || shop.status === "disabled") throw new ConvexError("ReceptionDisabled");
-    if (email === route.address) throw new ConvexError("UseYourShopSupportAddress");
+    if (email === route.address || email === forwardingAddress(route))
+      throw new ConvexError("UseYourShopSupportAddress");
     if (email !== shop.supportEmail) {
       await ctx.db.patch(shopId, { supportEmail: email, updatedAt: Date.now() });
       await ctx.db.patch(route._id, { verifiedAt: undefined, verifiedSupportEmail: undefined });

@@ -20,6 +20,11 @@ limite de conservation de 12 mois. L’import est ponctuel et nécessite de gard
 l’onglet ouvert. Le jeton Google reste dans le navigateur pendant l’import.
 Les messages importés restent exclus des envois automatiques.
 
+## Réception via Amazon SES
+
+Le [relais Amazon SES](infra/amazon-ses/README.md) permet de migrer les
+redirections boutique depuis Shopify, ImprovMX et Google Workspace.
+
 ## Test local avec les connexions existantes
 
 `npm ci`, puis `npm run dev:connected` ouvre l’interface sur

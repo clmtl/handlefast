@@ -1,0 +1,189 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Deliver incoming Amazon SES email to the HandleFast inbox.
+Parameters:
+  ReceivingDomains:
+    Type: CommaDelimitedList
+    Default: inbound.handlefast.io
+    AllowedPattern: '[a-z0-9][a-z0-9.-]+\.[a-z]{2,}'
+  CanonicalDomain:
+    Type: String
+    Default: handlefast.io
+    AllowedPattern: '[a-z0-9][a-z0-9.-]+\.[a-z]{2,}'
+  ConvexProductionSite:
+    Type: String
+    AllowedPattern: 'https://[a-z0-9-]+\.convex\.site'
+  ConvexStagingSite:
+    Type: String
+    AllowedPattern: 'https://[a-z0-9-]+\.convex\.site'
+  WebhookSecretId:
+    Type: String
+    Description: AWS Secrets Manager secret with production and staging JSON keys.
+Resources:
+  RawMail:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireTemporaryMail
+            Status: Enabled
+            ExpirationInDays: 15
+  RawMailPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref RawMail
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ses.amazonaws.com
+            Action: s3:PutObject
+            Resource: !Sub '${RawMail.Arn}/*'
+            Condition:
+              StringEquals:
+                AWS:SourceAccount: !Ref AWS::AccountId
+                AWS:SourceArn: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:receipt-rule-set/${AWS::StackName}:receipt-rule/handlefast-inbox'
+  ReceiptTopic:
+    Type: AWS::SNS::Topic
+  ReceiptTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref ReceiptTopic]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ses.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref ReceiptTopic
+            Condition:
+              StringEquals:
+                AWS:SourceAccount: !Ref AWS::AccountId
+                AWS:SourceArn: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:receipt-rule-set/${AWS::StackName}:receipt-rule/handlefast-inbox'
+  DeadLetters:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+  ReceiptQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+      VisibilityTimeout: 1440
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt DeadLetters.Arn
+        maxReceiveCount: 8
+  ReceiptQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref ReceiptQueue, !Ref DeadLetters]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: sns.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: [!GetAtt ReceiptQueue.Arn, !GetAtt DeadLetters.Arn]
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !Ref ReceiptTopic
+  ReceiptSubscription:
+    Type: AWS::SNS::Subscription
+    DependsOn: ReceiptQueuePolicy
+    Properties:
+      Protocol: sqs
+      TopicArn: !Ref ReceiptTopic
+      Endpoint: !GetAtt ReceiptQueue.Arn
+      RawMessageDelivery: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt DeadLetters.Arn
+  Inbound:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .lambda/
+      Handler: inbound.handler
+      Runtime: nodejs22.x
+      Timeout: 240
+      MemorySize: 512
+      Environment:
+        Variables:
+          EMAIL_BUCKET: !Ref RawMail
+          RECEIVING_DOMAINS: !Join [',', !Ref ReceivingDomains]
+          CANONICAL_DOMAIN: !Ref CanonicalDomain
+          CONVEX_PRODUCTION_SITE: !Ref ConvexProductionSite
+          CONVEX_STAGING_SITE: !Ref ConvexStagingSite
+          CONVEX_PRODUCTION_SECRET: !Sub '{{resolve:secretsmanager:${WebhookSecretId}:SecretString:production}}'
+          CONVEX_STAGING_SECRET: !Sub '{{resolve:secretsmanager:${WebhookSecretId}:SecretString:staging}}'
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub '${RawMail.Arn}/*'
+      Events:
+        Queue:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt ReceiptQueue.Arn
+            BatchSize: 1
+            FunctionResponseTypes: [ReportBatchItemFailures]
+  InboundLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${Inbound}'
+      RetentionInDays: 30
+  UndeliveredAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: SES receipt needs investigation in the dead-letter queue.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt DeadLetters.QueueName
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+  RuleSet:
+    Type: AWS::SES::ReceiptRuleSet
+    Properties:
+      RuleSetName: !Ref AWS::StackName
+  Rule:
+    Type: AWS::SES::ReceiptRule
+    DependsOn: [RawMailPolicy, ReceiptTopicPolicy, ReceiptSubscription, InboundLogs]
+    Properties:
+      RuleSetName: !Ref RuleSet
+      Rule:
+        Name: handlefast-inbox
+        Enabled: true
+        ScanEnabled: true
+        TlsPolicy: Optional
+        Recipients: !Ref ReceivingDomains
+        Actions:
+          - S3Action:
+              BucketName: !Ref RawMail
+              TopicArn: !Ref ReceiptTopic
+Outputs:
+  ReceiptRuleSetName:
+    Value: !Ref RuleSet
+  RawMailBucket:
+    Value: !Ref RawMail
+  DeadLetterQueue:
+    Value: !Ref DeadLetters
