@@ -86,6 +86,8 @@ export function HumanReviewPanel({
   const preparing = Boolean(review?.job || (!review?.proposal && needsRefresh && !error));
   const showComposer = canManage || Boolean(draft);
   const signed = signSupportReply(draft, signatureName);
+  const appendedSignature = signed !== draft.trim() ? signatureName : null;
+  const signatureId = `${titleId}-signature`;
   const canRegenerate = canManage && !settled && !preparing && !stepRequiresConfirmation;
   const regenerate = () =>
     void perform(() => request({ receiptId }), "Impossible de préparer un brouillon.");
@@ -149,17 +151,28 @@ export function HumanReviewPanel({
             )}
             {showComposer && (
               <>
-                <label className="block">
-                  <span className="sr-only">Message au client</span>
-                  <textarea
-                    className="block min-h-40 w-full resize-y rounded-xl border border-primary/20 bg-card p-3.5 text-sm leading-6 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:min-h-44"
-                    value={draft}
-                    placeholder="Écrire une réponse…"
-                    maxLength={6000}
-                    readOnly={!canManage}
-                    onChange={(event) => setText(event.target.value)}
-                  />
-                </label>
+                <div className="rounded-xl border border-primary/20 bg-card focus-within:ring-2 focus-within:ring-ring">
+                  <label className="block">
+                    <span className="sr-only">Message au client</span>
+                    <textarea
+                      aria-describedby={appendedSignature ? signatureId : undefined}
+                      className="block min-h-40 w-full resize-y rounded-xl bg-transparent p-3.5 text-sm leading-6 outline-none sm:min-h-44"
+                      value={draft}
+                      placeholder="Écrire une réponse…"
+                      maxLength={6000}
+                      readOnly={!canManage}
+                      onChange={(event) => setText(event.target.value)}
+                    />
+                  </label>
+                  {appendedSignature && (
+                    <p
+                      id={signatureId}
+                      className="border-t border-primary/15 px-3.5 py-2 text-sm wrap-break-word"
+                    >
+                      {appendedSignature}
+                    </p>
+                  )}
+                </div>
                 {canManage && (
                   <div className="flex flex-wrap items-end justify-between gap-3">
                     {sendTarget ? (
