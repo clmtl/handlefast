@@ -27,6 +27,7 @@ import type * as emailReceipts from "../emailReceipts.js";
 import type * as emailRetention from "../emailRetention.js";
 import type * as emailTranslation from "../emailTranslation.js";
 import type * as emailTriage from "../emailTriage.js";
+import type * as gmailReconciliation from "../gmailReconciliation.js";
 import type * as historyMaintenance from "../historyMaintenance.js";
 import type * as http from "../http.js";
 import type * as humanReviewProcessing from "../humanReviewProcessing.js";
@@ -122,6 +123,7 @@ declare const fullApi: ApiFromModules<{
   emailRetention: typeof emailRetention;
   emailTranslation: typeof emailTranslation;
   emailTriage: typeof emailTriage;
+  gmailReconciliation: typeof gmailReconciliation;
   historyMaintenance: typeof historyMaintenance;
   http: typeof http;
   humanReviewProcessing: typeof humanReviewProcessing;

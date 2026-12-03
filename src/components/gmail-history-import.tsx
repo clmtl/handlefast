@@ -1,3 +1,5 @@
+import { useConvex, useMutation } from "convex/react";
+import type { FunctionReturnType } from "convex/server";
 import { useEffect, useRef, useState } from "react";
 import {
   type GmailImportCounts,
@@ -5,6 +7,7 @@ import {
   importGmailHistory,
   loadGoogleAuthorization,
 } from "@/lib/gmail-history";
+import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
@@ -25,6 +28,8 @@ export function GmailHistoryImport({
   const [status, setStatus] = useState<"idle" | "authorizing" | "running" | "complete">("idle");
   const [error, setError] = useState("");
   const pending = useRef<AbortController | null>(null);
+  const reconcile = useMutation(api.gmailReconciliation.finishImport);
+  const convex = useConvex();
 
   useEffect(() => {
     let active = true;
@@ -38,7 +43,7 @@ export function GmailHistoryImport({
     };
   }, []);
 
-  function connect() {
+  function connect(ticketsOnly: boolean) {
     if (!oauth || pending.current) return;
     const controller = new AbortController();
     pending.current = controller;
@@ -69,28 +74,53 @@ export function GmailHistoryImport({
               return;
             }
             setStatus("running");
-            void importGmailHistory({
-              token: response.access_token,
-              address,
-              mailbox,
-              shopId,
-              signal: controller.signal,
-              report: (progress) => !controller.signal.aborted && setCounts(progress),
-            }).then(
-              (result) => {
-                if (controller.signal.aborted) return;
-                pending.current = null;
-                setCounts(result);
-                setStatus("complete");
-              },
-              (reason: unknown) =>
-                fail(
-                  reason instanceof Error && reason.message === "GmailExpired"
-                    ? "La connexion Google a expiré. Reconnectez-vous pour reprendre sans doublons."
-                    : reason instanceof Error && reason.message === "GmailWrongMailbox"
-                      ? `Sélectionnez le compte ${mailbox} dans la fenêtre Google.`
-                      : "L’import a été interrompu. Relancez-le pour reprendre sans doublons.",
-                ),
+            async function run(token: string) {
+              let threadIds: string[] | undefined;
+              if (ticketsOnly) {
+                threadIds = [];
+                for (const status of ["open", "in_progress"] as const) {
+                  let cursor: string | null = null;
+                  do {
+                    controller.signal.throwIfAborted();
+                    const page: FunctionReturnType<typeof api.gmailReconciliation.ticketThreadIds> =
+                      await convex.query(api.gmailReconciliation.ticketThreadIds, {
+                        shopId,
+                        status,
+                        paginationOpts: { cursor, numItems: 25 },
+                      });
+                    threadIds.push(...page.ids);
+                    cursor = page.cursor;
+                  } while (cursor !== null);
+                }
+              }
+
+              const result = await importGmailHistory({
+                token,
+                address,
+                mailbox,
+                shopId,
+                signal: controller.signal,
+                report: (progress) => !controller.signal.aborted && setCounts(progress),
+                threadIds,
+              });
+              let cursor: string | null = null;
+              do {
+                controller.signal.throwIfAborted();
+                ({ cursor } = await reconcile({ shopId, cursor }));
+              } while (cursor !== null);
+              if (controller.signal.aborted) return;
+              pending.current = null;
+              setCounts(result);
+              setStatus("complete");
+            }
+            void run(response.access_token).catch((reason: unknown) =>
+              fail(
+                reason instanceof Error && reason.message === "GmailExpired"
+                  ? "La connexion Google a expiré. Reconnectez-vous pour reprendre sans doublons."
+                  : reason instanceof Error && reason.message === "GmailWrongMailbox"
+                    ? `Sélectionnez le compte ${mailbox} dans la fenêtre Google.`
+                    : "L’import a été interrompu. Relancez-le pour reprendre sans doublons.",
+              ),
             );
           },
         })
@@ -111,18 +141,28 @@ export function GmailHistoryImport({
           {mailbox && mailbox !== address ? ` et ${mailbox}` : ""} sur les 12 derniers mois.
           L’import ne déclenche aucun envoi.
         </p>
-        <Button
-          type="button"
-          size="sm"
-          disabled={!oauth || status === "authorizing" || status === "running"}
-          onClick={connect}
-        >
-          {status === "authorizing"
-            ? "Connexion à Google…"
-            : status === "running"
-              ? "Import en cours…"
-              : "Connecter Gmail et importer"}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            size="sm"
+            disabled={!oauth || status === "authorizing" || status === "running"}
+            onClick={() => connect(false)}
+          >
+            Connecter Gmail et importer
+          </Button>
+          {mailbox && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!oauth || status === "authorizing" || status === "running"}
+              onClick={() => connect(true)}
+            >
+              Compléter les tickets ouverts
+            </Button>
+          )}
+        </div>
+        {status === "authorizing" && <p role="status">Connexion à Google…</p>}
         {status === "running" && <p>Gardez cet onglet ouvert pendant l’import.</p>}
         {counts && (
           <p role="status">

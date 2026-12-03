@@ -74,3 +74,30 @@ test("checks the signed-in Gmail mailbox and searches both the public and Gmail 
   await expect(importGmailHistory(options)).rejects.toThrow("GmailWrongMailbox");
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
+
+test("can fetch only the Gmail threads for existing tickets", async () => {
+  const request = vi.fn(async (path: URL | string) => {
+    const url = new URL(path, "https://handlefast.example");
+    if (url.pathname.endsWith("/profile"))
+      return Response.json({ emailAddress: "team.shop@gmail.com" });
+    if (url.pathname.endsWith("/threads/missing")) return new Response(null, { status: 404 });
+    if (url.pathname.endsWith("/threads/existing"))
+      return Response.json({ messages: [{ id: "reply" }] });
+    if (url.pathname.endsWith("/messages/reply")) return Response.json({ raw: btoa("Reply") });
+    expect(url.pathname).toBe("/api/takeout");
+    expect(url.searchParams.get("thread")).toBe("existing");
+    return Response.json({ result: "imported" });
+  });
+  vi.stubGlobal("fetch", request);
+  const result = await importGmailHistory({
+    token: "synthetic-token",
+    address: "shop@example.com",
+    mailbox: "team.shop@gmail.com",
+    shopId: "shop",
+    signal: new AbortController().signal,
+    report: vi.fn(),
+    threadIds: ["missing", "existing", "existing"],
+  });
+  expect(result).toEqual({ imported: 1, duplicate: 0, skipped: 1 });
+  expect(request).toHaveBeenCalledTimes(5);
+});
