@@ -2,11 +2,12 @@ import { ConvexError } from "convex/values";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { env, type MutationCtx, type QueryCtx } from "../_generated/server";
-import { signSupportReply, validMailbox } from "./automaticReplyPolicy";
+import { signSupportReply, supportSignature, validMailbox } from "./automaticReplyPolicy";
 import { DAY, NOTICE_WINDOW } from "./deliveryPolicy";
 import { replyAlias } from "./inboundEmailRoutes";
 import { defaultSavProfile, effectiveSavProcedures, trackingScenarioFor } from "./savPlaybook";
 import { verifiedShopSender } from "./shopSender";
+import { shipmentTrackingUrl } from "./storefrontTrackingShops";
 
 export async function observeTrackingNotice(
   ctx: MutationCtx,
@@ -143,7 +144,9 @@ export async function inspectTrackingNotice(
   const template = procedure?.steps[0]?.template;
   if (!template) return null;
   const voice = settings?.savProfile?.voice ?? defaultSavProfile.voice;
-  const signature = shop.supportSignatureName ?? shop.name;
+  const signature = supportSignature(shop);
+  const trackingUrl = shipmentTrackingUrl(connection.domain, shipment.number);
+  const statusUrl = trackingUrl ?? order.customerStatusUrl;
   const contextKey = JSON.stringify([
     order.name,
     order.email,
@@ -155,7 +158,7 @@ export async function inspectTrackingNotice(
     config.notificationMode,
     voice,
     template,
-    order.customerStatusUrl ?? null,
+    statusUrl ?? null,
     shipment.number,
   ]);
   return {
@@ -165,6 +168,7 @@ export async function inspectTrackingNotice(
     from,
     signature,
     trackingNumber: shipment.number,
+    statusUrl,
     mode: config.notificationMode,
     prompt: JSON.stringify({
       locale: order.customerLocale,
@@ -172,7 +176,7 @@ export async function inspectTrackingNotice(
       orderName: order.name,
       scenario: notice.trackingScenario,
       trackingNumber: "{{TRACKING_NUMBER}}",
-      statusUrl: order.customerStatusUrl ? "{{ORDER_STATUS_URL}}" : null,
+      statusUrl: statusUrl ? "{{ORDER_STATUS_URL}}" : null,
       template,
       voice,
     }),
@@ -186,10 +190,13 @@ export async function saveTrackingNoticeDraft(
   mail: { subject: string; text: string },
 ) {
   const subject = mail.subject.replace(/[\r\n]/g, " ").trim();
+  const draft = mail.text
+    .replaceAll("{{TRACKING_NUMBER}}", info.trackingNumber)
+    .replaceAll("{{ORDER_STATUS_URL}}", info.statusUrl ?? "");
   const text = signSupportReply(
-    mail.text
-      .replaceAll("{{TRACKING_NUMBER}}", info.trackingNumber)
-      .replaceAll("{{ORDER_STATUS_URL}}", info.order.customerStatusUrl ?? ""),
+    info.statusUrl && draft.trim() && !draft.includes(info.statusUrl)
+      ? `${draft.trimEnd()}\n\n${info.statusUrl}`
+      : draft,
     info.signature,
   );
   if (!subject || !text || !info.order.email || subject.length > 160 || text.length > 4500)

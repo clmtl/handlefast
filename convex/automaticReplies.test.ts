@@ -498,7 +498,11 @@ test("owner approval is required even for queued automatic replies in test mode"
     "ReplyAlreadyQueued",
   );
   const claim = await f.t.mutation(internal.automaticReplies.claimSend, { id: queued._id });
-  expect(claim?.payload).toMatchObject({ from: target.from, to: [target.to], text: args.text });
+  expect(claim?.payload).toMatchObject({
+    from: target.from,
+    to: [target.to],
+    text: `${args.text}\n\nSAV automatic`,
+  });
   expect(claim?.payload.from).toBe("sav@fixture.example");
   expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: queued._id })).toBeNull();
 });
@@ -809,6 +813,7 @@ async function seedOrder(f: Fixture, email = "client@example.com") {
 
 test.each([
   "fresh",
+  "storefront",
   "stale",
   "identity",
   "unknown",
@@ -816,6 +821,13 @@ test.each([
 ])("automatic tracking uses cached facts only: %s", async (kind) => {
   const f = await fixture({ text: "Bonjour, où en est ma commande #SYNTHETIC1001 ?" });
   const order = await seedOrder(f);
+  if (kind === "storefront") {
+    await f.t.run(async (ctx) => {
+      await ctx.db.patch(order.connectionId, { domain: "8vvazz-uj.myshopify.com" });
+      await ctx.db.patch(order.orderId, { customerStatusUrl: "https://example.com/status" });
+      await ctx.db.patch(order.shipmentId, { number: "FIXTURE 123" });
+    });
+  }
   if (kind === "stale")
     await f.t.run((ctx) => ctx.db.patch(order.shipmentId, { syncedAt: Date.now() - 13 * 3600000 }));
   if (kind === "unknown")
@@ -846,10 +858,17 @@ test.each([
     });
   }
   const result = await requireRow(f);
-  if (kind === "fresh") {
+  if (kind === "fresh" || kind === "storefront") {
     expect(result.status).toBe("ready");
     expect(result.payload?.text).toContain("En transit");
     expect(result.payload?.text).not.toContain("SYNTHETIC-NEVER-REGISTER");
+    expect(result.payload?.text).toMatch(/SAV automatic$/);
+    if (kind === "storefront") {
+      expect(result.payload?.text).toContain(
+        "https://la-combi-bebe.fr/pages/suivi-colis?nums=FIXTURE+123",
+      );
+      expect(result.payload?.text).not.toContain("https://example.com/status");
+    }
   } else {
     expect(result.status).toBe("cancelled");
     expect((await receipt(f))?.humanReview?.status).toBe("open");
@@ -1121,7 +1140,32 @@ test("a new guided step permits a follow-up after sending on the same ticket", a
   );
   expect(rows.map((reply) => reply.status)).toEqual(["sent", "ready"]);
   const followUp = await f.t.mutation(internal.automaticReplies.claimSend, { id: rows[1]._id });
-  expect(followUp?.payload.text).toBe(args.text);
+  expect(followUp?.payload.text).toBe(`${args.text}\n\nSAV automatic`);
+});
+
+test("a manual reply can be sent without an AI review and sets the selected status after delivery", async () => {
+  const f = await fixture({ enabled: false });
+  await f.t.run((ctx) => ctx.db.patch(f.receiptId, { humanReview: undefined }));
+  const composer = await f.shop.client.query(api.humanReviews.get, { receiptId: f.receiptId });
+  expect(composer?.review).toBeNull();
+  if (!composer?.sendTarget) throw new Error("Missing manual send target");
+  await f.shop.client.mutation(api.automaticReplies.approveManual, {
+    receiptId: f.receiptId,
+    ...composer.sendTarget,
+    text: "Pouvez-vous préciser votre demande ?",
+    ticketStatusAfterReply: "waiting_customer",
+  });
+  const queued = await requireRow(f);
+  expect((await receipt(f))?.humanReview).toBeUndefined();
+  expect(queued.payload?.text).toBe("Pouvez-vous préciser votre demande ?\n\nSAV automatic");
+  const input = await f.t.mutation(internal.automaticReplies.claimSend, { id: queued._id });
+  if (!input) throw new Error("Missing manual send claim");
+  await f.t.mutation(internal.automaticReplies.sent, {
+    id: queued._id,
+    token: input.token,
+    providerId: "accepted",
+  });
+  expect((await receipt(f))?.humanReview?.status).toBe("waiting_customer");
 });
 
 test("an invited agent can approve a manual SAV reply without enabling automatic replies", async () => {

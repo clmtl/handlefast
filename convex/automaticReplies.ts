@@ -17,6 +17,7 @@ import {
   renderAutomaticReply,
   signSupportReply,
   statusAfterManualReply,
+  supportSignature,
   suppressAutoResponse,
   validMailbox,
   validMessageId,
@@ -29,6 +30,7 @@ import { manualReplyTarget } from "./lib/manualReply";
 import { writeSavStep } from "./lib/savTicketWorkflow";
 import { normalizeCustomerLocale, supportedEmailLanguage } from "./lib/shopLanguage";
 import { verifiedShopSender } from "./lib/shopSender";
+import { shipmentTrackingUrl } from "./lib/storefrontTrackingShops";
 import {
   attribute,
   attribution,
@@ -280,21 +282,17 @@ export const approveManual = mutation({
       .order("desc")
       .first();
     const target = await manualReplyTarget(ctx, receipt, existing?.status === "sent");
-    const body = text.trim();
+    const signature = supportSignature(shop);
+    const body = signSupportReply(text, signature);
     if (!target || !body || body.length > 6000 || target.to !== to || target.from !== from)
       throw new ConvexError("ManualReplyUnavailable");
-    if (signSupportReply(body, shop.supportSignatureName) !== body)
+    if (shop.supportSignatureName && body !== text.trim())
       throw new ConvexError("SignatureChanged");
     const context = await humanReviewContext(ctx, receipt);
     if (context.workflowRevision !== workflowRevision) throw new ConvexError("SavStepChanged");
     const review = receipt.humanReview;
     const reply = expectedReply
-      ? reviewReplyContext(
-          review,
-          context,
-          receipt.classification,
-          shop.supportSignatureName ?? shop.name,
-        )
+      ? reviewReplyContext(review, context, receipt.classification, signature)
       : undefined;
     if (
       expectedReply &&
@@ -355,19 +353,20 @@ export const approveManual = mutation({
         receipt.humanReview?.proposal?.source === "ai" &&
         Boolean(
           receipt.humanReview.proposal.draftReply &&
-            signSupportReply(receipt.humanReview.proposal.draftReply, shop.supportSignatureName) ===
-              body,
+            signSupportReply(receipt.humanReview.proposal.draftReply, signature) === body,
         ),
       workflowRevision: approvedRevision,
-      ticketStatusAfterReply: reply
-        ? statusAfterManualReply(
-            body,
-            shop.supportSignatureName,
-            reply.draft,
-            reply.proposal?.recommendation?.afterReply,
-            reply.suggestedDraft,
-          )
-        : normalizeReviewStatus(ticketStatusAfterReply),
+      ticketStatusAfterReply:
+        normalizeReviewStatus(ticketStatusAfterReply) ??
+        (reply
+          ? statusAfterManualReply(
+              body,
+              signature,
+              reply.draft,
+              reply.proposal?.recommendation?.afterReply,
+              reply.suggestedDraft,
+            )
+          : undefined),
       status: "ready" as const,
       revision: 0,
       createdAt: now,
@@ -535,14 +534,20 @@ export const prepared = internalMutation({
       await stop(ctx, row, "human_required");
       return null;
     }
+    const shipments = cached?.shipments.filter((shipment) => shipment.active) ?? [];
+    const trackingUrls =
+      order && cached
+        ? shipments.flatMap((shipment) => shipmentTrackingUrl(cached.domain, shipment.number) ?? [])
+        : [];
     const text = renderAutomaticReply(plan, language, info.classification.category, {
       orderName: order?.name,
       statusUrl: order?.customerStatusUrl,
-      statuses: cached?.shipments.filter((s) => s.active).map((s) => s.status) ?? [],
+      trackingUrls,
+      statuses: shipments.map((shipment) => shipment.status),
       preparing,
       missingOrder: !order,
       hasReference: emailOrderReferences(info.message).length > 0,
-      shopName: info.shop.supportSignatureName ?? info.shop.name,
+      shopName: supportSignature(info.shop),
     });
     if (!text) {
       await stop(ctx, row, "human_required");

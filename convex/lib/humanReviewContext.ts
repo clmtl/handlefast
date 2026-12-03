@@ -12,6 +12,7 @@ import { REVIEW_VERSION, type ReviewWarning, replyBlockReason } from "./humanRev
 import { defaultSavProfile, effectiveSavProcedures, stepAvailable } from "./savPlaybook";
 import { shopifyContactAddress } from "./shopifyContact";
 import { shopLocale, supportedEmailLanguage } from "./shopLanguage";
+import { shipmentTrackingUrl } from "./storefrontTrackingShops";
 
 export async function humanReviewContext(
   ctx: MutationCtx | QueryCtx,
@@ -30,6 +31,9 @@ export async function humanReviewContext(
   const usable = selected && selected.placedAt > Date.now() - 365 * 86_400_000 ? selected : null;
   const activeShipments = cached?.shipments.filter((shipment) => shipment.active) ?? [];
   const shipments = usable ? activeShipments.slice(0, 5) : [];
+  const trackingUrls = shipments.map((shipment) =>
+    shipmentTrackingUrl(cached?.domain ?? "", shipment.number),
+  );
   const body = message?.text?.trim() || message?.html?.replace(/<[^>]*>/g, " ").trim() || "";
   const warnings: ReviewWarning[] = [];
   if (!usable)
@@ -270,6 +274,7 @@ export async function humanReviewContext(
           shipments: shipments.map((s, index) => ({
             status: s.status,
             trackingNumberPlaceholder: `{{TRACKING_${index + 1}}}`,
+            trackingUrlPlaceholder: trackingUrls[index] ? `{{TRACKING_URL_${index + 1}}}` : null,
             lastMovementAt: s.events.find((event) => event.time)?.time ?? null,
             daysWithoutMovement: s.events[0]?.time
               ? Math.floor((Date.now() - s.events[0].time) / 86_400_000)
@@ -292,13 +297,17 @@ export async function humanReviewContext(
     classification: receipt.classification ?? null,
     classificationUpdatedAt: receipt.classificationUpdatedAt ?? null,
     reason,
-    order: usable ? [usable._id, usable.sourceUpdatedAt, usable.generation] : null,
+    order: usable
+      ? [usable._id, usable.sourceUpdatedAt, usable.generation, usable.customerStatusUrl ?? null]
+      : null,
     // A changed/suppressed/manual association invalidates even an otherwise identical order.
     selected: cached?.selected?._id ?? null,
     mode: cached?.mode ?? null,
     identityMatches: cached?.identityMatches ?? null,
-    shipments: shipments.map((s) => [
+    shipments: shipments.map((s, index) => [
       s._id,
+      s.number,
+      trackingUrls[index],
       s.status,
       s.eventAt ?? null,
       s.error ?? null,
@@ -327,6 +336,7 @@ export async function humanReviewContext(
     workflowRevision: procedure && step ? workflow?.revision : undefined,
     orderStatusUrl: usable?.customerStatusUrl,
     trackingNumbers: shipments.map((shipment) => shipment.number),
+    trackingUrls,
     candidates,
     warnings,
     empty: !body,
