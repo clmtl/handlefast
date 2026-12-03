@@ -1,7 +1,7 @@
 import { ConvexError, v } from "convex/values";
-import type { Doc } from "./_generated/dataModel";
 import { internalMutation, internalQuery, query } from "./_generated/server";
 import { queueClassification } from "./emailClassification";
+import { gmailConversation } from "./gmailReconciliation";
 import { getOrCreateConversationId } from "./inboundEmails";
 import { assertCanManageOrganization, requireShopMembership } from "./lib/authorization";
 import { suppressAutoResponse, validMailbox } from "./lib/automaticReplyPolicy";
@@ -110,20 +110,15 @@ export const commit = internalMutation({
             .withIndex("by_receiptId", (q) => q.eq("receiptId", originalReceipt._id))
             .first()
         : null);
+    if (existing || originalReceipt) {
+      if (existing && args.gmailThreadId && existing.gmailThreadId !== args.gmailThreadId)
+        await ctx.db.patch(existing._id, { gmailThreadId: args.gmailThreadId });
+      return "duplicate";
+    }
     const sameThread =
       !automatic && args.gmailThreadId
         ? await gmailConversation(ctx, shop._id, args.gmailThreadId, customer)
         : null;
-    if (existing || originalReceipt) {
-      if (existing && args.gmailThreadId)
-        await ctx.db.patch(existing._id, {
-          gmailThreadId: args.gmailThreadId,
-          ...(sameThread && existing.direction === "outbound"
-            ? { conversationId: sameThread }
-            : {}),
-        });
-      return "duplicate";
-    }
     const conversationId = !automatic
       ? (sameThread ??
         (await getOrCreateConversationId(ctx, {
@@ -177,7 +172,7 @@ export const commit = internalMutation({
       ...(incoming && !automatic
         ? {
             humanReview: {
-              status: isLatest ? ("open" as const) : ("resolved" as const),
+              status: isLatest || source === "gmail" ? ("open" as const) : ("resolved" as const),
               reason: "auto_reply_disabled" as const,
               createdAt: now,
               updatedAt: now,
@@ -233,7 +228,7 @@ export const commit = internalMutation({
       const conversation = await ctx.db.get(conversationId);
       if (conversation)
         await ctx.db.patch(conversationId, { lastMessageAt: receivedAt, updatedAt: now });
-      if (previous?.receiptId) {
+      if (previous?.receiptId && (incoming || source !== "gmail")) {
         const prior = await ctx.db.get(previous.receiptId);
         if (
           prior?.source !== undefined &&
@@ -294,27 +289,3 @@ export const thread = query({
     );
   },
 });
-
-async function gmailConversation(
-  ctx: import("./_generated/server").MutationCtx,
-  shopId: Doc<"shops">["_id"],
-  gmailThreadId: string,
-  address: string,
-) {
-  const candidates = await ctx.db
-    .query("supportMessages")
-    .withIndex("by_shopId_and_gmailThreadId", (q) =>
-      q.eq("shopId", shopId).eq("gmailThreadId", gmailThreadId),
-    )
-    .take(50);
-  // Prefer an incoming message, so a Gmail reimport attaches sent copies to the inbox thread.
-  candidates.sort(
-    (a, b) => Number(a.direction === "outbound") - Number(b.direction === "outbound"),
-  );
-  for (const message of candidates) {
-    if (!message.conversationId || (message.expiresAt ?? 0) <= Date.now()) continue;
-    const conversation = await ctx.db.get(message.conversationId);
-    if (conversation?.customerEmail === address) return conversation._id;
-  }
-  return null;
-}
