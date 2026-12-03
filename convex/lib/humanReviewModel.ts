@@ -48,7 +48,7 @@ export async function prepareHumanReview(
         procedureId: z.string().max(50).nullable(),
         stepId: z.string().max(50).nullable(),
         nextAction: z.enum(["reply", "team", "wait_customer", "resolve"]).nullable(),
-        afterReply: z.enum(["waiting_customer", "in_progress", "resolved"]).nullable(),
+        afterReply: z.enum(["waiting_customer", "open", "resolved"]).nullable(),
         informationsManquantesEnFrancais: z.array(z.string().max(200)).max(8),
         confidence: z.number().min(0).max(1),
       }),

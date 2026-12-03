@@ -1,7 +1,7 @@
 import { type Infer, v } from "convex/values";
 import { type Category, categoryValidator, priorityValidator } from "./emailClassificationPolicy";
 import { translation } from "./emailTranslationPolicy";
-import { type PostReplyStatus, postReplyStatus } from "./humanReviewPolicy";
+import { normalizeReviewStatus, type ReviewStatus, storedReviewStatus } from "./humanReviewPolicy";
 
 export const AUTO_REPLY_MODEL = "gpt-6-luna";
 export const AUTO_REPLY_WINDOW = 2 * 3600_000;
@@ -96,7 +96,7 @@ export const automaticReplyFields = {
   attempts: v.number(),
   approvedBy: v.optional(v.id("profiles")),
   generatedDraft: v.optional(v.boolean()),
-  ticketStatusAfterReply: v.optional(postReplyStatus),
+  ticketStatusAfterReply: v.optional(storedReviewStatus),
   workflowRevision: v.optional(v.number()),
   acceptanceUncertain: v.optional(v.boolean()),
   token: v.optional(v.string()),
@@ -262,15 +262,15 @@ export function statusAfterManualReply(
   text: string,
   signatureName: string | null | undefined,
   proposalDraft: string | undefined,
-  afterReply: PostReplyStatus | undefined,
+  afterReply: typeof storedReviewStatus.type | undefined,
   suggestedDraft: string | null,
-): PostReplyStatus {
+): ReviewStatus {
   const body = signSupportReply(text, signatureName);
   if (proposalDraft && body === signSupportReply(proposalDraft, signatureName))
-    return afterReply ?? "in_progress";
+    return normalizeReviewStatus(afterReply) ?? "open";
   if (suggestedDraft && body === signSupportReply(suggestedDraft, signatureName))
     return "waiting_customer";
-  return "in_progress";
+  return "open";
 }
 
 export function signSupportReply(text: string, name: string | undefined | null) {

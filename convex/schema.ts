@@ -482,6 +482,7 @@ export default defineSchema({
     .index("by_conversationId_and_createdAt", ["conversationId", "createdAt"])
     .index("by_conversationId_and_receivedAt", ["conversationId", "receivedAt"])
     .index("by_shopId_and_createdAt", ["shopId", "createdAt"])
+    .index("by_shopId_and_direction_and_receivedAt", ["shopId", "direction", "receivedAt"])
     .index("by_shopId_and_from_address_and_receivedAt", ["shopId", "from.address", "receivedAt"])
     .index("by_shopId_and_gmailThreadId", ["shopId", "gmailThreadId"])
     .index("by_deliveryId", ["deliveryId"])

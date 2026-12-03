@@ -34,7 +34,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 
 const ticketTabs = {
   open: "À traiter",
-  in_progress: "En cours",
   waiting_customer: "En attente",
   resolved: "Traités",
   all: "Tous",
@@ -47,7 +46,6 @@ export type InboxView = keyof typeof ticketTabs | keyof typeof otherTabs;
 
 const emptyState: Record<InboxView, string> = {
   open: "Aucun ticket à traiter",
-  in_progress: "Aucun ticket en cours",
   waiting_customer: "Aucun ticket en attente du client",
   resolved: "Aucun ticket traité",
   all: "Aucun ticket dans cette vue",
@@ -94,7 +92,6 @@ export function EmailTriageInbox({
   const tabCounts = counts
     ? {
         open: `${counts.open}${counts.openMore ? "+" : ""}`,
-        in_progress: `${counts.inProgress}${counts.inProgressMore ? "+" : ""}`,
         waiting_customer: `${counts.waiting}${counts.waitingMore ? "+" : ""}`,
       }
     : undefined;

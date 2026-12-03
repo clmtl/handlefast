@@ -619,7 +619,7 @@ describe("inbound email regression coverage", () => {
       if (result.status !== "received") throw new Error("Expected a SAV reply");
       return { receiptId, conversationId: result.conversationId };
     }
-    const list = (status: "open" | "in_progress" | "waiting_customer" | "resolved") =>
+    const list = (status: "open" | "waiting_customer" | "resolved") =>
       workspace.client.query(api.humanReviews.list, {
         shopId: workspace.shopId,
         asOf: now,
@@ -630,11 +630,11 @@ describe("inbound email regression coverage", () => {
     const first = await receive(1);
     await workspace.client.mutation(api.humanReviews.setStatus, {
       receiptId: first.receiptId,
-      status: "in_progress",
+      status: "waiting_customer",
     });
     const second = await receive(2, 1);
     expect(second.conversationId).toBe(first.conversationId);
-    expect((await list("in_progress")).page.map((x) => x.receiptId)).toEqual([second.receiptId]);
+    expect((await list("open")).page.map((x) => x.receiptId)).toEqual([second.receiptId]);
     await workspace.client.mutation(api.humanReviews.setStatus, {
       receiptId: second.receiptId,
       status: "resolved",

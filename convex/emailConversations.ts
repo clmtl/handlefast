@@ -3,7 +3,7 @@ import type { Doc } from "./_generated/dataModel";
 import { query } from "./_generated/server";
 import { requireShopMembership } from "./lib/authorization";
 import { clipEmailText, emailBodyText, translation } from "./lib/emailTranslationPolicy";
-import { reviewStatus } from "./lib/humanReviewPolicy";
+import { normalizeReviewStatus, reviewStatus } from "./lib/humanReviewPolicy";
 import { shopifyContactAddress } from "./lib/shopifyContact";
 import { attribute, attribution, replyActor } from "./lib/ticketActivity";
 
@@ -90,7 +90,7 @@ export const timeline = query({
         generatedDraft: undefined,
         ticketStatus:
           latestInbound?._id === item._id && latestReceipt?.triage?.bucket === "sav"
-            ? latestReceipt.humanReview?.status
+            ? normalizeReviewStatus(latestReceipt.humanReview?.status)
             : undefined,
       }));
     const sent = await Promise.all(
