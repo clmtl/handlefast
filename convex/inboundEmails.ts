@@ -152,6 +152,21 @@ export const ingestFromWorker = internalMutation({
       shopifyContactAddress({ from: normalizedFrom, replyTo }) ?? normalizedFrom.address;
     const subject = truncateOptional(args.subject, 1_000);
     const messageId = normalizeOptionalString(args.messageId);
+    const duplicate = await findGmailSpamDuplicate(ctx, route.shopId, args, now);
+    if (duplicate) {
+      if (receipt) {
+        // The original already has a durable message and receipt. Hide the relay copy
+        // immediately and let the existing retention sweep reclaim its stored MIME.
+        await ctx.db.patch(receipt._id, {
+          status: "processed",
+          expiresAt: now,
+          automaticReplySuppressed: true,
+          ticketVisible: false,
+          updatedAt: now,
+        });
+      }
+      return { status: "duplicate" as const, deliveryId: duplicate.deliveryId };
+    }
     const inReplyTo = normalizeOptionalString(args.inReplyTo);
     const references = normalizeReferences(args.references);
     const delay = await delayReplyRoute(ctx, envelopeTo);
@@ -338,6 +353,44 @@ export const ingestFromWorker = internalMutation({
     };
   },
 });
+
+async function findGmailSpamDuplicate(
+  ctx: MutationCtx,
+  shopId: Id<"shops">,
+  args: { subject?: string; headers: Array<{ name: string; value: string }> },
+  now: number,
+) {
+  if (!args.subject || !/^\[Spam Gmail\] HFGM[0-9A-F]{1,40} - /u.test(args.subject)) return null;
+
+  const header = (name: string) => {
+    const values = args.headers.filter((item) => item.name.toLowerCase() === name);
+    return values.length === 1 ? values[0].value.trim() : undefined;
+  };
+  if (header("x-handlefast-spam") !== "gmail" || header("auto-submitted") !== "auto-generated") {
+    return null;
+  }
+  const originalId = header("x-handlefast-original-message-id");
+  const originalFrom = header("x-handlefast-original-from");
+  if (!originalId || originalId.length > 700 || !originalFrom) return null;
+
+  const candidates = await ctx.db
+    .query("supportMessages")
+    .withIndex("by_shopId_and_messageId", (q) => q.eq("shopId", shopId).eq("messageId", originalId))
+    .take(20);
+  for (const candidate of candidates) {
+    if (candidate.direction !== "inbound" || candidate.from.address !== originalFrom) continue;
+    if (candidate.expiresAt !== undefined && candidate.expiresAt <= now) continue;
+    const originalReceipt = candidate.receiptId ? await ctx.db.get(candidate.receiptId) : null;
+    if (
+      originalReceipt?.status === "processed" &&
+      originalReceipt.rawStorageId &&
+      originalReceipt.expiresAt > now
+    ) {
+      return candidate;
+    }
+  }
+  return null;
+}
 
 type ConversationInput = {
   route: Doc<"inboundEmailRoutes">;
