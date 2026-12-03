@@ -180,7 +180,7 @@ describe("inbound email routing", () => {
         .take(4),
     );
     expect(receipts.map((receipt) => receipt.humanReview?.status)).toEqual([
-      "resolved",
+      source === "gmail" ? "open" : "resolved",
       undefined,
       "open",
     ]);
@@ -242,6 +242,114 @@ describe("inbound email routing", () => {
           (item) => item.direction,
         ),
       ).toEqual(["inbound", "outbound", "inbound", "outbound"]);
+    }
+  });
+
+  test("reconciles an earlier-imported Gmail reply without closing the ticket", async () => {
+    const t = createTestBackend();
+    const owner = await createWorkspace(t, "gmail-reconcile");
+    const outsider = await createWorkspace(t, "gmail-reconcile-outsider");
+    const { shopId } = owner;
+    const support = "support@shop.example";
+    const gmail = "team.shop@gmail.com";
+    const customer = "customer@example.com";
+    vi.stubEnv("GMAIL_SHOP_MAILBOXES", JSON.stringify({ [shopId]: gmail }));
+    try {
+      await owner.client.mutation(api.emailInbox.saveSupportAddress, {
+        shopId,
+        supportEmail: support,
+      });
+      async function importMail(
+        id: string,
+        thread: string,
+        from: string,
+        to: string,
+        secondsAgo: number,
+        replyTo?: string,
+        parent?: string,
+      ) {
+        const response = await owner.client.fetch(
+          `/takeout/message?shop=${shopId}&source=gmail&thread=${thread}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "message/rfc822" },
+            body: [
+              `From: ${from}`,
+              `To: ${to}`,
+              `Date: ${new Date(Date.now() - secondsAgo * 1000).toUTCString()}`,
+              `Message-ID: <${id}@example.com>`,
+              ...(replyTo ? [`In-Reply-To: <${replyTo}@example.com>`] : []),
+              ...(parent ? [`References: <${parent}@example.com>`] : []),
+              "",
+              "Test message",
+            ].join("\r\n"),
+          },
+        );
+        expect(await response.json()).toEqual({ result: "imported" });
+      }
+
+      await importMail("reply", "abcd1", gmail, customer, 60, "request", "first");
+      await importMail("request", "abcd2", customer, support, 120);
+      await importMail("first", "abcd3", customer, support, 180);
+      const [reply, request, first] = await t.run((ctx) => ctx.db.query("supportMessages").take(3));
+      if (!request.receiptId) throw new Error("Missing request receipt");
+      const receiptId = request.receiptId;
+      expect(reply.conversationId).not.toBe(request.conversationId);
+
+      const args = { shopId, cursor: null };
+      await expect(
+        outsider.client.mutation(api.gmailReconciliation.finishImport, args),
+      ).rejects.toThrow("Forbidden");
+      expect(await owner.client.mutation(api.gmailReconciliation.finishImport, args)).toEqual({
+        attached: 1,
+        grouped: 1,
+        cursor: null,
+      });
+      const thread = await owner.client.query(api.emailConversations.timeline, {
+        receiptId,
+        includeOlder: false,
+      });
+      expect(thread.map((message) => message.id)).toEqual([first._id, request._id, reply._id]);
+      expect(thread[1].ticketStatus).toBe("open");
+      expect(await t.run(async (ctx) => (await ctx.db.get(receiptId))?.humanReview)).toMatchObject({
+        requiresTeamAction: true,
+      });
+      expect(await owner.client.mutation(api.gmailReconciliation.finishImport, args)).toEqual({
+        attached: 0,
+        grouped: 0,
+        cursor: null,
+      });
+      expect(await t.run((ctx) => ctx.db.query("automaticReplies").first())).toBeNull();
+
+      expect(
+        await t.mutation(internal.gmailReconciliation.setReviewedReplyStatus, {
+          replyId: reply._id,
+          expectedTicketId: receiptId,
+          status: "waiting_customer",
+        }),
+      ).toBe(true);
+      expect(await t.run(async (ctx) => (await ctx.db.get(receiptId))?.humanReview?.status)).toBe(
+        "waiting_customer",
+      );
+
+      // A newer customer follow-up takes precedence over a decision about the earlier reply.
+      await importMail("follow-up", "abcd2", customer, support, 30, "reply");
+      expect(
+        await t.mutation(internal.gmailReconciliation.setReviewedReplyStatus, {
+          replyId: reply._id,
+          expectedTicketId: receiptId,
+          status: "resolved",
+        }),
+      ).toBe(false);
+      const latest = (
+        await owner.client.query(api.emailConversations.timeline, {
+          receiptId,
+          includeOlder: false,
+        })
+      ).at(-1);
+      expect(latest).toMatchObject({ direction: "inbound", ticketStatus: "open" });
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 

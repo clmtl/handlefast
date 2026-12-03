@@ -54,6 +54,7 @@ async function gmailGet<T>(path: string, token: string, signal: AbortSignal) {
     redirect: "error",
   });
   if (response.status === 401) throw new Error("GmailExpired");
+  if (response.status === 404) throw new Error("GmailMessageNotFound");
   if (!response.ok) throw new Error("GmailUnavailable");
   return (await response.json()) as T;
 }
@@ -65,6 +66,7 @@ export async function importGmailHistory({
   shopId,
   signal,
   report,
+  threadIds,
 }: {
   token: string;
   address: string;
@@ -72,12 +74,81 @@ export async function importGmailHistory({
   shopId: string;
   signal: AbortSignal;
   report: (counts: GmailImportCounts) => void;
+  threadIds?: string[];
 }) {
   const result: GmailImportCounts = { imported: 0, duplicate: 0, skipped: 0 };
   if (mailbox) {
     const profile = await gmailGet<{ emailAddress?: string }>("profile", token, signal);
     if (profile.emailAddress?.toLowerCase() !== mailbox) throw new Error("GmailWrongMailbox");
   }
+  async function importThread(threadId: string) {
+    const { messages = [] } = await gmailGet<{ messages?: GmailMessage[] }>(
+      `threads/${encodeURIComponent(threadId)}?format=metadata&fields=messages(id,internalDate,labelIds,sizeEstimate)`,
+      token,
+      signal,
+    );
+    messages.sort((a, b) => Number(a.internalDate ?? 0) - Number(b.internalDate ?? 0));
+    for (const message of messages) {
+      if (
+        (message.sizeEstimate ?? 0) > maxTakeoutMessageBytes ||
+        message.labelIds?.some((label) => ["DRAFT", "SPAM", "TRASH"].includes(label))
+      ) {
+        result.skipped++;
+      } else {
+        const { raw } = await gmailGet<{ raw?: string }>(
+          `messages/${encodeURIComponent(message.id)}?format=raw&fields=raw`,
+          token,
+          signal,
+        );
+        if (!raw || raw.length > Math.ceil(maxTakeoutMessageBytes / 3) * 4) {
+          result.skipped++;
+        } else {
+          const bytes = Uint8Array.from(
+            atob(raw.replace(/-/g, "+").replace(/_/g, "/")),
+            (character) => character.charCodeAt(0),
+          );
+          const upload = await fetch(
+            `/api/takeout?${new URLSearchParams({
+              shop: shopId,
+              date: message.internalDate ?? "",
+              source: "gmail",
+              thread: threadId,
+            })}`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "message/rfc822" },
+              body: bytes,
+              signal,
+            },
+          );
+          if (!upload.ok) throw new Error("ImportUnavailable");
+          const reply = (await upload.json()) as { result?: string };
+          if (
+            reply.result !== "imported" &&
+            reply.result !== "duplicate" &&
+            reply.result !== "skipped"
+          )
+            throw new Error("ImportUnavailable");
+          result[reply.result]++;
+        }
+      }
+      report({ ...result });
+    }
+  }
+
+  if (threadIds) {
+    for (const threadId of new Set(threadIds)) {
+      try {
+        await importThread(threadId);
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== "GmailMessageNotFound") throw error;
+        result.skipped++;
+        report({ ...result });
+      }
+    }
+    return result;
+  }
+
   const terms = [...new Set([address, mailbox].filter(Boolean))].flatMap((address) => {
     const escaped = address?.replace(/[\\"]/g, "\\$&");
     return ["to", "cc", "from"].map((field) => `${field}:"${escaped}"`);
@@ -92,60 +163,7 @@ export async function importGmailHistory({
       token,
       signal,
     );
-    for (const thread of page.threads ?? []) {
-      const { messages = [] } = await gmailGet<{ messages?: GmailMessage[] }>(
-        `threads/${encodeURIComponent(thread.id)}?format=metadata&fields=messages(id,internalDate,labelIds,sizeEstimate)`,
-        token,
-        signal,
-      );
-      messages.sort((a, b) => Number(a.internalDate ?? 0) - Number(b.internalDate ?? 0));
-      for (const message of messages) {
-        if (
-          (message.sizeEstimate ?? 0) > maxTakeoutMessageBytes ||
-          message.labelIds?.some((label) => ["DRAFT", "SPAM", "TRASH"].includes(label))
-        ) {
-          result.skipped++;
-        } else {
-          const { raw } = await gmailGet<{ raw?: string }>(
-            `messages/${encodeURIComponent(message.id)}?format=raw&fields=raw`,
-            token,
-            signal,
-          );
-          if (!raw || raw.length > Math.ceil(maxTakeoutMessageBytes / 3) * 4) {
-            result.skipped++;
-          } else {
-            const bytes = Uint8Array.from(
-              atob(raw.replace(/-/g, "+").replace(/_/g, "/")),
-              (character) => character.charCodeAt(0),
-            );
-            const upload = await fetch(
-              `/api/takeout?${new URLSearchParams({
-                shop: shopId,
-                date: message.internalDate ?? "",
-                source: "gmail",
-                thread: thread.id,
-              })}`,
-              {
-                method: "POST",
-                headers: { "Content-Type": "message/rfc822" },
-                body: bytes,
-                signal,
-              },
-            );
-            if (!upload.ok) throw new Error("ImportUnavailable");
-            const reply = (await upload.json()) as { result?: string };
-            if (
-              reply.result !== "imported" &&
-              reply.result !== "duplicate" &&
-              reply.result !== "skipped"
-            )
-              throw new Error("ImportUnavailable");
-            result[reply.result]++;
-          }
-        }
-        report({ ...result });
-      }
-    }
+    for (const thread of page.threads ?? []) await importThread(thread.id);
     if (!page.nextPageToken) break;
     params.set("pageToken", page.nextPageToken);
   } while (!signal.aborted);
