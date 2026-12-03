@@ -72,15 +72,23 @@ export function OrderContext({
       setBusy(false);
     }
   }
-  if (!context) return null;
+  if (context === undefined)
+    return (
+      <p role="status" className="text-sm text-muted-foreground">
+        Chargement de la commande…
+      </p>
+    );
+  if (!context)
+    return <p className="text-sm text-muted-foreground">Aucune connexion Shopify disponible.</p>;
   const selected = context.selected;
   return (
-    <aside
-      className="mt-5 rounded-lg border bg-background p-4 lg:mt-0"
-      aria-label="Commande et livraison"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-lg font-semibold">Commande et livraison</h3>
+    <div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {!refreshOnOpen && (
+          <p className="min-w-0 flex-1 text-sm text-muted-foreground">
+            Dernières informations enregistrées.
+          </p>
+        )}
         {context.canEdit && (
           <button
             className={button}
@@ -99,11 +107,6 @@ export function OrderContext({
           </button>
         )}
       </div>
-      {!refreshOnOpen && (
-        <p className="mt-2 text-sm text-muted-foreground">
-          Dernières informations enregistrées. Actualisez pour vérifier les changements récents.
-        </p>
-      )}
       {error && (
         <p role="alert" className="mt-3 text-sm text-destructive">
           {error}
@@ -288,7 +291,7 @@ export function OrderContext({
           )}
         </div>
       )}
-    </aside>
+    </div>
   );
 }
 function Shipment({ shipment, canEdit }: { shipment: Doc<"orderShipments">; canEdit: boolean }) {
