@@ -1,13 +1,9 @@
 import { createFileRoute, Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { useMutation, useQuery } from "convex/react";
 import {
-  ArrowUpRight,
   Bot,
   ChevronRight,
-  CircleCheck,
-  Clock3,
   Inbox,
-  LayoutDashboard,
   ListChecks,
   LogOut,
   Mail,
@@ -30,7 +26,6 @@ import { SavPlaybookSettings } from "@/components/sav-playbook-settings";
 import { ShopifyGuidedConnect } from "@/components/shopify-guided-connect";
 import { ShopifySettings } from "@/components/shopify-settings";
 import { TeamSettings } from "@/components/team-settings";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import {
@@ -63,14 +58,12 @@ import {
   SidebarTrigger,
   useSidebar,
 } from "@/components/ui/sidebar";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { authClient } from "@/lib/auth-client";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 
 const sections = {
-  overview: { label: "Vue d’ensemble", icon: LayoutDashboard },
   inbox: { label: "Tickets SAV", icon: Inbox },
   team: { label: "Équipe", icon: UsersRound },
   playbook: { label: "Paramètres SAV", icon: Settings2 },
@@ -79,7 +72,7 @@ const sections = {
 } as const;
 type Section = keyof typeof sections;
 const groups: { label: string; items: Section[] }[] = [
-  { label: "Espace de travail", items: ["overview", "inbox"] },
+  { label: "Espace de travail", items: ["inbox"] },
   { label: "Automatisations", items: ["deliveries"] },
   { label: "Paramètres", items: ["playbook", "team"] },
   { label: "Connexions", items: ["shopify"] },
@@ -163,7 +156,7 @@ function Dashboard() {
   const navigate = useNavigate({ from: Route.fullPath });
   const router = useRouter();
   const search = Route.useSearch();
-  const section = search.view ?? "overview";
+  const section = search.view ?? "inbox";
   const lastOpener = useRef<HTMLElement | null>(null);
   const wasReading = useRef(false);
   const openedHere = useRef<Id<"emailReceipts"> | null>(null);
@@ -342,17 +335,9 @@ function Dashboard() {
           )}
           <div hidden={Boolean(ticketShop && search.email)}>
             <div className="mb-6 flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h1 className="text-2xl font-semibold tracking-tight sm:text-[2rem]">
-                  {sections[section].label}
-                </h1>
-                {section === "overview" && (
-                  <p className="mt-1 text-sm text-muted-foreground">
-                    {shop?.name ??
-                      viewer.organizations.find((item) => item._id === organizationId)?.name}
-                  </p>
-                )}
-              </div>
+              <h1 className="text-2xl font-semibold tracking-tight sm:text-[2rem]">
+                {sections[section].label}
+              </h1>
               {section === "shopify" &&
                 shop &&
                 organizationId &&
@@ -378,12 +363,11 @@ function Dashboard() {
                 }
                 openEmail={openEmail}
               />
-            ) : shop ? (
+            ) : shop && section !== "inbox" && section !== "team" ? (
               <DashboardView
                 key={`${shop._id}:${section}`}
                 shopId={shop._id}
                 section={section}
-                shop={search.shop}
                 settings={search.settings}
                 onSettingsViewChange={(settings) =>
                   void navigate({ search: (previous) => ({ ...previous, settings }) })
@@ -472,7 +456,11 @@ function DashboardSidebar({
               tooltip="HandleFast"
               className="gap-2.5 hover:bg-transparent"
             >
-              <Link to="/dashboard" search={{ shop }} onClick={() => setOpenMobile(false)}>
+              <Link
+                to="/dashboard"
+                search={{ shop, inboxShop }}
+                onClick={() => setOpenMobile(false)}
+              >
                 <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground">
                   <Zap className="size-4 fill-current" aria-hidden="true" />
                 </span>
@@ -503,7 +491,7 @@ function DashboardSidebar({
                     >
                       <Link
                         to="/dashboard"
-                        search={{ view: view === "overview" ? undefined : view, shop, inboxShop }}
+                        search={{ view, shop, inboxShop }}
                         aria-current={view === section ? "page" : undefined}
                         onClick={() => setOpenMobile(false)}
                       >
@@ -541,14 +529,12 @@ function DashboardSidebar({
 function DashboardView({
   section,
   shopId,
-  shop,
   settings,
   onSettingsViewChange,
   openEmail,
 }: {
-  section: Section;
+  section: Exclude<Section, "inbox" | "team">;
   shopId: Id<"shops">;
-  shop?: string;
   settings?: SavSettingsView;
   onSettingsViewChange: (settings: SavSettingsView) => void;
   openEmail: (id: Id<"emailReceipts">) => void;
@@ -587,255 +573,7 @@ function DashboardView({
       return <DeliveryMonitoring shopId={shopId} />;
     case "shopify":
       return <ShopifySettings shopId={shopId} />;
-    default:
-      return <Overview shopId={shopId} shop={shop} openEmail={openEmail} />;
   }
-}
-
-function Overview({
-  shopId,
-  shop,
-  openEmail,
-}: {
-  shopId: Id<"shops">;
-  shop?: string;
-  openEmail: (id: Id<"emailReceipts">) => void;
-}) {
-  const [asOf] = useState(Date.now);
-  const counts = useQuery(api.humanReviews.overview, { shopId, asOf, ticketsOnly: true });
-  const inbox = useQuery(api.emailTriage.list, {
-    shopId,
-    bucket: "sav",
-    ticketsOnly: true,
-    asOf,
-    paginationOpts: { numItems: 5, cursor: null },
-  });
-  const mail = useQuery(api.emailInbox.connection, { shopId });
-  const commerce = useQuery(api.shopifyConnection.status, { shopId });
-  const reply = useQuery(api.automaticReplySettings.get, { shopId });
-  const delivery = useQuery(api.deliveryMonitoring.get, { shopId });
-  const emailStatus = mail
-    ? mail.enabled
-      ? mail.verified
-        ? "Vérifiée"
-        : "À vérifier"
-      : mail.address
-        ? "En pause"
-        : "À connecter"
-    : "…";
-  const shopifyStatus = commerce
-    ? commerce.connected
-      ? commerce.error
-        ? "À vérifier"
-        : "Connecté"
-      : "À connecter"
-    : "…";
-  const automations = [
-    {
-      view: "playbook" as const,
-      settings: "sending" as const,
-      icon: Bot,
-      label: "Réponses automatiques",
-      status: reply
-        ? reply.approvalRequired
-          ? "Validation manuelle"
-          : reply.enabled && reply.configured
-            ? "Actives"
-            : reply.enabled
-              ? "À configurer"
-              : "En pause"
-        : "…",
-    },
-    {
-      view: "deliveries" as const,
-      settings: undefined,
-      icon: Truck,
-      label: "Retards de livraison",
-      status: delivery
-        ? delivery.config?.mode === "live"
-          ? delivery.approvalRequired
-            ? "Validation manuelle"
-            : "Actifs"
-          : delivery.config?.mode === "simulation"
-            ? "Simulation"
-            : delivery.config?.mode === "off"
-              ? "En pause"
-              : "À configurer"
-        : "…",
-    },
-  ];
-  return (
-    <div className="space-y-6">
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        {[
-          {
-            label: "À traiter",
-            value: counts ? `${counts.open}${counts.openMore ? "+" : ""}` : null,
-            icon: ListChecks,
-            view: "inbox" as const,
-            tone: "bg-primary/10 text-primary",
-          },
-          {
-            label: "En cours",
-            value: counts ? `${counts.inProgress}${counts.inProgressMore ? "+" : ""}` : null,
-            icon: Clock3,
-            view: "inbox" as const,
-            tone: "bg-amber-50 text-amber-800",
-          },
-          {
-            label: "En attente du client",
-            value: counts ? `${counts.waiting}${counts.waitingMore ? "+" : ""}` : null,
-            icon: Clock3,
-            view: "inbox" as const,
-            tone: "bg-sky-50 text-sky-800",
-          },
-          {
-            label: "Réception email",
-            value: mail ? emailStatus : null,
-            icon: Mail,
-            view: "playbook" as const,
-            settings: "receiving" as const,
-            tone: "bg-sky-50 text-sky-800",
-          },
-          {
-            label: "Shopify",
-            value: commerce ? shopifyStatus : null,
-            icon: ShoppingBag,
-            view: "shopify" as const,
-            tone: "bg-emerald-50 text-emerald-800",
-          },
-        ].map(({ icon: Icon, ...metric }) => (
-          <Link
-            key={metric.label}
-            to="/dashboard"
-            search={{
-              view: metric.view,
-              shop,
-              settings: metric.settings,
-              review:
-                metric.label === "En cours"
-                  ? "in_progress"
-                  : metric.label === "En attente du client"
-                    ? "waiting_customer"
-                    : undefined,
-            }}
-            className="group min-w-0 rounded-xl outline-offset-2"
-          >
-            <Card className="gap-0 py-0 transition-colors group-hover:border-primary/45">
-              <CardContent className="px-4 py-4 sm:px-5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className={`grid size-9 place-items-center rounded-lg ${metric.tone}`}>
-                    <Icon className="size-4" aria-hidden="true" />
-                  </span>
-                  <ArrowUpRight
-                    className="size-4 text-muted-foreground group-hover:text-primary"
-                    aria-hidden="true"
-                  />
-                </div>
-                <p className="mb-1 mt-3 text-sm text-muted-foreground">{metric.label}</p>
-                {metric.value === null ? (
-                  <Skeleton className="h-7 w-20" />
-                ) : (
-                  <p className="truncate text-xl font-semibold tracking-tight">{metric.value}</p>
-                )}
-              </CardContent>
-            </Card>
-          </Link>
-        ))}
-      </div>
-      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
-        <Card className="min-w-0 gap-0 py-0">
-          <CardHeader className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-4 sm:px-5">
-            <h2 className="font-semibold">Derniers tickets SAV</h2>
-            <Button asChild variant="ghost" size="sm">
-              <Link to="/dashboard" search={{ view: "inbox", shop, review: "all" }}>
-                Voir tous les tickets <ChevronRight />
-              </Link>
-            </Button>
-          </CardHeader>
-          <CardContent className="px-0">
-            {!inbox ? (
-              <div className="space-y-3 p-5">
-                <Skeleton className="h-8 w-full" />
-                <Skeleton className="h-8 w-4/5" />
-              </div>
-            ) : inbox.page.length ? (
-              <ul className="divide-y">
-                {inbox.page.map((item) => (
-                  <li key={item.conversationId ?? item.id}>
-                    <button
-                      type="button"
-                      onClick={() => openEmail(item.id)}
-                      className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-muted/45 focus-visible:bg-muted sm:px-5"
-                    >
-                      <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
-                        <Mail className="size-4" aria-hidden="true" />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-medium">{item.subject}</span>
-                        <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                          {item.from}
-                        </span>
-                      </span>
-                      <time
-                        className="shrink-0 text-xs text-muted-foreground"
-                        dateTime={new Date(item.receivedAt).toISOString()}
-                      >
-                        {new Date(item.receivedAt).toLocaleDateString("fr-FR", {
-                          day: "numeric",
-                          month: "short",
-                        })}
-                      </time>
-                      <ChevronRight
-                        className="size-4 shrink-0 text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="px-5 py-9 text-center text-sm text-muted-foreground">
-                Aucun email SAV pour le moment.
-              </p>
-            )}
-          </CardContent>
-        </Card>
-        <Card className="gap-0 py-0">
-          <CardHeader className="border-b px-4 py-4 sm:px-5">
-            <h2 className="font-semibold">Automatisations</h2>
-          </CardHeader>
-          <CardContent className="px-0">
-            <ul className="divide-y">
-              {automations.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <li key={item.view}>
-                    <Link
-                      to="/dashboard"
-                      search={{ view: item.view, shop, settings: item.settings }}
-                      className="flex items-center gap-3 px-4 py-4 hover:bg-muted/45 sm:px-5"
-                    >
-                      <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
-                        <Icon className="size-4" aria-hidden="true" />
-                      </span>
-                      <span className="min-w-0 flex-1 text-sm font-medium">{item.label}</span>
-                      <Badge variant="secondary" className="shrink-0">
-                        {["Actifs", "Actives"].includes(item.status) && (
-                          <CircleCheck aria-hidden="true" />
-                        )}
-                        {item.status}
-                      </Badge>
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
-          </CardContent>
-        </Card>
-      </div>
-    </div>
-  );
 }
 
 async function signOut() {
