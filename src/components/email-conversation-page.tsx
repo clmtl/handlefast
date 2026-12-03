@@ -182,7 +182,7 @@ export function EmailConversationPage({
               aria-label="Informations sur la conversation"
             >
               <SavTicketWorkflow
-                key={incoming.receiptId}
+                key={`workflow-${incoming.receiptId}`}
                 receiptId={incoming.receiptId}
                 settled={
                   incoming.ticketStatus === "resolved" ||
@@ -191,7 +191,7 @@ export function EmailConversationPage({
               />
               {classificationReceiptId && (
                 <EmailClassification
-                  key={classificationReceiptId}
+                  key={`classification-${classificationReceiptId}`}
                   receiptId={classificationReceiptId}
                 />
               )}
