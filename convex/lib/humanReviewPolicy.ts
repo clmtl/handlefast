@@ -8,16 +8,26 @@ export const REVIEW_VERSION = 4;
 export const REVIEW_TIMEOUT = 120_000;
 export const reviewStatuses = {
   open: "À traiter",
-  in_progress: "En cours",
   waiting_customer: "En attente du client",
   resolved: "Traité",
 } as const;
 export const reviewStatus = v.union(
   v.literal("open"),
-  v.literal("in_progress"),
   v.literal("waiting_customer"),
   v.literal("resolved"),
 );
+// Keep existing Convex records readable while the status migration runs.
+export const storedReviewStatus = v.union(reviewStatus, v.literal("in_progress"));
+export type ReviewStatus = Infer<typeof reviewStatus>;
+
+export function normalizeReviewStatus(status: typeof storedReviewStatus.type): ReviewStatus;
+export function normalizeReviewStatus(
+  status: typeof storedReviewStatus.type | undefined,
+): ReviewStatus | undefined;
+export function normalizeReviewStatus(status: typeof storedReviewStatus.type | undefined) {
+  return status === "in_progress" ? "open" : status;
+}
+
 export const blockReasons = {
   automatic_rule: "Une règle autorise une réponse automatique si le contenu le permet.",
   automatic_unavailable: "La réponse automatique nécessite une vérification humaine.",
@@ -60,23 +70,17 @@ export const nextAction = v.union(
   v.literal("wait_customer"),
   v.literal("resolve"),
 );
-export const postReplyStatus = v.union(
-  v.literal("waiting_customer"),
-  v.literal("in_progress"),
-  v.literal("resolved"),
-);
 export const recommendationValidator = v.object({
   action: nextAction,
   stepId: v.optional(v.string()),
-  afterReply: v.optional(postReplyStatus),
+  afterReply: v.optional(storedReviewStatus),
 });
 export type Recommendation = Infer<typeof recommendationValidator>;
-export type PostReplyStatus = Infer<typeof postReplyStatus>;
 
 export function suggestedStatus(action: Recommendation["action"] | undefined) {
   switch (action) {
     case "team":
-      return "in_progress";
+      return "open";
     case "wait_customer":
       return "waiting_customer";
     case "resolve":
@@ -102,7 +106,8 @@ export const proposalValidator = v.object({
 });
 export type Proposal = Infer<typeof proposalValidator>;
 export const humanReviewValidator = v.object({
-  status: reviewStatus,
+  status: storedReviewStatus,
+  requiresTeamAction: v.optional(v.boolean()),
   reason: blockReason,
   createdAt: v.number(),
   updatedAt: v.number(),
@@ -169,7 +174,7 @@ Détecte la langue du dernier texte rédigé par le client, en ignorant les cita
 Sépare ce que le client affirme des faits réellement présents dans cachedOrder. N’invente jamais de commande, de suivi, de politique commerciale, de délai de livraison, de droit à remboursement ou d’action effectuée.
 Analyse les messages dans l’ordre et distingue la dernière demande du client des réponses déjà envoyées. Propose la prochaine action : reply (une réponse est utile maintenant), team (attendre une vérification ou une action de l’équipe, du transporteur ou du fournisseur), wait_customer (nous avons déjà demandé quelque chose au client et sa réponse manque), resolve (le dernier message du client confirme clairement que l’ensemble de la demande est réglé, sans nouvelle demande ni action encore due de la boutique). Un nouveau message qui apporte l’information attendue met fin à l’attente correspondante. Sur un ticket qui attend le fournisseur, ne classe pas l’attente comme côté client et ne renvoie pas le même message.
 Si playbook.selectedStep est présent, suis cette étape validée pour le message actuel, sauf si l’historique prouve qu’une nouvelle réponse ferait double emploi. Sinon, appuie-toi sur previousStep et choisis le couple procedureId et stepId le plus pertinent dans playbook.candidates. Utilise les identifiants exacts et retourne null si aucune étape ne convient. Une étape peut être proposée à l’équipe même si elle nécessite une action réelle préalable. Laisse le brouillon vide pour une étape exigeant une confirmation sans verifiedAction, ainsi que pour wait_customer, team et resolve. Si l’étape « investigate » a été sélectionnée, un simple message d’attente sans prétendre avoir ouvert la recherche est permis.
-Pour reply, indique afterReply : waiting_customer si le brouillon demande une réponse pour avancer, in_progress si l’équipe doit encore agir ou si la situation reste ouverte, resolved si le brouillon termine clairement la demande. Pour les autres actions, retourne afterReply null. Ne choisis jamais resolved sur la seule foi d’un statut de commande.
+Pour reply, indique afterReply : waiting_customer si le brouillon demande une réponse pour avancer, open si l’équipe doit encore agir ou si la situation reste ouverte, resolved si le brouillon termine clairement la demande. Pour les autres actions, retourne afterReply null. Ne choisis jamais resolved sur la seule foi d’un statut de commande.
 Détermine d’abord ce qui est dû au client, à partir de la procédure, des règles de la boutique et des faits vérifiés. Si un remboursement est obligatoire, si c’est le seul recours prévu dans ce cas ou si la boutique s’y est déjà engagée, recommande de le traiter sans tenter de le remplacer par une offre. Suis immédiatement le parcours de retour applicable si le client l’a confirmé ou a refusé les alternatives. Si les conditions qui rendent le remboursement obligatoire sont incertaines, indique ce que l’équipe doit vérifier, sans annoncer un refus au client.
 Parmi les solutions autorisées, disponibles et adaptées au choix du client, recommande celle dont le coût net pour la boutique est le plus faible en tenant compte des montants connus, du coût du renvoi ou du retour et d’une prise en charge fournisseur confirmée. Lorsque plusieurs options conviennent et que leurs coûts sont inconnus, privilégie une solution sans remboursement facultatif, par exemple un échange, un renvoi ou un avoir autorisé selon le cas. Explique à l’équipe les coûts ou disponibilités déterminants à vérifier, sans les inventer. N’offre pas spontanément de remboursement ni de geste financier si une solution adaptée et moins coûteuse suffit. Ne substitue jamais un avoir, un échange ou un renvoi sans l’accord du client quand il est requis. Respecte les alternatives et leur ordre configurés ; si returnFlow vaut direct, ne propose pas d’alternative.
 Réécris le modèle avec les faits connus, le ton réglé et le contexte, sans copier mot à mot ni laisser de variables. Utilise uniquement les politiques réellement configurées. Garde le raisonnement économique, les coordonnées du fournisseur et de la logistique pour solutionEnFrancais.

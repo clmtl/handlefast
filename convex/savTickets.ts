@@ -1,7 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { type PostReplyStatus, reviewStatuses } from "./lib/humanReviewPolicy";
+import { type ReviewStatus, reviewStatuses } from "./lib/humanReviewPolicy";
 import { humanActor, recordTicketActivity } from "./lib/ticketActivity";
 
 export async function latestSavReceipt(
@@ -42,11 +42,19 @@ export async function refreshTicket(
   if (previous?.ticketVisible) await ctx.db.patch(previous._id, { ticketVisible: false });
   if (latest && !latest.ticketVisible) await ctx.db.patch(latest._id, { ticketVisible: true });
 
-  if (latest && latest._id === followUpId && previous?.humanReview?.status === "in_progress") {
-    const { createdAt, updatedBy, reason } = previous.humanReview;
+  const previousReview = previous?.humanReview;
+  if (
+    latest &&
+    latest._id === followUpId &&
+    previousReview &&
+    (previousReview.status === "in_progress" ||
+      (previousReview.status === "open" && previousReview.requiresTeamAction))
+  ) {
+    const { createdAt, updatedBy, reason } = previousReview;
     await ctx.db.patch(latest._id, {
       humanReview: {
-        status: "in_progress",
+        status: "open",
+        requiresTeamAction: true,
         reason,
         createdAt,
         updatedAt: Date.now(),
@@ -62,7 +70,7 @@ export async function refreshTicket(
 export async function markTicketAnswered(
   ctx: MutationCtx,
   receipt: Doc<"emailReceipts">,
-  status: PostReplyStatus = "waiting_customer",
+  status: ReviewStatus = "waiting_customer",
   approvedBy?: Id<"profiles">,
 ) {
   if (receipt.triage?.bucket !== "sav" || receipt.expiresAt <= Date.now()) return;
@@ -71,6 +79,7 @@ export async function markTicketAnswered(
   await ctx.db.patch(receipt._id, {
     humanReview: {
       status,
+      requiresTeamAction: status === "open" ? true : undefined,
       reason: review?.reason ?? "auto_reply_disabled",
       createdAt: review?.createdAt ?? now,
       updatedAt: now,
@@ -86,6 +95,59 @@ export async function markTicketAnswered(
       reviewStatuses[status],
     );
 }
+
+export const migrateInProgress = internalMutation({
+  args: {
+    table: v.union(v.literal("emailReceipts"), v.literal("automaticReplies")),
+    cursor: v.union(v.string(), v.null()),
+  },
+  returns: v.object({
+    nextCursor: v.union(v.string(), v.null()),
+    changed: v.number(),
+    ticketsMoved: v.number(),
+  }),
+  handler: async (ctx, { table, cursor }) => {
+    const pagination = { cursor, numItems: 150, maximumBytesRead: 2 * 1024 * 1024 };
+    let changed = 0;
+    let ticketsMoved = 0;
+    if (table === "automaticReplies") {
+      const page = await ctx.db.query(table).paginate(pagination);
+      for (const reply of page.page) {
+        if (reply.ticketStatusAfterReply !== "in_progress") continue;
+        await ctx.db.patch(reply._id, { ticketStatusAfterReply: "open" });
+        changed++;
+      }
+      return { nextCursor: page.isDone ? null : page.continueCursor, changed, ticketsMoved };
+    }
+    const now = Date.now();
+    const page = await ctx.db.query(table).paginate(pagination);
+    for (const receipt of page.page) {
+      const review = receipt.humanReview;
+      if (!review) continue;
+      const proposal = review.proposal;
+      const recommendation = proposal?.recommendation;
+      const migrateStatus = review.status === "in_progress";
+      const migrateAfterReply =
+        proposal !== undefined && recommendation?.afterReply === "in_progress";
+      if (!migrateStatus && !migrateAfterReply) continue;
+      await ctx.db.patch(receipt._id, {
+        humanReview: {
+          ...review,
+          ...(migrateStatus && { status: "open", requiresTeamAction: true }),
+          ...(migrateAfterReply && {
+            proposal: {
+              ...proposal,
+              recommendation: { ...recommendation, afterReply: "open" },
+            },
+          }),
+        },
+      });
+      if (migrateStatus && receipt.ticketVisible && receipt.expiresAt > now) ticketsMoved++;
+      changed++;
+    }
+    return { nextCursor: page.isDone ? null : page.continueCursor, changed, ticketsMoved };
+  },
+});
 
 export const backfill = internalMutation({
   args: { cursor: v.union(v.string(), v.null()) },

@@ -2,7 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   ArrowRight,
   Bot,
-  Clock3,
+  CircleCheck,
   Inbox,
   ListChecks,
   MessageCircle,
@@ -64,8 +64,8 @@ function Home() {
             <div className="grid gap-2 sm:grid-cols-3">
               {[
                 { label: "À traiter", icon: ListChecks },
-                { label: "En cours", icon: Clock3 },
                 { label: "En attente", icon: MessageCircle },
+                { label: "Traités", icon: CircleCheck },
               ].map(({ label, icon: Icon }) => (
                 <div
                   key={label}
