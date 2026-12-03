@@ -17,10 +17,11 @@ import {
   blockReason,
   hasAiDraftCandidate,
   humanReviewValidator,
-  type PostReplyStatus,
+  normalizeReviewStatus,
   proposalValidator,
   REVIEW_TIMEOUT,
   REVIEW_VERSION,
+  type ReviewStatus,
   reviewFallback,
   reviewStatus,
   reviewStatuses,
@@ -46,7 +47,7 @@ function blocksReview(reply: Doc<"automaticReplies"> | null, workflowRevision?: 
       !canFollowUp(reply, workflowRevision) &&
       !(
         reply.status === "sent" &&
-        (!reply.ticketStatusAfterReply || reply.ticketStatusAfterReply === "in_progress")
+        (normalizeReviewStatus(reply.ticketStatusAfterReply) ?? "open") === "open"
       ),
   );
 }
@@ -164,6 +165,7 @@ export const setStatus = mutation({
       humanReview: {
         ...receipt.humanReview,
         status,
+        requiresTeamAction: undefined,
         updatedAt: Date.now(),
         updatedBy: profile._id,
       },
@@ -280,7 +282,9 @@ export const get = query({
       stepRequiresConfirmation: reply.stepRequiresConfirmation,
       signatureName: shop.supportSignatureName ?? null,
       sendTarget: target ? { to: target.to, from: target.from } : null,
-      review: receipt.humanReview ?? null,
+      review: receipt.humanReview
+        ? { ...receipt.humanReview, status: normalizeReviewStatus(receipt.humanReview.status) }
+        : null,
       canManage: membership.role !== "viewer",
       stale: Boolean(
         receipt.humanReview?.proposal && receipt.humanReview.contextKey !== context.contextKey,
@@ -297,7 +301,7 @@ export const get = query({
 function reviewList(
   ctx: QueryCtx,
   shopId: Id<"shops">,
-  status: keyof typeof reviewStatuses,
+  status: ReviewStatus,
   ticketsOnly?: boolean,
 ) {
   const receipts = ctx.db.query("emailReceipts");
@@ -330,8 +334,8 @@ export const overview = query({
   handler: async (ctx, args) => {
     const { shopId, organizationId } = await requireInboxScope(ctx, args);
     const now = Math.max(args.asOf, Date.now());
-    const [open, progress, waiting] = await Promise.all(
-      (["open", "in_progress", "waiting_customer"] as const).map((status) =>
+    const [open, waiting] = await Promise.all(
+      (["open", "waiting_customer"] as const).map((status) =>
         (shopId
           ? reviewList(ctx, shopId, status, args.ticketsOnly)
           : ctx.db
@@ -347,14 +351,14 @@ export const overview = query({
       ),
     );
     const countOpen = open.filter((r) => r.expiresAt > now).length,
-      countProgress = progress.filter((r) => r.expiresAt > now).length,
       countWaiting = waiting.filter((r) => r.expiresAt > now).length;
     return {
       open: Math.min(50, countOpen),
-      inProgress: Math.min(50, countProgress),
       waiting: Math.min(50, countWaiting),
       openMore: countOpen > 50,
-      inProgressMore: countProgress > 50,
+      // Older open dashboards still read these fields.
+      inProgress: 0,
+      inProgressMore: false,
       waitingMore: countWaiting > 50,
     };
   },
@@ -466,7 +470,7 @@ async function saveProposal(
   proposal: InferProposal,
   contextKey: string,
   draftLocale?: string,
-  automaticStatus?: PostReplyStatus,
+  automaticStatus?: ReviewStatus,
 ) {
   const review = receipt.humanReview;
   if (!review) return;
@@ -476,6 +480,7 @@ async function saveProposal(
       ...rest,
       ...(automaticStatus && {
         status: automaticStatus,
+        requiresTeamAction: automaticStatus === "open" ? true : undefined,
         updatedAt: Date.now(),
         updatedBy: undefined,
       }),
@@ -520,7 +525,7 @@ export const complete = internalMutation({
             stepId: validStep ? step?.id : undefined,
             afterReply:
               proposal.recommendation.action === "reply"
-                ? proposal.recommendation.afterReply
+                ? normalizeReviewStatus(proposal.recommendation.afterReply)
                 : undefined,
           }
         : undefined;
@@ -536,10 +541,10 @@ export const complete = internalMutation({
       currentContext &&
       conversation?.ticketReceiptId === receiptId &&
       review.status !== "resolved" &&
-      review.status !== nextStatus &&
+      (review.status !== nextStatus || (nextStatus === "open" && !review.requiresTeamAction)) &&
       !(review.updatedBy && review.updatedAt > job.requestedAt) &&
       !blocksReview(context.automatic, context.workflowRevision) &&
-      (nextStatus === "in_progress" ||
+      (nextStatus === "open" ||
         (context.hasOutbound &&
           (!proposal.recommendation?.stepId || (validStep && selected?.id === step?.id)) &&
           !review.editedDraft?.trim() &&
@@ -599,13 +604,14 @@ export const complete = internalMutation({
               : "open",
         updatedAt: Date.now(),
       });
-      await recordTicketActivity(
-        ctx,
-        receipt,
-        "status_changed",
-        aiActor,
-        reviewStatuses[automaticStatus],
-      );
+      if (normalizeReviewStatus(review.status) !== automaticStatus)
+        await recordTicketActivity(
+          ctx,
+          receipt,
+          "status_changed",
+          aiActor,
+          reviewStatuses[automaticStatus],
+        );
     }
     return null;
   },

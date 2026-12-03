@@ -238,6 +238,7 @@ export const commit = internalMutation({
         if (
           prior?.source !== undefined &&
           prior.humanReview?.status === "open" &&
+          !prior.humanReview.requiresTeamAction &&
           !prior.humanReview.updatedBy
         )
           await ctx.db.patch(prior._id, {

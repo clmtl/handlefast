@@ -23,7 +23,7 @@ import {
 } from "./lib/automaticReplyPolicy";
 import { emailOrderReferences } from "./lib/commerceModel";
 import { humanReviewContext, reviewReplyContext } from "./lib/humanReviewContext";
-import { postReplyStatus } from "./lib/humanReviewPolicy";
+import { normalizeReviewStatus, storedReviewStatus } from "./lib/humanReviewPolicy";
 import { replyAlias } from "./lib/inboundEmailRoutes";
 import { manualReplyTarget } from "./lib/manualReply";
 import { writeSavStep } from "./lib/savTicketWorkflow";
@@ -88,6 +88,7 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     receipt.humanReview &&
     (receipt.humanReview.editedDraft !== undefined ||
       receipt.humanReview.updatedBy ||
+      receipt.humanReview.requiresTeamAction ||
       receipt.humanReview.status !== "open")
   )
     return { blocked: "human_takeover" } as const;
@@ -258,7 +259,7 @@ export const approveManual = mutation({
     to: v.string(),
     from: v.string(),
     workflowRevision: v.optional(v.number()),
-    ticketStatusAfterReply: v.optional(postReplyStatus),
+    ticketStatusAfterReply: v.optional(storedReviewStatus),
     expectedReply: v.optional(
       v.object({ generatedAt: v.optional(v.number()), draftUpdatedAt: v.optional(v.number()) }),
     ),
@@ -366,7 +367,7 @@ export const approveManual = mutation({
             reply.proposal?.recommendation?.afterReply,
             reply.suggestedDraft,
           )
-        : ticketStatusAfterReply,
+        : normalizeReviewStatus(ticketStatusAfterReply),
       status: "ready" as const,
       revision: 0,
       createdAt: now,
@@ -677,6 +678,7 @@ export const sent = internalMutation({
       token: undefined,
       reason: undefined,
     });
+    const ticketStatus = normalizeReviewStatus(row.ticketStatusAfterReply) ?? "waiting_customer";
     const receipt = await ctx.db.get(row.receiptId);
     if (receipt) {
       await recordTicketActivity(
@@ -687,7 +689,7 @@ export const sent = internalMutation({
         row.generatedDraft ? "À partir d’un brouillon de l’IA" : undefined,
         row._id,
       );
-      await markTicketAnswered(ctx, receipt, row.ticketStatusAfterReply, row.approvedBy);
+      await markTicketAnswered(ctx, receipt, ticketStatus, row.approvedBy);
     }
     const conversation = await ctx.db.get(row.conversationId);
     if (
@@ -695,14 +697,9 @@ export const sent = internalMutation({
       (!conversation.ticketReceiptId || conversation.ticketReceiptId === row.receiptId)
     ) {
       const status =
-        row.ticketStatusAfterReply === "resolved"
-          ? "closed"
-          : row.ticketStatusAfterReply === "in_progress"
-            ? "open"
-            : "pending";
+        ticketStatus === "resolved" ? "closed" : ticketStatus === "open" ? "open" : "pending";
       await ctx.db.patch(conversation._id, { status, updatedAt: Date.now() });
-      if (row.ticketStatusAfterReply === "in_progress")
-        await ensureHumanReview(ctx, row.receiptId, true);
+      if (ticketStatus === "open") await ensureHumanReview(ctx, row.receiptId, true);
     }
     return null;
   },

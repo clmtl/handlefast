@@ -270,8 +270,10 @@ export const setStep = mutation({
       await ctx.db.patch(receiptId, {
         humanReview: {
           ...currentReview,
-          status:
-            currentReview.status === "waiting_customer" ? "in_progress" : currentReview.status,
+          ...(currentReview.status === "waiting_customer" && {
+            status: "open",
+            requiresTeamAction: true,
+          }),
           updatedAt: Date.now(),
           updatedBy: data.auth.profile._id,
           contextKey: useExistingDraft

@@ -636,7 +636,7 @@ test("read/write operations enforce auth, tenant isolation and roles", async () 
   await f.t.run((ctx) => ctx.db.patch(membership._id, { role: "agent" }));
   await f.shop.client.mutation(api.humanReviews.setStatus, {
     receiptId: f.receiptId,
-    status: "in_progress",
+    status: "waiting_customer",
   });
   expect((await current(f))?.humanReview?.updatedBy).toBe(f.shop.profileId);
   await expect(
@@ -664,11 +664,11 @@ test("pagination filters status before page limits; counters are capped and expi
   ).toMatchObject({ open: 50, openMore: true });
   await f.shop.client.mutation(api.humanReviews.setStatus, {
     receiptId: f.receiptId,
-    status: "in_progress",
+    status: "waiting_customer",
   });
   const page = await f.shop.client.query(api.humanReviews.list, {
     shopId: f.shop.shopId,
-    status: "in_progress",
+    status: "waiting_customer",
     asOf: Date.now(),
     paginationOpts: { cursor: null, numItems: 1 },
   });
@@ -680,6 +680,46 @@ test("pagination filters status before page limits; counters are capped and expi
   ).rejects.toThrow("EmailUnavailable");
   await f.t.mutation(internal.emailRetention.expireReceipt, { receiptId: f.receiptId });
   expect(await current(f)).toBeNull();
+});
+
+test("migrates existing SAV tickets and their saved post-reply status without losing drafts", async () => {
+  const f = await fixture();
+  const original = (await current(f))?.humanReview;
+  if (!original) throw new Error("Missing review");
+  await f.t.run((ctx) =>
+    ctx.db.patch(f.receiptId, {
+      ticketVisible: true,
+      humanReview: {
+        ...original,
+        status: "in_progress",
+        editedDraft: "Brouillon sauvegardé.",
+        proposal: {
+          ...proposal,
+          recommendation: { action: "reply", afterReply: "in_progress" },
+        },
+      },
+    }),
+  );
+  const migrate = () =>
+    f.t.mutation(internal.savTickets.migrateInProgress, { table: "emailReceipts", cursor: null });
+  await expect(migrate()).resolves.toEqual({ nextCursor: null, changed: 1, ticketsMoved: 1 });
+  expect((await current(f))?.humanReview).toMatchObject({
+    ...original,
+    status: "open",
+    requiresTeamAction: true,
+    editedDraft: "Brouillon sauvegardé.",
+    proposal: { recommendation: { afterReply: "open" } },
+  });
+  const inbox = await f.shop.client.query(api.emailTriage.list, {
+    shopId: f.shop.shopId,
+    bucket: "sav",
+    ticketsOnly: true,
+    ticketStatus: "open",
+    asOf: Date.now(),
+    paginationOpts: { cursor: null, numItems: 10 },
+  });
+  expect(inbox.page.map(({ id }) => id)).toEqual([f.receiptId]);
+  await expect(migrate()).resolves.toEqual({ nextCursor: null, changed: 0, ticketsMoved: 0 });
 });
 
 test("reply context is bounded to the same sender and shop", async () => {
@@ -817,7 +857,10 @@ test("ticket activity distinguishes separate human accounts from AI and protects
   const receiptId = f.receiptId;
   await f.t.action(internal.humanReviewProcessing.process, { receiptId, token: f.token });
   vi.advanceTimersByTime(1);
-  await f.shop.client.mutation(api.humanReviews.setStatus, { receiptId, status: "in_progress" });
+  await f.shop.client.mutation(api.humanReviews.setStatus, {
+    receiptId,
+    status: "waiting_customer",
+  });
   vi.advanceTimersByTime(1);
   await colleague.client.mutation(api.humanReviews.saveDraft, {
     receiptId,
@@ -833,7 +876,11 @@ test("ticket activity distinguishes separate human accounts from AI and protects
   ).toMatchObject([
     { action: "status_changed", actor: { type: "human", name: "Nico" }, detail: "Traité" },
     { action: "draft_edited", actor: { type: "human", name: "Nico" } },
-    { action: "status_changed", actor: { type: "human", name: "Clément" }, detail: "En cours" },
+    {
+      action: "status_changed",
+      actor: { type: "human", name: "Clément" },
+      detail: "En attente du client",
+    },
     { action: "draft_generated", actor: { type: "ai" } },
   ]);
   await expect(outsider.client.query(api.ticketActivity.list, { receiptId })).rejects.toThrow(

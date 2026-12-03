@@ -12,7 +12,12 @@ import {
   priorityValidator,
 } from "./lib/emailClassificationPolicy";
 import { TRIAGE_VERSION, triageBucket } from "./lib/emailTriagePolicy";
-import { hasAiDraftCandidate, reviewStatus } from "./lib/humanReviewPolicy";
+import {
+  hasAiDraftCandidate,
+  normalizeReviewStatus,
+  reviewStatus,
+  storedReviewStatus,
+} from "./lib/humanReviewPolicy";
 import {
   attribute,
   attribution,
@@ -79,7 +84,7 @@ const inboxFilters = {
   bucket: triageBucket,
   category: v.optional(categoryValidator),
   priority: v.optional(priorityValidator),
-  ticketStatus: v.optional(reviewStatus),
+  ticketStatus: v.optional(storedReviewStatus),
 };
 
 function organizationInbox(
@@ -254,7 +259,8 @@ export const list = query({
             : undefined,
         receivedAt: receipt.receivedAt,
         classification: bucket === "sav" ? (receipt.classification ?? null) : null,
-        ticketStatus: bucket === "sav" ? receipt.humanReview?.status : undefined,
+        ticketStatus:
+          bucket === "sav" ? normalizeReviewStatus(receipt.humanReview?.status) : undefined,
         draftCandidate:
           ticketStatus === "open" && bucket === "sav"
             ? hasAiDraftCandidate(receipt.humanReview)

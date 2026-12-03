@@ -503,6 +503,32 @@ test("owner approval is required even for queued automatic replies in test mode"
   expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: queued._id })).toBeNull();
 });
 
+test("migrating a ticket to open does not release a queued automatic reply", async () => {
+  const f = await fixture();
+  const queued = await ready(f);
+  const now = Date.now();
+  await f.t.run((ctx) =>
+    ctx.db.patch(f.receiptId, {
+      humanReview: {
+        status: "in_progress",
+        reason: "no_authorized_rule",
+        createdAt: now,
+        updatedAt: now,
+      },
+    }),
+  );
+  await f.t.mutation(internal.savTickets.migrateInProgress, {
+    table: "emailReceipts",
+    cursor: null,
+  });
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: queued._id })).toBeNull();
+  expect(await row(f)).toMatchObject({
+    status: "cancelled",
+    attempts: 0,
+    reason: "human_takeover",
+  });
+});
+
 test("a queued reply cannot send from an old HandleFast address or a revoked shop address", async () => {
   const f = await fixture();
   const queued = await ready(f);
@@ -1166,20 +1192,30 @@ test("the approved post-send status keeps a supplier investigation assigned to t
     receiptId: f.receiptId,
     ...review.sendTarget,
     text: "Nous vérifions actuellement auprès du transporteur.",
-    ticketStatusAfterReply: "in_progress",
+    ticketStatusAfterReply: "open",
   });
   const queued = await row(f);
   if (!queued) throw new Error("Missing queued reply");
+  expect(queued.ticketStatusAfterReply).toBe("open");
+  await f.t.run((ctx) => ctx.db.patch(queued._id, { ticketStatusAfterReply: "in_progress" }));
+  await expect(
+    f.t.mutation(internal.savTickets.migrateInProgress, {
+      table: "automaticReplies",
+      cursor: null,
+    }),
+  ).resolves.toEqual({ nextCursor: null, changed: 1, ticketsMoved: 0 });
+  expect((await row(f))?.ticketStatusAfterReply).toBe("open");
   const input = await f.t.mutation(internal.automaticReplies.claimSend, { id: queued._id });
   if (!input) throw new Error("Missing send claim");
-  expect((await receipt(f))?.humanReview?.status).not.toBe("in_progress");
+  expect((await receipt(f))?.humanReview?.requiresTeamAction).toBeUndefined();
   await f.t.mutation(internal.automaticReplies.sent, {
     id: queued._id,
     token: input.token,
     providerId: "accepted",
   });
   expect((await receipt(f))?.humanReview).toMatchObject({
-    status: "in_progress",
+    status: "open",
+    requiresTeamAction: true,
     job: expect.any(Object),
   });
   expect(

@@ -77,15 +77,7 @@ const groups: { label: string; items: Section[] }[] = [
   { label: "Paramètres", items: ["playbook", "team"] },
   { label: "Connexions", items: ["shopify"] },
 ];
-const inboxViews: InboxView[] = [
-  "open",
-  "in_progress",
-  "waiting_customer",
-  "resolved",
-  "all",
-  "review",
-  "other",
-];
+const inboxViews: InboxView[] = ["open", "waiting_customer", "resolved", "all", "review", "other"];
 const savSettings = {
   process: { label: "Process et modèles", icon: ListChecks },
   receiving: { label: "Réception email", icon: Mail },
@@ -128,7 +120,8 @@ export const Route = createFileRoute("/dashboard")({
       typeof search.ticketShop === "string" && /^[a-z0-9]{32}$/.test(search.ticketShop)
         ? search.ticketShop
         : undefined,
-    review: inboxViews.find((view) => search.review === view),
+    review:
+      search.review === "in_progress" ? "open" : inboxViews.find((view) => search.review === view),
     settings:
       search.view === "email"
         ? "receiving"
