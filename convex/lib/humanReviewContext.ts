@@ -318,7 +318,6 @@ export async function humanReviewContext(
   return {
     automatic,
     conversation,
-    hasOutbound: history.some((entry) => entry.direction === "outbound" && entry.text.trim()),
     prompt,
     automaticPrompt: JSON.stringify({
       email: input.email,

@@ -33,13 +33,14 @@ export const timeline = query({
       actor: v.optional(attribution),
       generatedDraft: v.optional(v.boolean()),
       ticketStatus: v.optional(reviewStatus),
+      canResolve: v.optional(v.boolean()),
     }),
   ),
   handler: async (ctx, { receiptId, includeOlder, shopId }) => {
     const receipt = await ctx.db.get(receiptId);
     const now = Date.now();
     if (!receipt || receipt.expiresAt <= now || (shopId && receipt.shopId !== shopId)) return [];
-    await requireShopMembership(ctx, receipt.shopId);
+    const { membership } = await requireShopMembership(ctx, receipt.shopId);
     const message = await ctx.db
       .query("supportMessages")
       .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
@@ -92,6 +93,14 @@ export const timeline = query({
           latestInbound?._id === item._id && latestReceipt?.triage?.bucket === "sav"
             ? normalizeReviewStatus(latestReceipt.humanReview?.status)
             : undefined,
+        canResolve:
+          (latestInbound?._id === item._id &&
+            latestReceipt?.triage?.bucket === "sav" &&
+            latestReceipt.status === "processed" &&
+            latestReceipt.ticketVisible !== false &&
+            latestReceipt.humanReview?.status !== "resolved" &&
+            membership.role !== "viewer") ||
+          undefined,
       }));
     const sent = await Promise.all(
       replies.map(async (reply) => {
@@ -110,6 +119,7 @@ export const timeline = query({
           actor: await attribute(ctx, receipt.organizationId, replyActor(reply)),
           generatedDraft: reply.generatedDraft,
           ticketStatus: undefined,
+          canResolve: undefined,
         };
       }),
     );

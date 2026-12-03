@@ -1,7 +1,7 @@
 import { type Infer, v } from "convex/values";
 import { type Category, categoryValidator, priorityValidator } from "./emailClassificationPolicy";
 import { translation } from "./emailTranslationPolicy";
-import { normalizeReviewStatus, type ReviewStatus, storedReviewStatus } from "./humanReviewPolicy";
+import { storedReviewStatus } from "./humanReviewPolicy";
 
 export const AUTO_REPLY_MODEL = "gpt-6-luna";
 export const AUTO_REPLY_WINDOW = 2 * 3600_000;
@@ -258,21 +258,6 @@ const copy = {
     },
   },
 };
-export function statusAfterManualReply(
-  text: string,
-  signatureName: string | null | undefined,
-  proposalDraft: string | undefined,
-  afterReply: typeof storedReviewStatus.type | undefined,
-  suggestedDraft: string | null,
-): ReviewStatus {
-  const body = signSupportReply(text, signatureName);
-  if (proposalDraft && body === signSupportReply(proposalDraft, signatureName))
-    return normalizeReviewStatus(afterReply) ?? "open";
-  if (suggestedDraft && body === signSupportReply(suggestedDraft, signatureName))
-    return "waiting_customer";
-  return "open";
-}
-
 export function supportSignature(shop: { name: string; supportSignatureName?: string }) {
   return (shop.supportSignatureName?.trim() || `SAV ${shop.name.trim()}`)
     .replace(/[\r\n]/g, " ")
