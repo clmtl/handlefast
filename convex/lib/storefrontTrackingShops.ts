@@ -23,6 +23,7 @@ export const storefrontTrackingShops = [
   {
     path: "/storefront/tracking/pluschwelt",
     domain: "dp2iki-0b.myshopify.com",
+    trackingUpdatePage: "/pages/sendungsverfolgung",
     origins: ["https://pluschwelt.com", "https://www.pluschwelt.com"],
     locale: "de",
   },
@@ -50,6 +51,7 @@ export const storefrontTrackingShops = [
   {
     path: "/storefront/tracking/montessori-co",
     domain: "myhhqu-yz.myshopify.com",
+    trackingUpdatePage: "/pages/sendungsverfolgung",
     origins: ["https://montessorico.com", "https://www.montessorico.com"],
     locale: "de",
   },
@@ -76,8 +78,7 @@ export function enabledTrackingDomains(setting: string | undefined) {
 }
 
 export function trackingUpdateShop(domain: string) {
-  const shop = storefrontTrackingShops.find((candidate) => candidate.domain === domain);
-  return shop && "trackingUpdatePage" in shop ? shop : null;
+  return storefrontTrackingShops.find((shop) => shop.domain === domain) ?? null;
 }
 
 export function shipmentTrackingUrl(domain: string, number: string) {
