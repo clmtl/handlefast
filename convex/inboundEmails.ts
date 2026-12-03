@@ -13,6 +13,7 @@ import {
   resolveInboundEmailRoute,
 } from "./lib/inboundEmailRoutes";
 import { shopifyContactAddress } from "./lib/shopifyContact";
+import { shopMailAddresses } from "./lib/shopMailboxes";
 import { aiActor, recordTicketActivity, triageLabels } from "./lib/ticketActivity";
 import { latestSavReceipt, refreshTicket } from "./savTickets";
 
@@ -294,6 +295,7 @@ export const ingestFromWorker = internalMutation({
       updatedAt: now,
     });
     const supportEmail = shop.supportEmail;
+    const addresses = shopMailAddresses(shop);
     // This confirms receipt on the route, never permission to send as the mailbox.
     if (
       supportEmail &&
@@ -303,7 +305,7 @@ export const ingestFromWorker = internalMutation({
       decision?.bucket !== "setup" &&
       normalizedFrom.address !== "forwarding-noreply@google.com" &&
       !suppressAutoResponse(args.headers) &&
-      args.to.some((to) => normalizeEmailAddress(to.address) === supportEmail)
+      [...args.to, ...args.cc].some((to) => addresses.includes(normalizeEmailAddress(to.address)))
     ) {
       await ctx.db.patch(route._id, { verifiedAt: now, verifiedSupportEmail: supportEmail });
     }

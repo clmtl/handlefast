@@ -4,6 +4,7 @@ import { action, env, internalQuery, mutation, query } from "./_generated/server
 import { assertCanManageOrganization, requireShopMembership } from "./lib/authorization";
 import { receiptDoc, receiptStatus } from "./lib/emailReceiptValidators";
 import { forwardingAddress } from "./lib/inboundEmailRoutes";
+import { gmailShopMailbox } from "./lib/shopMailboxes";
 import { verifiedShopSender } from "./lib/shopSender";
 
 function normalizeSupportEmail(supportEmail: string) {
@@ -25,6 +26,7 @@ export const connection = query({
     lastReceivedAt: v.union(v.number(), v.null()),
     canManage: v.boolean(),
     gmailClientId: v.optional(v.string()),
+    gmailMailbox: v.optional(v.string()),
     testSubject: v.union(v.string(), v.null()),
     testExpiresAt: v.union(v.number(), v.null()),
   }),
@@ -59,6 +61,10 @@ export const connection = query({
       gmailClientId:
         membership.role === "owner" || membership.role === "admin"
           ? env.GMAIL_OAUTH_CLIENT_ID
+          : undefined,
+      gmailMailbox:
+        membership.role === "owner" || membership.role === "admin"
+          ? gmailShopMailbox(shop._id)
           : undefined,
       testSubject: test ? `HandleFast test ${test._id}` : null,
       testExpiresAt: test?.expiresAt ?? null,
