@@ -126,11 +126,13 @@ export function OrderContext({
               {context.mode === "automatic"
                 ? context.matchedBy === "reference"
                   ? "Associée par numéro de commande"
-                  : context.matchedBy === "email"
-                    ? "Associée par adresse email"
-                    : context.matchedBy === "name"
-                      ? "Associée par nom"
-                      : "Associée automatiquement"
+                  : context.matchedBy === "tracking"
+                    ? "Associée par numéro de suivi"
+                    : context.matchedBy === "email"
+                      ? "Associée par adresse email"
+                      : context.matchedBy === "name"
+                        ? "Associée par nom"
+                        : "Associée automatiquement"
                 : "Association manuelle"}
             </p>
           </div>

@@ -198,6 +198,12 @@ export const savProcedures: Procedure[] = [
     categories: ["order_status", "delivery_issue"],
     steps: [
       reply(
+        "update",
+        "Renseigner le client sur le délai et le suivi",
+        "Rappeler le délai annoncé et transmettre le lien disponible. Dire si une date reste à confirmer et indiquer quand ou comment demander une vérification.",
+        "Bonjour [prénom], je comprends que cette attente vous inquiète. [Délai annoncé et lien de suivi disponible.] [Information connue sur la date et prochaine étape.]",
+      ),
+      reply(
         "shipped",
         "Commande expédiée",
         "Vérifier l’état de l’envoi, son lien de suivi et le délai estimatif de la boutique.",

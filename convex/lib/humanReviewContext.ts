@@ -9,10 +9,11 @@ import {
 } from "./automaticReplyPolicy";
 import { emailOrderReferences } from "./commerceModel";
 import { REVIEW_VERSION, type ReviewWarning, replyBlockReason } from "./humanReviewPolicy";
+import { carrierTrackingUrl, deliveryTimeframe, reportedTrackingNumber } from "./savDelivery";
 import { defaultSavProfile, effectiveSavProcedures, stepAvailable } from "./savPlaybook";
 import { shopifyContactAddress } from "./shopifyContact";
 import { shopLocale, supportedEmailLanguage } from "./shopLanguage";
-import { shipmentTrackingUrl } from "./storefrontTrackingShops";
+import { shipmentTrackingUrl, trackingUpdateShop } from "./storefrontTrackingShops";
 
 export async function humanReviewContext(
   ctx: MutationCtx | QueryCtx,
@@ -34,6 +35,43 @@ export async function humanReviewContext(
   const trackingUrls = shipments.map((shipment) =>
     shipmentTrackingUrl(cached?.domain ?? "", shipment.number),
   );
+  const isDeliveryRequest = ["order_status", "delivery_issue"].includes(
+    receipt.classification?.category ?? "",
+  );
+  const reportedNumber = isDeliveryRequest && message ? reportedTrackingNumber(message) : undefined;
+  const storefront = trackingUpdateShop(cached?.domain ?? "");
+  const reportedTrackingUrl = reportedNumber
+    ? shipmentTrackingUrl(cached?.domain ?? "", reportedNumber)
+    : null;
+  const promisedDelivery =
+    isDeliveryRequest && usable
+      ? await ctx.db
+          .query("delayNotices")
+          .withIndex("by_shopId_and_orderGid_and_trackingScenario_and_deliveryStage", (q) =>
+            q
+              .eq("shopId", receipt.shopId)
+              .eq("orderGid", usable.gid)
+              .eq("trackingScenario", undefined)
+              .eq("deliveryStage", undefined),
+          )
+          .unique()
+      : null;
+  const deadlineExceeded =
+    promisedDelivery?.promise && !promisedDelivery.estimated
+      ? Date.now() > promisedDelivery.deadlineAt
+      : null;
+  const verifiedTrackingLinks = trackingUrls.filter((url): url is string => Boolean(url));
+  const carrierLinks = reportedNumber
+    ? [carrierTrackingUrl(reportedNumber)]
+    : shipments.map((shipment) => carrierTrackingUrl(shipment.number));
+  const deliveryLinks =
+    [
+      reportedTrackingUrl ? [reportedTrackingUrl] : [],
+      verifiedTrackingLinks,
+      usable?.customerStatusUrl ? [usable.customerStatusUrl] : [],
+      carrierLinks,
+      storefront ? [new URL(storefront.trackingUpdatePage, storefront.origins[0]).href] : [],
+    ].find((links) => links.length) ?? [];
   const body = message?.text?.trim() || message?.html?.replace(/<[^>]*>/g, " ").trim() || "";
   const warnings: ReviewWarning[] = [];
   if (!usable)
@@ -248,6 +286,13 @@ export async function humanReviewContext(
     customerLocale,
     shopName: conversation ? ((await ctx.db.get(receipt.shopId))?.name ?? null) : null,
     playbook,
+    delivery: {
+      timeframe: deliveryTimeframe,
+      timeframePlaceholder: "{{DELIVERY_TIMEFRAME}}",
+      deadlineExceeded,
+      reportedNumber: reportedNumber ?? null,
+      linksPlaceholder: deliveryLinks.length ? "{{DELIVERY_LINKS}}" : null,
+    },
     history: history.map(({ id: _id, ...entry }) => entry),
     email: { subject: message?.subject?.slice(0, 500) ?? "", body: body.slice(0, 6000), previous },
     classification: receipt.classification
@@ -297,6 +342,7 @@ export async function humanReviewContext(
     classification: receipt.classification ?? null,
     classificationUpdatedAt: receipt.classificationUpdatedAt ?? null,
     reason,
+    delivery: [deadlineExceeded, reportedNumber ?? null, deliveryLinks],
     order: usable
       ? [usable._id, usable.sourceUpdatedAt, usable.generation, usable.customerStatusUrl ?? null]
       : null,
@@ -336,6 +382,8 @@ export async function humanReviewContext(
     orderStatusUrl: usable?.customerStatusUrl,
     trackingNumbers: shipments.map((shipment) => shipment.number),
     trackingUrls,
+    deliveryLinks,
+    reportedNumber,
     candidates,
     warnings,
     empty: !body,

@@ -15,6 +15,7 @@ import {
   shipmentFields,
 } from "./lib/commerceModel";
 import { ORDERS_QUERY, parseOrders, shopifyGraphql } from "./lib/commerceProviders";
+import { reportedTrackingNumber } from "./lib/savDelivery";
 import { humanActor, recordTicketActivity } from "./lib/ticketActivity";
 import { accessToken, persistOrder } from "./shopifySync";
 
@@ -60,7 +61,13 @@ export const forEmail = query({
       mode: v.union(v.literal("manual"), v.literal("automatic"), v.literal("none")),
       identityMatches: v.boolean(),
       unmatchedReference: v.union(v.string(), v.null()),
-      matchedBy: v.union(v.literal("reference"), v.literal("email"), v.literal("name"), v.null()),
+      matchedBy: v.union(
+        v.literal("reference"),
+        v.literal("tracking"),
+        v.literal("email"),
+        v.literal("name"),
+        v.null(),
+      ),
       shipments: v.array(shipmentDoc),
     }),
   ),
@@ -242,6 +249,47 @@ export const saveLookup = internalMutation({
   },
 });
 
+async function orderByTrackingNumber(
+  ctx: QueryCtx | MutationCtx,
+  connection: Doc<"shopifyConnections">,
+  number: string,
+  email: string,
+  cutoff: number,
+) {
+  const batches = await Promise.all(
+    [...new Set([number, number.toLowerCase()])].map((value) =>
+      ctx.db
+        .query("orderShipments")
+        .withIndex("by_connectionId_and_number", (q) =>
+          q.eq("connectionId", connection._id).eq("number", value),
+        )
+        .take(20),
+    ),
+  );
+  if (batches.some((batch) => batch.length === 20)) return null;
+  const orderIds = new Set(
+    batches
+      .flat()
+      .filter(
+        (shipment) =>
+          shipment.active &&
+          shipment.generation === connection.generation &&
+          shipment.shopId === connection.shopId,
+      )
+      .map((shipment) => shipment.orderId),
+  );
+  if (orderIds.size !== 1) return null;
+  const [orderId] = orderIds;
+  const order = await ctx.db.get(orderId);
+  return order?.shopId === connection.shopId &&
+    order.connectionId === connection._id &&
+    order.generation === connection.generation &&
+    order.placedAt > cutoff &&
+    normalizedEmail(order.email) === email
+    ? order
+    : null;
+}
+
 // Cache-only selection shared with the human-review assistant. Never calls a provider.
 export async function cachedOrderContext(
   ctx: QueryCtx | MutationCtx,
@@ -279,8 +327,9 @@ export async function cachedOrderContext(
   )
     selected = null;
   const references = emailOrderReferences(message);
+  const trackingNumber = reportedTrackingNumber(message);
   const cutoff = Date.now() - 365 * 86_400_000;
-  let matchedBy: "reference" | "email" | "name" | null = null;
+  let matchedBy: "reference" | "tracking" | "email" | "name" | null = null;
   if (!link && !proactive) {
     if (references.length === 1) {
       const reference = references[0];
@@ -308,6 +357,11 @@ export async function cachedOrderContext(
         selected = matches[0];
         matchedBy = "reference";
       }
+    } else if (!references.length && trackingNumber) {
+      selected = email
+        ? await orderByTrackingNumber(ctx, connection, trackingNumber, email, cutoff)
+        : null;
+      if (selected) matchedBy = "tracking";
     } else if (!references.length) {
       const recent = email ? orders.filter((order) => order.placedAt > cutoff) : [];
       if (recent.length === 1) {

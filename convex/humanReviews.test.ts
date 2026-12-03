@@ -320,6 +320,108 @@ test("a tracking draft that quotes a parcel number also includes the verified st
   );
 });
 
+test("a contact form tracking number identifies the order and adds the common delays and direct link", async () => {
+  const f = await fixture(
+    "sav",
+    true,
+    "Corps :\nBonjour, je suis surprise du délai. Voici mon numéro de suivi : YT1234567890\nPouvez-vous me donner une date de livraison ?",
+  );
+  const order = await seedOrder(f);
+  await f.t.run(async (ctx) => {
+    await ctx.db.patch(order.connectionId, { domain: "8vvazz-uj.myshopify.com" });
+    await ctx.db.patch(order.shipmentId, { number: "YT1234567890" });
+    const savedOrder = await ctx.db.get(order.orderId);
+    if (!savedOrder) throw new Error("Missing order");
+    const { _id, _creationTime, ...fields } = savedOrder;
+    await ctx.db.insert("shopifyOrders", {
+      ...fields,
+      gid: "gid://shopify/Order/2",
+      name: "#OTHER",
+    });
+    const message = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", f.receiptId))
+      .unique();
+    if (!message) throw new Error("Missing message");
+    await ctx.db.patch(message._id, {
+      subject: "Nouveau message de client",
+      from: { address: "mailer@shopify.com" },
+      replyTo: [{ address: "client@example.com" }],
+    });
+  });
+  const input = JSON.parse((await context(f)).prompt);
+  expect(input).toMatchObject({
+    cachedOrder: { name: "#SYNTHETIC1001" },
+    delivery: {
+      timeframe: { preparationAndDispatch: "1–3", transit: "7–12", total: "8–15" },
+      reportedNumber: "YT1234567890",
+      deadlineExceeded: null,
+    },
+  });
+  expect(
+    await f.shop.client.query(api.orderContext.forEmail, { receiptId: f.receiptId }),
+  ).toMatchObject({ matchedBy: "tracking", identityMatches: true });
+
+  model.mockResolvedValueOnce({
+    ...proposal,
+    procedureId: "order_tracking",
+    recommendation: { action: "reply", stepId: "update" },
+    draftReply:
+      "Je comprends votre attente. Je n’ai pas encore de date précise à vous communiquer.",
+  });
+  await f.t.action(internal.humanReviewProcessing.process, {
+    receiptId: f.receiptId,
+    token: f.token,
+  });
+  expect((await current(f))?.humanReview?.proposal?.draftReply).toBe(
+    "Je comprends votre attente. Je n’ai pas encore de date précise à vous communiquer.\n\n" +
+      "Le délai annoncé est de 8–15 jours ouvrés au total : 1–3 pour la préparation et l’expédition, puis 7–12 pour la livraison.\n\n" +
+      "https://la-combi-bebe.fr/pages/suivi-colis?nums=YT1234567890",
+  );
+});
+
+test("a reported tracking number preserves the storefront link without exposing a different customer's order", async () => {
+  const f = await fixture(
+    "sav",
+    true,
+    "¿Cuándo llegará mi pedido? Mi número de seguimiento es: YT1234567890",
+    "es",
+  );
+  const order = await seedOrder(f, "different@example.com");
+  await f.t.run(async (ctx) => {
+    await ctx.db.patch(order.connectionId, { domain: "1k6cdz-v0.myshopify.com" });
+    await ctx.db.patch(order.shipmentId, { number: "YT1234567890" });
+    const message = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", f.receiptId))
+      .unique();
+    if (!message) throw new Error("Missing message");
+    await ctx.db.patch(message._id, {
+      subject: "Fecha de entrega",
+    });
+  });
+  expect(JSON.parse((await context(f)).prompt)).toMatchObject({
+    cachedOrder: null,
+    warnings: ["missing_order"],
+  });
+  model.mockResolvedValueOnce({
+    ...proposal,
+    customerLocale: "es",
+    procedureId: "order_tracking",
+    recommendation: { action: "reply", stepId: "update" },
+    draftReply: "Entiendo su preocupación.\n\n{{DELIVERY_TIMEFRAME}}\n\n{{DELIVERY_LINKS}}",
+  });
+  await f.t.action(internal.humanReviewProcessing.process, {
+    receiptId: f.receiptId,
+    token: f.token,
+  });
+  expect((await current(f))?.humanReview?.proposal?.draftReply).toBe(
+    "Entiendo su preocupación.\n\n" +
+      "El plazo de entrega anunciado es de 8–15 días laborables en total: 1–3 para preparar y enviar el pedido y, después, 7–12 para la entrega.\n\n" +
+      "https://mundo-joyero.com/pages/seguimiento-de-pedidos?nums=YT1234567890",
+  );
+});
+
 test("human support suppresses a draft without customer language and ignores the shop locale", async () => {
   const f = await fixture("sav", true, "Where is my order?", "es-MX");
   const input = await context(f);
