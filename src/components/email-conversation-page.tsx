@@ -55,14 +55,16 @@ export function EmailConversationPage({
     api.humanReviews.get,
     incoming?.receiptId ? { receiptId: incoming.receiptId } : "skip",
   );
-  const showReplyShortcut = Boolean(
+  const showDraftShortcut = Boolean(
     reply?.review?.proposal?.draftReply &&
       reply.draftLanguageMatches &&
       !reply.review.job &&
+      !reply.stale &&
       !reply.stepRequiresConfirmation &&
       incoming?.ticketStatus !== "waiting_customer" &&
       incoming?.ticketStatus !== "resolved",
   );
+  const showReplyShortcut = showDraftShortcut || Boolean(reply?.canManage && reply.sendTarget);
   const classificationReceiptId =
     selected?.direction === "inbound" ? receiptId : incoming?.receiptId;
   const subject =
@@ -118,7 +120,16 @@ export function EmailConversationPage({
               replyCard.current?.focus({ preventScroll: true });
             }}
           >
-            <Sparkles aria-hidden="true" /> Voir le brouillon IA <ArrowDown aria-hidden="true" />
+            {showDraftShortcut ? (
+              <>
+                <Sparkles aria-hidden="true" /> Voir le brouillon IA
+              </>
+            ) : (
+              <>
+                <Send aria-hidden="true" /> Répondre
+              </>
+            )}
+            <ArrowDown aria-hidden="true" />
           </Button>
         )}
       </header>

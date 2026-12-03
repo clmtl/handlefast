@@ -273,6 +273,12 @@ export function statusAfterManualReply(
   return "open";
 }
 
+export function supportSignature(shop: { name: string; supportSignatureName?: string }) {
+  return (shop.supportSignatureName?.trim() || `SAV ${shop.name.trim()}`)
+    .replace(/[\r\n]/g, " ")
+    .slice(0, 100);
+}
+
 export function signSupportReply(text: string, name: string | undefined | null) {
   const body = text.trim();
   return body && name && body.split("\n").at(-1)?.trim() !== name ? `${body}\n\n${name}` : body;
@@ -295,6 +301,7 @@ export function renderAutomaticReply(
   context: {
     orderName?: string;
     statusUrl?: string;
+    trackingUrls?: string[];
     statuses: string[];
     preparing: boolean;
     missingOrder: boolean;
@@ -335,11 +342,15 @@ export function renderAutomaticReply(
       ? [words.pending]
       : context.statuses.map((status) => words.statuses[status as keyof typeof words.statuses]);
     if (!states.length || states.some((status) => !status)) return null;
-    const link =
-      context.statusUrl && !context.preparing
-        ? `\n${words.trackingLink}: ${context.statusUrl}`
-        : "";
-    body = `${words.tracking} ${context.orderName}:\n${words.status}: ${[...new Set(states)].join(", ")}.${link}\n\n${words.updated}`;
+    const links = context.trackingUrls?.length
+      ? context.trackingUrls
+      : context.statusUrl
+        ? [context.statusUrl]
+        : [];
+    const tracking = context.preparing
+      ? ""
+      : [...new Set(links)].map((url) => `\n${words.trackingLink}: ${url}`).join("");
+    body = `${words.tracking} ${context.orderName}:\n${words.status}: ${[...new Set(states)].join(", ")}.${tracking}\n\n${words.updated}`;
   }
   return `${words.hello}\n\n${body}\n\n${words.bye}\n${context.shopName.replace(/[\r\n]/g, " ").slice(0, 100)}`;
 }

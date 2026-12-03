@@ -6,10 +6,15 @@ import { cn } from "@/lib/utils";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { signSupportReply, statusAfterManualReply } from "../../convex/lib/automaticReplyPolicy";
-import { REVIEW_VERSION, reviewWarnings } from "../../convex/lib/humanReviewPolicy";
+import {
+  REVIEW_VERSION,
+  type ReviewStatus,
+  reviewStatuses,
+  reviewWarnings,
+} from "../../convex/lib/humanReviewPolicy";
 import { AttributionBadge } from "./attribution-badge";
-import { SavTicketStatus } from "./sav-ticket-status";
 import { Button } from "./ui/button";
+import { NativeSelect, NativeSelectOption } from "./ui/native-select";
 
 export function HumanReviewPanel({
   receiptId,
@@ -19,11 +24,13 @@ export function HumanReviewPanel({
   value: FunctionReturnType<typeof api.humanReviews.get> | undefined;
 }) {
   const titleId = useId();
+  const statusId = useId();
   const request = useMutation(api.humanReviews.request);
   const refresh = useMutation(api.humanReviews.refreshIfNeeded);
   const saveDraft = useMutation(api.humanReviews.saveDraft);
   const approve = useMutation(api.automaticReplies.approveManual);
   const [text, setText] = useState<string | null>(null);
+  const [chosenStatus, setChosenStatus] = useState<ReviewStatus>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -77,7 +84,6 @@ export function HumanReviewPanel({
     stale,
   } = value;
   const proposal = !stale && !review?.job ? review?.proposal : undefined;
-  const recommendation = proposal?.recommendation;
   const generatedDraft =
     draftLanguageMatches && !stepRequiresConfirmation
       ? proposal?.draftReply || undefined
@@ -85,35 +91,31 @@ export function HumanReviewPanel({
   const draft = text ?? review?.editedDraft ?? generatedDraft ?? suggestedDraft ?? "";
   const settled = review?.status === "resolved" || review?.status === "waiting_customer";
   const preparing = Boolean(review?.job || (!review?.proposal && needsRefresh && !error));
-  const canCompose =
-    !settled &&
-    !preparing &&
-    !stepRequiresConfirmation &&
-    (!recommendation || recommendation.action === "reply" || Boolean(text ?? review?.editedDraft));
-  const showComposer = canCompose && (canManage || Boolean(draft));
-  const afterReply = statusAfterManualReply(
-    draft,
-    signatureName,
-    generatedDraft,
-    recommendation?.afterReply,
-    suggestedDraft,
-  );
+  const showComposer = canManage || Boolean(draft);
+  const afterReply =
+    chosenStatus ??
+    statusAfterManualReply(
+      draft,
+      signatureName,
+      generatedDraft,
+      proposal?.recommendation?.afterReply,
+      suggestedDraft,
+    );
   const signed = signSupportReply(draft, signatureName);
   const canRegenerate = canManage && !settled && !preparing && !stepRequiresConfirmation;
   const regenerate = () =>
     void perform(() => request({ receiptId }), "Impossible de préparer un brouillon.");
 
-  const draftTitle =
-    generatedDraft || preparing
-      ? "Proposition de réponse IA"
-      : showComposer
-        ? "Réponse au client"
-        : "Prochaine action";
+  const draftTitle = generatedDraft
+    ? "Proposition de réponse IA"
+    : showComposer
+      ? "Réponse au client"
+      : "Prochaine action";
   const CardIcon = showComposer || preparing ? Sparkles : ClipboardCheck;
 
   return (
     <div className="space-y-3">
-      {!settled && (
+      {(!settled || (canManage && sendTarget)) && (
         <section
           aria-labelledby={titleId}
           className={cn(
@@ -149,27 +151,16 @@ export function HumanReviewPanel({
             )}
             {!preparing && stepRequiresConfirmation && (
               <p className="text-sm">
-                Confirme l’action effectuée dans{" "}
+                Pour préparer le brouillon de cette étape, confirme l’action effectuée dans{" "}
                 <a className="font-medium underline" href="#sav-ticket-process">
                   Prochaine étape
                 </a>{" "}
                 pour préparer la réponse.
               </p>
             )}
-            {!preparing &&
-              !stepRequiresConfirmation &&
-              recommendation &&
-              recommendation.action !== "reply" &&
-              !showComposer && (
-                <p className="text-sm text-muted-foreground">
-                  {recommendation.action === "team"
-                    ? "Une vérification ou une action de l’équipe est nécessaire."
-                    : "Consulte l’aide au traitement avant de poursuivre."}
-                </p>
-              )}
-            {stale && !preparing && (
+            {proposal?.recommendation?.action === "team" && (
               <p className="text-sm text-muted-foreground">
-                Actualise la proposition avant l’envoi.
+                Une vérification ou une action de l’équipe est nécessaire.
               </p>
             )}
             {showComposer && (
@@ -193,17 +184,35 @@ export function HumanReviewPanel({
                           <span className="font-medium text-foreground">À</span> {sendTarget.to}
                         </p>
                         {draft.trim() && (
-                          <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-muted-foreground">
-                            Après l’envoi{" "}
-                            <SavTicketStatus status={afterReply} className="bg-card" />
-                          </p>
+                          <label
+                            htmlFor={statusId}
+                            className="flex flex-wrap items-center gap-2 text-muted-foreground"
+                          >
+                            Statut après l’envoi
+                            <NativeSelect
+                              id={statusId}
+                              size="sm"
+                              value={afterReply}
+                              onChange={(event) =>
+                                setChosenStatus(event.target.value as ReviewStatus)
+                              }
+                              disabled={busy}
+                              className="bg-card text-foreground"
+                            >
+                              {Object.entries(reviewStatuses).map(([status, label]) => (
+                                <NativeSelectOption key={status} value={status}>
+                                  {label}
+                                </NativeSelectOption>
+                              ))}
+                            </NativeSelect>
+                          </label>
                         )}
                       </div>
-                    ) : review ? (
+                    ) : (
                       <p className="text-xs text-muted-foreground">
                         L’envoi est actuellement indisponible.
                       </p>
-                    ) : null}
+                    )}
                     <div className="flex w-full flex-wrap gap-2 sm:w-auto">
                       {generatedDraft && draft !== generatedDraft && (
                         <Button
@@ -234,9 +243,8 @@ export function HumanReviewPanel({
                         <Button
                           className="w-full sm:w-auto"
                           type="button"
-                          disabled={busy || !review || stale || !draft.trim()}
+                          disabled={busy || !draft.trim()}
                           onClick={() => {
-                            if (!review) return;
                             if (signed.length > 6000) {
                               setError(
                                 "Raccourcis ta réponse pour laisser la place à la signature.",
@@ -249,17 +257,23 @@ export function HumanReviewPanel({
                                 ...sendTarget,
                                 text: signed,
                                 workflowRevision,
-                                expectedReply: {
-                                  generatedAt: review.generatedAt,
-                                  draftUpdatedAt: review.draftUpdatedAt,
-                                },
+                                ticketStatusAfterReply: afterReply,
+                                expectedReply:
+                                  generatedDraft && review
+                                    ? {
+                                        generatedAt: review.generatedAt,
+                                        draftUpdatedAt: review.draftUpdatedAt,
+                                      }
+                                    : undefined,
                               });
                               setText(null);
+                              setChosenStatus(undefined);
                               setNotice("Envoi validé.");
                             }, "La réponse a changé ou l’envoi est indisponible. Vérifie le ticket.");
                           }}
                         >
-                          <Send aria-hidden="true" /> Valider et envoyer
+                          <Send aria-hidden="true" />{" "}
+                          {generatedDraft ? "Valider et envoyer" : "Envoyer"}
                         </Button>
                       )}
                     </div>
