@@ -585,6 +585,93 @@ describe("inbound email routing", () => {
     expect(rows.messages).toHaveLength(1);
   });
 
+  test("suppresses a Gmail spam relay only when the original has a stored receipt", async () => {
+    const t = createTestBackend();
+    const workspace = await createWorkspace(t, "gmail-spam-receipt-dedup");
+    const route = await workspace.client.query(api.inboundEmailRoutes.getForShop, {
+      shopId: workspace.shopId,
+    });
+    if (!route) throw new Error("Expected route");
+    const now = Date.now();
+
+    async function addReceipt(key: string) {
+      return t.run(async (ctx) => {
+        const rawStorageId = await ctx.storage.store(new Blob(["Original test mail"]));
+        return ctx.db.insert("emailReceipts", {
+          organizationId: workspace.organizationId,
+          shopId: workspace.shopId,
+          routeId: route._id,
+          key,
+          envelopeFrom: "customer@example.com",
+          envelopeTo: route.address,
+          sha256: key,
+          rawSize: 2048,
+          rawStorageId,
+          status: "processing",
+          receivedAt: now,
+          expiresAt: now + 86_400_000,
+          attempts: 1,
+          nextAttemptAt: now,
+          updatedAt: now,
+        });
+      });
+    }
+
+    const originalReceipt = await addReceipt("original-message");
+    const original = inboundPayload(route.address, {
+      receiptId: originalReceipt,
+      processingAttempt: 1,
+      deliveryKey: "original-message",
+    });
+    expect(await t.mutation(internal.inboundEmails.ingestFromWorker, original)).toMatchObject({
+      status: "received",
+    });
+
+    const wrap = (originalId: string): Partial<InboundWorkerPayload> => ({
+      envelopeFrom: "team@gmail.com",
+      from: { address: "team@gmail.com" },
+      subject: "[Spam Gmail] HFGMAB123 - Where is my order?",
+      headers: [
+        { name: "Auto-Submitted", value: "auto-generated" },
+        { name: "X-HandleFast-Spam", value: "gmail" },
+        { name: "X-HandleFast-Original-Message-ID", value: originalId },
+        { name: "X-HandleFast-Original-From", value: "customer@example.com" },
+      ],
+    });
+    const relayReceipt = await addReceipt("gmail-spam-copy");
+    const relay = inboundPayload(route.address, {
+      ...wrap("<message-1@example.com>"),
+      receiptId: relayReceipt,
+      processingAttempt: 1,
+      deliveryKey: "gmail-spam-copy",
+      messageId: "<relay-copy@gmail.com>",
+    });
+    expect(await t.mutation(internal.inboundEmails.ingestFromWorker, relay)).toMatchObject({
+      status: "duplicate",
+    });
+    expect(await t.run((ctx) => ctx.db.get(relayReceipt))).toMatchObject({
+      status: "processed",
+      automaticReplySuppressed: true,
+      ticketVisible: false,
+    });
+    expect((await readSupportRows(t, workspace.shopId)).messages).toHaveLength(1);
+    expect(
+      (await workspace.client.query(api.emailInbox.recent, { shopId: workspace.shopId })).map(
+        (receipt) => receipt.id,
+      ),
+    ).toEqual([originalReceipt]);
+
+    const unseen = inboundPayload(route.address, {
+      ...wrap("<absent@example.com>"),
+      deliveryKey: "gmail-spam-unseen",
+      messageId: "<relay-unseen@gmail.com>",
+    });
+    expect(await t.mutation(internal.inboundEmails.ingestFromWorker, unseen)).toMatchObject({
+      status: "received",
+    });
+    expect((await readSupportRows(t, workspace.shopId)).messages).toHaveLength(2);
+  });
+
   test("records unmatched deliveries without creating support messages", async () => {
     const t = createTestBackend();
 
