@@ -4,7 +4,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { env, internalMutation, type MutationCtx, mutation, query } from "./_generated/server";
 import { assertCanManageOrganization, requireShopMembership } from "./lib/authorization";
-import { emailPayload } from "./lib/automaticReplyPolicy";
+import { emailPayload, supportSignature } from "./lib/automaticReplyPolicy";
 import { ensureDeliveryPromise, inspectDelivery } from "./lib/deliveryContext";
 import {
   DAY,
@@ -342,7 +342,7 @@ export const list = query({
             ? deliveryUpdateEmail(
                 rowLanguage,
                 row.orderName,
-                shop.supportSignatureName ?? shop.name,
+                supportSignature(shop),
                 row.deliveryStage === "midpoint",
                 update.trackingLinks,
                 update.outForDelivery,
@@ -350,11 +350,7 @@ export const list = query({
             : policy?.trackingUpdates
               ? ""
               : rowLanguage
-                ? delayEmail(
-                    rowLanguage,
-                    row.orderName,
-                    shop?.supportSignatureName ?? shop?.name ?? "",
-                  ).text
+                ? delayEmail(rowLanguage, row.orderName, shop ? supportSignature(shop) : "").text
                 : ""),
         canApprove:
           canSend &&
@@ -503,12 +499,12 @@ async function evaluateNotice(
       ? deliveryUpdateEmail(
           language,
           order.name,
-          shop.supportSignatureName ?? shop.name,
+          supportSignature(shop),
           row.deliveryStage === "midpoint",
           info.trackingLinks,
           info.outForDelivery,
         )
-      : delayEmail(language, order.name, shop.supportSignatureName ?? shop.name);
+      : delayEmail(language, order.name, supportSignature(shop));
     await queueNotice(ctx, row, policy, order, route, shop, info.contextKey, from, mail);
   }
 }
@@ -643,8 +639,7 @@ export const approve = mutation({
       !from ||
       !info.language ||
       info.order.email !== to ||
-      delayEmail(info.language, info.order.name, info.shop.supportSignatureName ?? info.shop.name)
-        .text !== text
+      delayEmail(info.language, info.order.name, supportSignature(info.shop)).text !== text
     )
       throw new ConvexError("NotificationChanged");
     await queueNotice(
@@ -656,7 +651,7 @@ export const approve = mutation({
       info.shop,
       info.contextKey,
       from,
-      delayEmail(info.language, info.order.name, info.shop.supportSignatureName ?? info.shop.name),
+      delayEmail(info.language, info.order.name, supportSignature(info.shop)),
       profile._id,
     );
     return null;

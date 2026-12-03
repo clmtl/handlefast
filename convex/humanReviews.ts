@@ -10,7 +10,7 @@ import {
   query,
 } from "./_generated/server";
 import { requireInboxScope, requireShopMembership } from "./lib/authorization";
-import { activeAutoReply, signSupportReply } from "./lib/automaticReplyPolicy";
+import { activeAutoReply, signSupportReply, supportSignature } from "./lib/automaticReplyPolicy";
 import { categoryValidator, priorityValidator } from "./lib/emailClassificationPolicy";
 import { humanReviewContext, reviewReplyContext } from "./lib/humanReviewContext";
 import {
@@ -233,11 +233,11 @@ export const hasDraftToApprove = query({
       receipt.humanReview,
       context,
       receipt.classification,
-      shop.supportSignatureName ?? shop.name,
+      supportSignature(shop),
     );
     return Boolean(
       reply.draft &&
-        signSupportReply(reply.draft, shop.supportSignatureName).length <= 6000 &&
+        signSupportReply(reply.draft, supportSignature(shop)).length <= 6000 &&
         (await reviewSendTarget(ctx, receipt, context, reply)),
     );
   },
@@ -272,7 +272,7 @@ export const get = query({
       receipt.humanReview,
       context,
       receipt.classification,
-      shop.supportSignatureName ?? shop.name,
+      supportSignature(shop),
     );
     const target =
       membership.role === "viewer" ? null : await reviewSendTarget(ctx, receipt, context, reply);
@@ -280,7 +280,7 @@ export const get = query({
       suggestedDraft: reply.suggestedDraft,
       suggestedStepPending: Boolean(reply.pendingStep),
       stepRequiresConfirmation: reply.stepRequiresConfirmation,
-      signatureName: shop.supportSignatureName ?? null,
+      signatureName: supportSignature(shop),
       sendTarget: target ? { to: target.to, from: target.from } : null,
       review: receipt.humanReview
         ? { ...receipt.humanReview, status: normalizeReviewStatus(receipt.humanReview.status) }
@@ -464,6 +464,20 @@ export const claim = internalMutation({
   },
 });
 
+function renderReviewDraft(draft: string, context: Awaited<ReturnType<typeof humanReviewContext>>) {
+  const links = new Set<string>();
+  const text = draft
+    .replaceAll("{{ORDER_STATUS_URL}}", context.orderStatusUrl ?? "")
+    .replace(/\{\{TRACKING_(URL_)?(\d+)\}\}/g, (_, url: string | undefined, index: string) => {
+      const parcel = Number(index) - 1;
+      const link = context.trackingUrls[parcel];
+      if (link) links.add(link);
+      return (url ? link : context.trackingNumbers[parcel]) ?? "";
+    });
+  const missingLinks = [...links].filter((link) => !text.includes(link));
+  return [text.trimEnd(), ...missingLinks].join("\n\n").slice(0, 6000);
+}
+
 async function saveProposal(
   ctx: MutationCtx,
   receipt: Doc<"emailReceipts">,
@@ -567,15 +581,7 @@ export const complete = internalMutation({
             ...proposal,
             procedureId: candidate?.id,
             recommendation,
-            draftReply: canDraft
-              ? proposal.draftReply
-                  .replaceAll("{{ORDER_STATUS_URL}}", context.orderStatusUrl ?? "")
-                  .replace(
-                    /\{\{TRACKING_(\d+)\}\}/g,
-                    (_, index: string) => context.trackingNumbers[Number(index) - 1] ?? "",
-                  )
-                  .slice(0, 6000)
-              : "",
+            draftReply: canDraft ? renderReviewDraft(proposal.draftReply, context) : "",
           }
         : reviewFallback(
             "Le contexte a changé pendant la préparation. Régénérer la proposition avant de l’utiliser.",

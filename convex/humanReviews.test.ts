@@ -297,6 +297,29 @@ test("creates a visible alert before AI/classification and hands off after class
   expect(await f.t.run((ctx) => ctx.db.query("supportMessages").take(10))).toHaveLength(1);
 });
 
+test("a tracking draft that quotes a parcel number also includes the verified storefront link", async () => {
+  const f = await fixture();
+  const order = await seedOrder(f);
+  await f.t.run((ctx) => ctx.db.patch(order.connectionId, { domain: "8vvazz-uj.myshopify.com" }));
+  model.mockResolvedValueOnce({
+    ...proposal,
+    version: REVIEW_VERSION,
+    draftReply: "Votre colis {{TRACKING_1}} est en transit.",
+  });
+  const input = await context(f);
+  expect(JSON.parse(input.prompt).cachedOrder.shipments[0].trackingUrlPlaceholder).toBe(
+    "{{TRACKING_URL_1}}",
+  );
+  expect(input.prompt).not.toContain("SYNTHETIC-NEVER-REGISTER");
+  await f.t.action(internal.humanReviewProcessing.process, {
+    receiptId: f.receiptId,
+    token: f.token,
+  });
+  expect((await current(f))?.humanReview?.proposal?.draftReply).toBe(
+    "Votre colis SYNTHETIC-NEVER-REGISTER est en transit.\n\nhttps://la-combi-bebe.fr/pages/suivi-colis?nums=SYNTHETIC-NEVER-REGISTER",
+  );
+});
+
 test("human support suppresses a draft without customer language and ignores the shop locale", async () => {
   const f = await fixture("sav", true, "Where is my order?", "es-MX");
   const input = await context(f);
