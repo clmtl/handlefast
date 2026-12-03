@@ -49,3 +49,28 @@ test("imports each thread in chronological order, paginates, and keeps Google's 
   expect(urls[6]).toContain("pageToken=next");
   expect(report).toHaveBeenCalledTimes(3);
 });
+
+test("checks the signed-in Gmail mailbox and searches both the public and Gmail addresses", async () => {
+  const gmail = "team.shop@gmail.com";
+  const options = {
+    token: "synthetic-token",
+    address: "shop@example.com",
+    mailbox: gmail,
+    shopId: "shop",
+    signal: new AbortController().signal,
+    report: vi.fn(),
+  };
+  const fetcher = vi.fn(async (path: URL) => {
+    if (path.pathname.endsWith("/profile")) return Response.json({ emailAddress: gmail });
+    const search = path.searchParams.get("q");
+    expect(search).toContain(`to:"${gmail}"`);
+    expect(search).toContain('from:"shop@example.com"');
+    return Response.json({});
+  });
+  vi.stubGlobal("fetch", fetcher);
+  expect(await importGmailHistory(options)).toEqual({ imported: 0, duplicate: 0, skipped: 0 });
+  fetcher.mockClear();
+  fetcher.mockResolvedValueOnce(Response.json({ emailAddress: "another@example.com" }));
+  await expect(importGmailHistory(options)).rejects.toThrow("GmailWrongMailbox");
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});

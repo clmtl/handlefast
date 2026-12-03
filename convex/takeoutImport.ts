@@ -7,6 +7,7 @@ import { assertCanManageOrganization, requireShopMembership } from "./lib/author
 import { suppressAutoResponse, validMailbox } from "./lib/automaticReplyPolicy";
 import { emailExpiresAt } from "./lib/emailPolicy";
 import { shopifyContactAddress } from "./lib/shopifyContact";
+import { shopMailAddresses } from "./lib/shopMailboxes";
 import { refreshTicket } from "./savTickets";
 
 const identity = v.object({ address: v.string(), name: v.optional(v.string()) });
@@ -15,14 +16,14 @@ const direction = v.union(v.literal("inbound"), v.literal("outbound"));
 
 export const shopAddress = internalQuery({
   args: { shop: v.string() },
-  returns: v.string(),
+  returns: v.object({ supportEmail: v.string(), addresses: v.array(v.string()) }),
   handler: async (ctx, { shop: value }) => {
     const id = ctx.db.normalizeId("shops", value);
     if (!id) throw new ConvexError("ShopUnavailable");
     const { shop, membership } = await requireShopMembership(ctx, id);
     assertCanManageOrganization(membership);
     if (!shop.supportEmail || shop.status === "disabled") throw new ConvexError("ShopUnavailable");
-    return shop.supportEmail;
+    return { supportEmail: shop.supportEmail, addresses: shopMailAddresses(shop) };
   },
 });
 
@@ -67,18 +68,19 @@ export const commit = internalMutation({
     const receivedAt = Math.min(args.date, now);
     const expiresAt = emailExpiresAt(receivedAt);
     const incoming = args.direction === "inbound";
+    const addresses = shopMailAddresses(shop);
     const recipients = [...args.to, ...args.cc];
     const customer = incoming
       ? (shopifyContactAddress(args) ?? args.from.address)
-      : recipients.find((item) => item.address !== shop.supportEmail)?.address;
+      : recipients.find((item) => !addresses.includes(item.address))?.address;
     if (
       !Number.isFinite(receivedAt) ||
       expiresAt <= now ||
       !customer ||
       !validMailbox(customer) ||
       (incoming
-        ? !recipients.some((item) => item.address === shop.supportEmail)
-        : args.from.address !== shop.supportEmail)
+        ? !recipients.some((item) => addresses.includes(item.address))
+        : !addresses.includes(args.from.address))
     )
       return "skipped";
 

@@ -61,6 +61,7 @@ import type * as lib_savPlaybook from "../lib/savPlaybook.js";
 import type * as lib_savTicketWorkflow from "../lib/savTicketWorkflow.js";
 import type * as lib_sesEmail from "../lib/sesEmail.js";
 import type * as lib_shopLanguage from "../lib/shopLanguage.js";
+import type * as lib_shopMailboxes from "../lib/shopMailboxes.js";
 import type * as lib_shopSender from "../lib/shopSender.js";
 import type * as lib_shopifyContact from "../lib/shopifyContact.js";
 import type * as lib_shopifyGuidedClient from "../lib/shopifyGuidedClient.js";
@@ -155,6 +156,7 @@ declare const fullApi: ApiFromModules<{
   "lib/savTicketWorkflow": typeof lib_savTicketWorkflow;
   "lib/sesEmail": typeof lib_sesEmail;
   "lib/shopLanguage": typeof lib_shopLanguage;
+  "lib/shopMailboxes": typeof lib_shopMailboxes;
   "lib/shopSender": typeof lib_shopSender;
   "lib/shopifyContact": typeof lib_shopifyContact;
   "lib/shopifyGuidedClient": typeof lib_shopifyGuidedClient;

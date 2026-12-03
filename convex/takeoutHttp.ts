@@ -25,9 +25,9 @@ export const takeoutMessage = httpAction(async (ctx, request) => {
   if (!shop || shop.length > 64 || !request.body) return new Response(null, { status: 400 });
   if (Number(request.headers.get("content-length")) > maxTakeoutMessageBytes)
     return Response.json({ result: "skipped" });
-  let supportEmail: string;
+  let mailbox: { supportEmail: string; addresses: string[] };
   try {
-    supportEmail = await ctx.runQuery(internal.takeoutImport.shopAddress, { shop });
+    mailbox = await ctx.runQuery(internal.takeoutImport.shopAddress, { shop });
   } catch {
     return new Response(null, { status: 403 });
   }
@@ -52,9 +52,9 @@ export const takeoutMessage = httpAction(async (ctx, request) => {
   const labels = parsed.headers
     .filter((header) => header.name.toLowerCase() === "x-gmail-labels")
     .flatMap((header) => header.value.split(",").map((label) => label.trim().toLowerCase()));
-  const outbound = parsed.from.address === supportEmail;
-  const matchesShop = [...parsed.to, ...parsed.cc].some(
-    (recipient) => recipient.address === supportEmail,
+  const outbound = mailbox.addresses.includes(parsed.from.address);
+  const matchesShop = [...parsed.to, ...parsed.cc].some((recipient) =>
+    mailbox.addresses.includes(recipient.address),
   );
   const date = parsed.sentAt ?? Number(url.searchParams.get("date"));
   if (
@@ -73,7 +73,7 @@ export const takeoutMessage = httpAction(async (ctx, request) => {
   try {
     const result = await ctx.runMutation(internal.takeoutImport.commit, {
       shopId: shop as FunctionArgs<typeof internal.takeoutImport.commit>["shopId"],
-      supportEmail,
+      supportEmail: mailbox.supportEmail,
       rawStorageId,
       sha256,
       rawSize: raw.byteLength,

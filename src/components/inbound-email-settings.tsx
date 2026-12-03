@@ -134,6 +134,11 @@ export function InboundEmailSettings({
                   Configurer ou vérifier le transfert
                 </summary>
                 <div className="space-y-3 py-3 text-sm text-muted-foreground">
+                  {connection.gmailMailbox && (
+                    <p>
+                      Boîte Gmail de la boutique · <strong>{connection.gmailMailbox}</strong>
+                    </p>
+                  )}
                   <p>
                     Ajoutez l’adresse HandleFast dans les réglages de transfert de votre messagerie
                     et conservez une copie des emails dans votre boîte.
@@ -227,6 +232,7 @@ export function InboundEmailSettings({
             key={shopId + savedEmail}
             shopId={shopId}
             address={savedEmail}
+            mailbox={connection.gmailMailbox}
             clientId={connection.gmailClientId}
           />
         ) : (

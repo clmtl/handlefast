@@ -61,20 +61,29 @@ async function gmailGet<T>(path: string, token: string, signal: AbortSignal) {
 export async function importGmailHistory({
   token,
   address,
+  mailbox,
   shopId,
   signal,
   report,
 }: {
   token: string;
   address: string;
+  mailbox?: string;
   shopId: string;
   signal: AbortSignal;
   report: (counts: GmailImportCounts) => void;
 }) {
   const result: GmailImportCounts = { imported: 0, duplicate: 0, skipped: 0 };
-  const safeAddress = address.replace(/[\\"]/g, "\\$&");
+  if (mailbox) {
+    const profile = await gmailGet<{ emailAddress?: string }>("profile", token, signal);
+    if (profile.emailAddress?.toLowerCase() !== mailbox) throw new Error("GmailWrongMailbox");
+  }
+  const terms = [...new Set([address, mailbox].filter(Boolean))].flatMap((address) => {
+    const escaped = address?.replace(/[\\"]/g, "\\$&");
+    return ["to", "cc", "from"].map((field) => `${field}:"${escaped}"`);
+  });
   const params = new URLSearchParams({
-    q: `newer_than:1y {to:"${safeAddress}" cc:"${safeAddress}" from:"${safeAddress}"} -in:drafts -in:spam -in:trash`,
+    q: `newer_than:1y {${terms.join(" ")}} -in:drafts -in:spam -in:trash`,
     maxResults: "100",
   });
   do {
