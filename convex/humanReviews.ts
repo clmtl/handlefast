@@ -30,6 +30,7 @@ import {
   warningValidator,
 } from "./lib/humanReviewPolicy";
 import { manualReplyTarget } from "./lib/manualReply";
+import { deliveryTimeframeCopy } from "./lib/savDelivery";
 
 import { aiActor, humanActor, recordTicketActivity } from "./lib/ticketActivity";
 
@@ -500,9 +501,18 @@ export const claim = internalMutation({
   },
 });
 
-function renderReviewDraft(draft: string, context: Awaited<ReturnType<typeof humanReviewContext>>) {
+function renderReviewDraft(
+  draft: string,
+  context: Awaited<ReturnType<typeof humanReviewContext>>,
+  customerLocale: string,
+  includeDelivery: boolean,
+) {
+  if (!draft.trim()) return "";
+  const timeframe = includeDelivery ? deliveryTimeframeCopy(customerLocale) : "";
   const links = new Set<string>();
   const text = draft
+    .replaceAll("{{DELIVERY_TIMEFRAME}}", timeframe)
+    .replaceAll("{{DELIVERY_LINKS}}", includeDelivery ? context.deliveryLinks.join("\n") : "")
     .replaceAll("{{ORDER_STATUS_URL}}", context.orderStatusUrl ?? "")
     .replace(/\{\{TRACKING_(URL_)?(\d+)\}\}/g, (_, url: string | undefined, index: string) => {
       const parcel = Number(index) - 1;
@@ -510,8 +520,9 @@ function renderReviewDraft(draft: string, context: Awaited<ReturnType<typeof hum
       if (link) links.add(link);
       return (url ? link : context.trackingNumbers[parcel]) ?? "";
     });
-  const missingLinks = [...links].filter((link) => !text.includes(link));
-  return [text.trimEnd(), ...missingLinks].join("\n\n").slice(0, 6000);
+  if (includeDelivery) for (const link of context.deliveryLinks) links.add(link);
+  const additions = [timeframe, ...links].filter((value) => value && !text.includes(value));
+  return [text.trim(), ...additions].filter(Boolean).join("\n\n").slice(0, 6000);
 }
 
 async function saveProposal(
@@ -575,6 +586,12 @@ export const complete = internalMutation({
       (!recommendation || recommendation.action === "reply") &&
       (!proposal.recommendation?.stepId || validStep) &&
       (!step?.confirmation || Boolean(selected?.verifiedAction) || selected?.id === "investigate");
+    const procedureId = selected?.procedureId ?? candidate?.id;
+    const stepId = selected?.id ?? step?.id;
+    const includeDelivery =
+      (procedureId === "order_tracking" && stepId !== "pickup") ||
+      (procedureId === "stalled_parcel" && stepId === "investigate") ||
+      ((!procedureId || procedureId === "order_lookup") && Boolean(context.reportedNumber));
     const requiresTeamAction =
       recommendation?.action === "team" &&
       currentContext &&
@@ -590,7 +607,15 @@ export const complete = internalMutation({
             ...proposal,
             procedureId: candidate?.id,
             recommendation,
-            draftReply: canDraft ? renderReviewDraft(proposal.draftReply, context) : "",
+            draftReply:
+              canDraft && proposal.customerLocale
+                ? renderReviewDraft(
+                    proposal.draftReply,
+                    context,
+                    proposal.customerLocale,
+                    includeDelivery,
+                  )
+                : "",
           }
         : reviewFallback(
             "Le contexte a changé pendant la préparation. Régénérer la proposition avant de l’utiliser.",
