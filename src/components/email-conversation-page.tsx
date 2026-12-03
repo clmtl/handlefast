@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Languages,
   Mail,
+  Maximize2,
   Package,
   Paperclip,
   Send,
@@ -25,6 +26,7 @@ import { SavTicketStatus } from "./sav-ticket-status";
 import { SavTicketWorkflow } from "./sav-ticket-workflow";
 import { TicketActivity } from "./ticket-activity";
 import { Button } from "./ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "./ui/dialog";
 import { Skeleton } from "./ui/skeleton";
 
 type Message = FunctionReturnType<typeof api.emailConversations.timeline>[number];
@@ -43,7 +45,6 @@ export function EmailConversationPage({
   onBack: () => void;
 }) {
   const [includeOlder, setIncludeOlder] = useState(false);
-  const [showOrder, setShowOrder] = useState(false);
   const title = useRef<HTMLHeadingElement>(null);
   const replyCard = useRef<HTMLDivElement>(null);
   const messages = useQuery(api.emailConversations.timeline, { receiptId, shopId, includeOlder });
@@ -192,7 +193,7 @@ export function EmailConversationPage({
               aria-label="Informations sur la conversation"
             >
               <SavTicketWorkflow
-                key={incoming.receiptId}
+                key={`workflow-${incoming.receiptId}`}
                 receiptId={incoming.receiptId}
                 settled={
                   incoming.ticketStatus === "resolved" ||
@@ -201,28 +202,30 @@ export function EmailConversationPage({
               />
               {classificationReceiptId && (
                 <EmailClassification
-                  key={classificationReceiptId}
+                  key={`classification-${classificationReceiptId}`}
                   receiptId={classificationReceiptId}
                 />
               )}
-              <details
-                className="group rounded-xl border bg-card"
-                onToggle={(event) => setShowOrder(event.currentTarget.open)}
-              >
-                <summary className="flex cursor-pointer list-none items-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
-                  <Package className="size-4 text-muted-foreground" aria-hidden="true" />
-                  Commande et suivi
-                  <ChevronDown
-                    className="ml-auto size-4 text-muted-foreground group-open:rotate-180"
-                    aria-hidden="true"
-                  />
-                </summary>
-                {showOrder && (
-                  <div className="border-t p-3">
+              <Dialog>
+                <DialogTrigger asChild>
+                  <Button variant="outline" type="button" className="h-11 w-full justify-start">
+                    <Package className="text-muted-foreground" aria-hidden="true" />
+                    Commande et suivi
+                    <Maximize2 className="ml-auto text-muted-foreground" aria-hidden="true" />
+                  </Button>
+                </DialogTrigger>
+                <DialogContent
+                  aria-describedby={undefined}
+                  className="flex max-h-[85dvh] flex-col overflow-hidden p-0 sm:max-w-3xl"
+                >
+                  <DialogHeader className="border-b px-5 py-5 pr-12">
+                    <DialogTitle>Commande et suivi</DialogTitle>
+                  </DialogHeader>
+                  <div className="min-h-0 overflow-y-auto overscroll-contain px-4 pb-5 sm:px-5">
                     <OrderContext receiptId={incoming.receiptId} refreshOnOpen={false} />
                   </div>
-                )}
-              </details>
+                </DialogContent>
+              </Dialog>
               <AutomaticReplyPanel receiptId={incoming.receiptId} showSent={false} />
               <TicketActivity receiptId={incoming.receiptId} />
             </aside>
