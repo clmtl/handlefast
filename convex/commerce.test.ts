@@ -385,13 +385,25 @@ test("storefront tracking verifies checkout email, scopes parcels, and renders l
     });
   });
 
-  expect((await search({ mode: "tracking", number: "OUTSIDE1234" })).status).toBe(404);
+  const outside = await search({ mode: "tracking", number: "OUTSIDE1234" });
+  expect(outside.status).toBe(200);
+  const carrierHtml = await outside.text();
+  expect(carrierHtml).toContain("https://extcall.17track.net/fr/track?");
+  expect(carrierHtml).toContain("nums=OUTSIDE1234");
+  expect(carrierHtml).toContain("https://t.17track.net/fr#nums=OUTSIDE1234");
+  expect(carrierHtml).toContain('data-number="OUTSIDE1234"');
+  expect(carrierHtml).not.toContain("#4321");
+  expect(carrierHtml).not.toContain(otherOrder.email);
+  expect(carrierHtml).not.toContain("openstreetmap.org/export");
+  expect(outside.headers.get("content-security-policy")).toContain(
+    "frame-src https://www.openstreetmap.org https://extcall.17track.net;",
+  );
   expect((await search({ mode: "order", number: "4321", email: otherOrder.email })).status).toBe(
     404,
   );
-  expect(
-    (await search({ mode: "order", number: "#1234", email: "wrong@example.com" })).status,
-  ).toBe(404);
+  const denied = await search({ mode: "order", number: "#1234", email: "wrong@example.com" });
+  expect(denied.status).toBe(404);
+  expect(await denied.text()).not.toContain("extcall.17track.net");
 
   const geocode = vi.fn(async (_url: URL) =>
     Response.json([
@@ -408,6 +420,7 @@ test("storefront tracking verifies checkout email, scopes parcels, and renders l
   expect(tracked.headers.get("content-security-policy")).toContain(
     `script-src 'nonce-${shareNonce}'`,
   );
+  expect(tracked.headers.get("content-security-policy")).not.toContain("extcall.17track.net");
   expect(publicHtml).toContain("handlefast:tracking:result");
   expect(publicHtml).toContain("Livré");
   expect(publicHtml).toContain("Dernière mise à jour");
@@ -506,8 +519,8 @@ test("Mundo Joyero keeps searches in Spanish and isolated from the French storef
     ),
   );
   vi.stubGlobal("fetch", geocode);
-  expect((await t.fetch(`${frenchPath}?nums=ESPARCEL123`)).status).toBe(404);
-  expect((await t.fetch(`${spanishPath}?nums=TRACK1234`)).status).toBe(404);
+  expect(await (await t.fetch(`${frenchPath}?nums=ESPARCEL123`)).text()).not.toContain("Madrid");
+  expect(await (await t.fetch(`${spanishPath}?nums=TRACK1234`)).text()).not.toContain("Paris");
   const direct = await t.fetch(`${spanishPath}?nums=ESPARCEL123`);
   expect(direct.status).toBe(200);
   const html = await direct.text();
@@ -541,9 +554,18 @@ test("Mundo Joyero keeps searches in Spanish and isolated from the French storef
   expect(orderHtml).not.toContain("TRACK1234");
   expect(orderHtml).not.toContain(spanishOrder.email);
   expect(geocode).toHaveBeenCalledTimes(2);
-  const missing = await t.fetch(`${spanishPath}?nums=NO-PARCEL-TO-SHARE`);
-  expect(missing.status).toBe(404);
-  expect(await missing.text()).toContain('data-number=""');
+  const missing = await t.fetch(`${spanishPath}?nums=NO%20PARCEL`);
+  expect(missing.status).toBe(200);
+  const fallback = await missing.text();
+  expect(fallback).toContain("Consultar el seguimiento en 17TRACK");
+  expect(fallback).toContain("https://extcall.17track.net/es/track?");
+  expect(fallback).toContain("nums=NO+PARCEL");
+  expect(fallback).toContain("https://t.17track.net/es#nums=NO%20PARCEL");
+  expect(fallback).toContain('data-number="NO PARCEL"');
+
+  const invalid = await t.fetch(`${spanishPath}?nums=ABC%26fc%3D17`);
+  expect(invalid.status).toBe(400);
+  expect(await invalid.text()).not.toContain("extcall.17track.net");
 });
 
 test("NLCL pages use their store language and keep German map lookups local", async () => {
@@ -580,7 +602,7 @@ test("NLCL pages use their store language and keep German map lookups local", as
   expect(html).toContain("www.geonames.org");
   expect(html).not.toContain("10115");
   expect(externalLookup).not.toHaveBeenCalled();
-  expect((await t.fetch(`${spanishPath}?nums=TRACK1234`)).status).toBe(404);
+  expect(await (await t.fetch(`${spanishPath}?nums=TRACK1234`)).text()).not.toContain("Berlin");
 });
 
 test("only a valid storefront lookup queues first registration for the matching parcels", async () => {
@@ -653,7 +675,13 @@ test("only a valid storefront lookup queues first registration for the matching 
   expect(
     (await request({ mode: "order", number: imported.name, email: "wrong@example.com" })).status,
   ).toBe(404);
-  expect((await request({ mode: "tracking", number: "UNKNOWN123" })).status).toBe(404);
+  const fallback = await request({ mode: "tracking", number: "UNKNOWN123" });
+  expect(fallback.status).toBe(200);
+  expect(await fallback.text()).toContain("https://extcall.17track.net/fr/track?");
+  const prefetch = await t.fetch(`${path}?nums=UNKNOWN123`, {
+    headers: { "Sec-Purpose": "prefetch" },
+  });
+  expect(await prefetch.text()).not.toContain("extcall.17track.net");
   await t.action(internal.orderTracking.refreshStorefront, {});
   expect(calls).not.toHaveBeenCalled();
   expect((await ship("TRACK1234"))?.autoTrackAt).toBeUndefined();
