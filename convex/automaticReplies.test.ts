@@ -493,6 +493,12 @@ test("owner approval is required even for queued automatic replies in test mode"
       to: "another@example.com",
     }),
   ).rejects.toThrow("ManualReplyUnavailable");
+  await expect(
+    f.shop.client.mutation(api.automaticReplies.approveManual, {
+      ...args,
+      text: "Consultez https://fixture.example/123/orders/synthetic/authenticate?key=fixture",
+    }),
+  ).rejects.toThrow("PrivateOrderLink");
   await f.shop.client.mutation(api.automaticReplies.approveManual, args);
   await expect(f.shop.client.mutation(api.automaticReplies.approveManual, args)).rejects.toThrow(
     "ReplyAlreadyQueued",
@@ -861,13 +867,16 @@ test.each([
   if (kind === "fresh" || kind === "storefront") {
     expect(result.status).toBe("ready");
     expect(result.payload?.text).toContain("En transit");
-    expect(result.payload?.text).not.toContain("SYNTHETIC-NEVER-REGISTER");
     expect(result.payload?.text).toMatch(/SAV automatic$/);
     if (kind === "storefront") {
       expect(result.payload?.text).toContain(
         "https://la-combi-bebe.fr/pages/suivi-colis?nums=FIXTURE+123",
       );
       expect(result.payload?.text).not.toContain("https://example.com/status");
+    } else {
+      expect(result.payload?.text).toContain(
+        "https://t.17track.net/en#nums=SYNTHETIC-NEVER-REGISTER",
+      );
     }
   } else {
     expect(result.status).toBe("cancelled");

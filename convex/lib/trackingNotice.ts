@@ -5,6 +5,7 @@ import { env, type MutationCtx, type QueryCtx } from "../_generated/server";
 import { signSupportReply, supportSignature, validMailbox } from "./automaticReplyPolicy";
 import { DAY, NOTICE_WINDOW } from "./deliveryPolicy";
 import { replyAlias } from "./inboundEmailRoutes";
+import { carrierTrackingUrl, containsPrivateOrderLink } from "./savDelivery";
 import { defaultSavProfile, effectiveSavProcedures, trackingScenarioFor } from "./savPlaybook";
 import { verifiedShopSender } from "./shopSender";
 import { shipmentTrackingUrl } from "./storefrontTrackingShops";
@@ -145,8 +146,8 @@ export async function inspectTrackingNotice(
   if (!template) return null;
   const voice = settings?.savProfile?.voice ?? defaultSavProfile.voice;
   const signature = supportSignature(shop);
-  const trackingUrl = shipmentTrackingUrl(connection.domain, shipment.number);
-  const statusUrl = trackingUrl ?? order.customerStatusUrl;
+  const statusUrl =
+    shipmentTrackingUrl(connection.domain, shipment.number) ?? carrierTrackingUrl(shipment.number);
   const contextKey = JSON.stringify([
     order.name,
     order.email,
@@ -199,7 +200,15 @@ export async function saveTrackingNoticeDraft(
       : draft,
     info.signature,
   );
-  if (!subject || !text || !info.order.email || subject.length > 160 || text.length > 4500)
+  if (
+    !subject ||
+    !text ||
+    !info.order.email ||
+    subject.length > 160 ||
+    text.length > 4500 ||
+    containsPrivateOrderLink(subject) ||
+    containsPrivateOrderLink(text)
+  )
     return false;
   const replyToken = crypto.randomUUID();
   const conversationId = await ctx.db.insert("supportConversations", {

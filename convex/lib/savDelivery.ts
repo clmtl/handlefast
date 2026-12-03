@@ -21,6 +21,45 @@ export function deliveryTimeframeCopy(locale: string) {
   return language ? timeframeCopy[language] : "";
 }
 
+export function preparingDeliveryReply(locale: string, orderName: string) {
+  const language = supportedEmailLanguage(locale);
+  if (!language) return null;
+  const order = orderName.replace(/[\r\n]/g, " ").trim();
+  const copy = {
+    fr: {
+      confirmation: `Bonjour,\n\nVotre commande ${order} a bien été reçue et est en préparation.`,
+      tracking:
+        "Dès que votre commande sera expédiée, vous recevrez un e-mail avec votre numéro de suivi.",
+    },
+    en: {
+      confirmation: `Hello,\n\nWe’ve received your order ${order} and are preparing it for shipment.`,
+      tracking: "As soon as your order ships, you’ll receive an email with your tracking number.",
+    },
+    es: {
+      confirmation: `Hola:\n\nHemos recibido tu pedido ${order} y lo estamos preparando.`,
+      tracking:
+        "En cuanto enviemos tu pedido, recibirás un correo electrónico con el número de seguimiento.",
+    },
+    de: {
+      confirmation: `Guten Tag,\n\nIhre Bestellung ${order} ist bei uns eingegangen und wird für den Versand vorbereitet.`,
+      tracking:
+        "Sobald Ihre Bestellung verschickt wird, erhalten Sie eine E-Mail mit Ihrer Sendungsnummer.",
+    },
+  }[language];
+  return [copy.confirmation, deliveryTimeframeCopy(locale), copy.tracking].join("\n\n");
+}
+
+const privateOrderLink =
+  /https?\\?:\/\/[^\s<>"`]+?\/orders\/[^/\s<>"`]+\/authenticate\b[^\s<>"`]*/gi;
+
+export function containsPrivateOrderLink(text: string) {
+  return text.search(privateOrderLink) !== -1;
+}
+
+export function redactPrivateOrderLinks(text: string) {
+  return text.replace(privateOrderLink, "[lien privé retiré]");
+}
+
 export function reportedTrackingNumber(message: { text?: string; html?: string }) {
   const body = emailBodyText(message.text, message.html)
     .slice(0, 6000)

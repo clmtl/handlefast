@@ -422,6 +422,50 @@ test("a reported tracking number preserves the storefront link without exposing 
   );
 });
 
+test("a confirmed unshipped order gets the delivery window and the dispatch email without a private link", async () => {
+  const f = await fixture(
+    "sav",
+    true,
+    "Avez-vous bien reçu ma commande ? Quand sera-t-elle livrée ?",
+  );
+  const order = await seedOrder(f);
+  const privateLink = "https://fixture.example/123/orders/synthetic/authenticate?key=fixture";
+  await f.t.run(async (ctx) => {
+    await ctx.db.patch(order.connectionId, { domain: "8vvazz-uj.myshopify.com" });
+    await ctx.db.patch(order.orderId, {
+      fulfillmentStatus: "UNFULFILLED",
+      customerStatusUrl: privateLink,
+    });
+    await ctx.db.delete(order.shipmentId);
+    const message = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", f.receiptId))
+      .unique();
+    if (!message) throw new Error("Missing message");
+    await ctx.db.patch(message._id, {
+      text: `${message.text}\n> Ancienne confirmation : ${privateLink}`,
+    });
+  });
+  const { prompt } = await context(f);
+  expect(prompt).not.toContain(privateLink);
+  expect(JSON.parse(prompt).delivery).toMatchObject({ preparing: true, linksPlaceholder: null });
+  model.mockResolvedValueOnce({
+    ...proposal,
+    procedureId: "order_tracking",
+    recommendation: { action: "reply", stepId: "preparing" },
+    draftReply: `Je ne peux pas confirmer de date de livraison. Consultez ${privateLink}.`,
+  });
+  await f.t.action(internal.humanReviewProcessing.process, {
+    receiptId: f.receiptId,
+    token: f.token,
+  });
+  expect((await current(f))?.humanReview?.proposal?.draftReply).toBe(
+    "Bonjour,\n\nVotre commande #SYNTHETIC1001 a bien été reçue et est en préparation.\n\n" +
+      "Le délai annoncé est de 8–15 jours ouvrés au total : 1–3 pour la préparation et l’expédition, puis 7–12 pour la livraison.\n\n" +
+      "Dès que votre commande sera expédiée, vous recevrez un e-mail avec votre numéro de suivi.",
+  );
+});
+
 test("human support suppresses a draft without customer language and ignores the shop locale", async () => {
   const f = await fixture("sav", true, "Where is my order?", "es-MX");
   const input = await context(f);

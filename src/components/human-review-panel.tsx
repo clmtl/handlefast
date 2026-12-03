@@ -7,6 +7,7 @@ import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { signSupportReply } from "../../convex/lib/automaticReplyPolicy";
 import { REVIEW_VERSION, reviewWarnings } from "../../convex/lib/humanReviewPolicy";
+import { containsPrivateOrderLink } from "../../convex/lib/savDelivery";
 import { AttributionBadge } from "./attribution-badge";
 import { Button } from "./ui/button";
 
@@ -202,6 +203,10 @@ export function HumanReviewPanel({
                           type="button"
                           disabled={busy || !draft.trim()}
                           onClick={() => {
+                            if (containsPrivateOrderLink(signed)) {
+                              setError("Retire le lien privé de commande avant l’envoi.");
+                              return;
+                            }
                             if (signed.length > 6000) {
                               setError(
                                 "Raccourcis ta réponse pour laisser la place à la signature.",
