@@ -1,6 +1,7 @@
 import { AwsClient } from "aws4fetch";
 import { env } from "../_generated/server";
 import { validMailbox, validMessageId } from "./automaticReplyPolicy";
+import { containsPrivateOrderLink } from "./savDelivery";
 
 type SesScope = "auth" | "shop";
 
@@ -50,6 +51,11 @@ export async function sendWithSes(
     deliveryKey?: string;
   },
 ): Promise<EmailDelivery> {
+  if (
+    scope === "shop" &&
+    [message.subject, message.text, message.html ?? ""].some(containsPrivateOrderLink)
+  )
+    return { retryable: false, definite: true };
   const credentials = sesCredentials(scope);
   if (!credentials) return { retryable: false, definite: true };
   const aws = new AwsClient({ ...credentials, service: "ses" });

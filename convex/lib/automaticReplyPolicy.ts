@@ -2,6 +2,7 @@ import { type Infer, v } from "convex/values";
 import { type Category, categoryValidator, priorityValidator } from "./emailClassificationPolicy";
 import { translation } from "./emailTranslationPolicy";
 import { storedReviewStatus } from "./humanReviewPolicy";
+import { deliveryTimeframeCopy, preparingDeliveryReply } from "./savDelivery";
 
 export const AUTO_REPLY_MODEL = "gpt-6-luna";
 export const AUTO_REPLY_WINDOW = 2 * 3600_000;
@@ -176,9 +177,6 @@ const copy = {
     tracking: "Voici les dernières informations enregistrées pour votre commande",
     status: "Statut d’expédition",
     trackingLink: "Suivi de la commande",
-    pending: "En préparation",
-    updated:
-      "Ces informations correspondent au dernier état enregistré ; elles ne constituent pas une date de livraison garantie.",
     bye: "Cordialement,",
     statuses: {
       InfoReceived: "Étiquette créée",
@@ -199,8 +197,6 @@ const copy = {
     tracking: "Here is the latest recorded information for your order",
     status: "Shipping status",
     trackingLink: "Order tracking",
-    pending: "Being prepared",
-    updated: "This is the latest recorded status, not a guaranteed delivery date.",
     bye: "Kind regards,",
     statuses: {
       InfoReceived: "Shipping information received",
@@ -221,8 +217,6 @@ const copy = {
     tracking: "Esta es la última información registrada de tu pedido",
     status: "Estado del envío",
     trackingLink: "Seguimiento del pedido",
-    pending: "En preparación",
-    updated: "Es el último estado registrado, no una fecha de entrega garantizada.",
     bye: "Un saludo,",
     statuses: {
       InfoReceived: "Información de envío recibida",
@@ -244,9 +238,6 @@ const copy = {
     tracking: "Hier finden Sie die zuletzt erfassten Informationen zu Ihrer Bestellung",
     status: "Versandstatus",
     trackingLink: "Sendungsverfolgung",
-    pending: "In Vorbereitung",
-    updated:
-      "Dies ist der zuletzt erfasste Status. Ein Liefertermin lässt sich daraus nicht ableiten.",
     bye: "Mit freundlichen Grüßen",
     statuses: {
       InfoReceived: "Versandinformationen erhalten",
@@ -285,7 +276,6 @@ export function renderAutomaticReply(
   category: Category,
   context: {
     orderName?: string;
-    statusUrl?: string;
     trackingUrls?: string[];
     statuses: string[];
     preparing: boolean;
@@ -323,19 +313,18 @@ export function renderAutomaticReply(
       !["order_status", "delivery_issue"].includes(category)
     )
       return null;
-    const states = context.preparing
-      ? [words.pending]
-      : context.statuses.map((status) => words.statuses[status as keyof typeof words.statuses]);
+    if (context.preparing) {
+      const preparing = preparingDeliveryReply(language, context.orderName);
+      return preparing ? signSupportReply(`${preparing}\n\n${words.bye}`, context.shopName) : null;
+    }
+    const states = context.statuses.map(
+      (status) => words.statuses[status as keyof typeof words.statuses],
+    );
     if (!states.length || states.some((status) => !status)) return null;
-    const links = context.trackingUrls?.length
-      ? context.trackingUrls
-      : context.statusUrl
-        ? [context.statusUrl]
-        : [];
-    const tracking = context.preparing
-      ? ""
-      : [...new Set(links)].map((url) => `\n${words.trackingLink}: ${url}`).join("");
-    body = `${words.tracking} ${context.orderName}:\n${words.status}: ${[...new Set(states)].join(", ")}.${tracking}\n\n${words.updated}`;
+    const tracking = [...new Set(context.trackingUrls)]
+      .map((url) => `\n${words.trackingLink}: ${url}`)
+      .join("");
+    body = `${words.tracking} ${context.orderName}:\n${words.status}: ${[...new Set(states)].join(", ")}.${tracking}\n\n${deliveryTimeframeCopy(language)}`;
   }
   return `${words.hello}\n\n${body}\n\n${words.bye}\n${context.shopName.replace(/[\r\n]/g, " ").slice(0, 100)}`;
 }

@@ -26,6 +26,7 @@ import { humanReviewContext, reviewReplyContext } from "./lib/humanReviewContext
 import { storedReviewStatus } from "./lib/humanReviewPolicy";
 import { replyAlias } from "./lib/inboundEmailRoutes";
 import { manualReplyTarget } from "./lib/manualReply";
+import { carrierTrackingUrl, containsPrivateOrderLink } from "./lib/savDelivery";
 import { writeSavStep } from "./lib/savTicketWorkflow";
 import { normalizeCustomerLocale, supportedEmailLanguage } from "./lib/shopLanguage";
 import { verifiedShopSender } from "./lib/shopSender";
@@ -281,6 +282,7 @@ export const approveManual = mutation({
     const target = await manualReplyTarget(ctx, receipt, existing?.status === "sent");
     const signature = supportSignature(shop);
     const body = signSupportReply(text, signature);
+    if (containsPrivateOrderLink(body)) throw new ConvexError("PrivateOrderLink");
     if (!target || !body || body.length > 6000 || target.to !== to || target.from !== from)
       throw new ConvexError("ManualReplyUnavailable");
     if (shop.supportSignatureName && body !== text.trim())
@@ -488,9 +490,7 @@ export const prepared = internalMutation({
     }
     const cached = await cachedOrderContext(ctx, receipt, info.message),
       order = cached?.identityMatches ? cached.selected : null;
-    const preparing = Boolean(
-      order && order.fulfillmentStatus === "UNFULFILLED" && !cached?.shipments.length,
-    );
+    const preparing = Boolean(order && info.context.preparingOrder);
     if (
       plan.intent === "tracking" &&
       ((info.context.warnings.includes("stale_tracking") && !preparing) ||
@@ -524,11 +524,14 @@ export const prepared = internalMutation({
     const shipments = cached?.shipments.filter((shipment) => shipment.active) ?? [];
     const trackingUrls =
       order && cached
-        ? shipments.flatMap((shipment) => shipmentTrackingUrl(cached.domain, shipment.number) ?? [])
+        ? shipments.map(
+            (shipment) =>
+              shipmentTrackingUrl(cached.domain, shipment.number) ??
+              carrierTrackingUrl(shipment.number),
+          )
         : [];
     const text = renderAutomaticReply(plan, language, info.classification.category, {
       orderName: order?.name,
-      statusUrl: order?.customerStatusUrl,
       trackingUrls,
       statuses: shipments.map((shipment) => shipment.status),
       preparing,

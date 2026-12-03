@@ -9,7 +9,12 @@ import {
 } from "./automaticReplyPolicy";
 import { emailOrderReferences } from "./commerceModel";
 import { REVIEW_VERSION, type ReviewWarning, replyBlockReason } from "./humanReviewPolicy";
-import { carrierTrackingUrl, deliveryTimeframe, reportedTrackingNumber } from "./savDelivery";
+import {
+  carrierTrackingUrl,
+  deliveryTimeframe,
+  redactPrivateOrderLinks,
+  reportedTrackingNumber,
+} from "./savDelivery";
 import { defaultSavProfile, effectiveSavProcedures, stepAvailable } from "./savPlaybook";
 import { shopifyContactAddress } from "./shopifyContact";
 import { shopLocale, supportedEmailLanguage } from "./shopLanguage";
@@ -31,6 +36,15 @@ export async function humanReviewContext(
   const selected = cached?.identityMatches ? cached.selected : null;
   const usable = selected && selected.placedAt > Date.now() - 365 * 86_400_000 ? selected : null;
   const activeShipments = cached?.shipments.filter((shipment) => shipment.active) ?? [];
+  const preparingOrder =
+    usable &&
+    !usable.cancelled &&
+    usable.syncedAt >= Date.now() - 24 * 3600_000 &&
+    ["PAID", "PARTIALLY_PAID", "AUTHORIZED"].includes(usable.financialStatus) &&
+    usable.fulfillmentStatus === "UNFULFILLED" &&
+    !activeShipments.length
+      ? usable.name
+      : null;
   const shipments = usable ? activeShipments.slice(0, 5) : [];
   const trackingUrls = shipments.map((shipment) =>
     shipmentTrackingUrl(cached?.domain ?? "", shipment.number),
@@ -64,14 +78,14 @@ export async function humanReviewContext(
   const carrierLinks = reportedNumber
     ? [carrierTrackingUrl(reportedNumber)]
     : shipments.map((shipment) => carrierTrackingUrl(shipment.number));
-  const deliveryLinks =
-    [
-      reportedTrackingUrl ? [reportedTrackingUrl] : [],
-      verifiedTrackingLinks,
-      usable?.customerStatusUrl ? [usable.customerStatusUrl] : [],
-      carrierLinks,
-      storefront ? [new URL(storefront.trackingUpdatePage, storefront.origins[0]).href] : [],
-    ].find((links) => links.length) ?? [];
+  const deliveryLinks = preparingOrder
+    ? []
+    : ([
+        reportedTrackingUrl ? [reportedTrackingUrl] : [],
+        verifiedTrackingLinks,
+        carrierLinks,
+        storefront ? [new URL(storefront.trackingUpdatePage, storefront.origins[0]).href] : [],
+      ].find((links) => links.length) ?? []);
   const body = message?.text?.trim() || message?.html?.replace(/<[^>]*>/g, " ").trim() || "";
   const warnings: ReviewWarning[] = [];
   if (!usable)
@@ -289,12 +303,20 @@ export async function humanReviewContext(
     delivery: {
       timeframe: deliveryTimeframe,
       timeframePlaceholder: "{{DELIVERY_TIMEFRAME}}",
+      preparing: Boolean(preparingOrder),
       deadlineExceeded,
       reportedNumber: reportedNumber ?? null,
       linksPlaceholder: deliveryLinks.length ? "{{DELIVERY_LINKS}}" : null,
     },
-    history: history.map(({ id: _id, ...entry }) => entry),
-    email: { subject: message?.subject?.slice(0, 500) ?? "", body: body.slice(0, 6000), previous },
+    history: history.map(({ id: _id, ...entry }) => ({
+      ...entry,
+      text: redactPrivateOrderLinks(entry.text),
+    })),
+    email: {
+      subject: redactPrivateOrderLinks(message?.subject?.slice(0, 500) ?? ""),
+      body: redactPrivateOrderLinks(body.slice(0, 6000)),
+      previous: redactPrivateOrderLinks(previous),
+    },
     classification: receipt.classification
       ? {
           category: receipt.classification.category,
@@ -315,7 +337,6 @@ export async function humanReviewContext(
           items: usable.items
             .slice(0, 5)
             .map((item) => ({ title: item.title.slice(0, 200), quantity: item.quantity })),
-          statusUrlPlaceholder: usable.customerStatusUrl ? "{{ORDER_STATUS_URL}}" : null,
           shipments: shipments.map((s, index) => ({
             status: s.status,
             trackingNumberPlaceholder: `{{TRACKING_${index + 1}}}`,
@@ -342,10 +363,8 @@ export async function humanReviewContext(
     classification: receipt.classification ?? null,
     classificationUpdatedAt: receipt.classificationUpdatedAt ?? null,
     reason,
-    delivery: [deadlineExceeded, reportedNumber ?? null, deliveryLinks],
-    order: usable
-      ? [usable._id, usable.sourceUpdatedAt, usable.generation, usable.customerStatusUrl ?? null]
-      : null,
+    delivery: [deadlineExceeded, reportedNumber ?? null, preparingOrder, deliveryLinks],
+    order: usable ? [usable._id, usable.sourceUpdatedAt, usable.generation] : null,
     // A changed/suppressed/manual association invalidates even an otherwise identical order.
     selected: cached?.selected?._id ?? null,
     mode: cached?.mode ?? null,
@@ -379,7 +398,7 @@ export async function humanReviewContext(
     selectedStep,
     workflowActive: Boolean(procedure && step),
     workflowRevision: procedure && step ? workflow?.revision : undefined,
-    orderStatusUrl: usable?.customerStatusUrl,
+    preparingOrder,
     trackingNumbers: shipments.map((shipment) => shipment.number),
     trackingUrls,
     deliveryLinks,

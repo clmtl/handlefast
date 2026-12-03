@@ -1026,7 +1026,7 @@ test("a newly observed pickup is drafted in the checkout language, deduplicated 
   });
   expect(
     (await f.t.mutation(internal.deliveryMonitoring.claimSend, { id }))?.payload.text,
-  ).toContain("Ritiri il pacco con TEST-TRACKING. https://example.com/order/status");
+  ).toContain("Ritiri il pacco con TEST-TRACKING. https://t.17track.net/en#nums=TEST-TRACKING");
 });
 
 async function trackingFixture() {
