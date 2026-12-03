@@ -5,16 +5,10 @@ import { useEffect, useId, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
-import { signSupportReply, statusAfterManualReply } from "../../convex/lib/automaticReplyPolicy";
-import {
-  REVIEW_VERSION,
-  type ReviewStatus,
-  reviewStatuses,
-  reviewWarnings,
-} from "../../convex/lib/humanReviewPolicy";
+import { signSupportReply } from "../../convex/lib/automaticReplyPolicy";
+import { REVIEW_VERSION, reviewWarnings } from "../../convex/lib/humanReviewPolicy";
 import { AttributionBadge } from "./attribution-badge";
 import { Button } from "./ui/button";
-import { NativeSelect, NativeSelectOption } from "./ui/native-select";
 
 export function HumanReviewPanel({
   receiptId,
@@ -24,13 +18,11 @@ export function HumanReviewPanel({
   value: FunctionReturnType<typeof api.humanReviews.get> | undefined;
 }) {
   const titleId = useId();
-  const statusId = useId();
   const request = useMutation(api.humanReviews.request);
   const refresh = useMutation(api.humanReviews.refreshIfNeeded);
   const saveDraft = useMutation(api.humanReviews.saveDraft);
   const approve = useMutation(api.automaticReplies.approveManual);
   const [text, setText] = useState<string | null>(null);
-  const [chosenStatus, setChosenStatus] = useState<ReviewStatus>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -92,15 +84,6 @@ export function HumanReviewPanel({
   const settled = review?.status === "resolved" || review?.status === "waiting_customer";
   const preparing = Boolean(review?.job || (!review?.proposal && needsRefresh && !error));
   const showComposer = canManage || Boolean(draft);
-  const afterReply =
-    chosenStatus ??
-    statusAfterManualReply(
-      draft,
-      signatureName,
-      generatedDraft,
-      proposal?.recommendation?.afterReply,
-      suggestedDraft,
-    );
   const signed = signSupportReply(draft, signatureName);
   const canRegenerate = canManage && !settled && !preparing && !stepRequiresConfirmation;
   const regenerate = () =>
@@ -179,35 +162,9 @@ export function HumanReviewPanel({
                 {canManage && (
                   <div className="flex flex-wrap items-end justify-between gap-3">
                     {sendTarget ? (
-                      <div className="min-w-0 space-y-2 text-xs">
-                        <p className="break-all text-muted-foreground">
-                          <span className="font-medium text-foreground">À</span> {sendTarget.to}
-                        </p>
-                        {draft.trim() && (
-                          <label
-                            htmlFor={statusId}
-                            className="flex flex-wrap items-center gap-2 text-muted-foreground"
-                          >
-                            Statut après l’envoi
-                            <NativeSelect
-                              id={statusId}
-                              size="sm"
-                              value={afterReply}
-                              onChange={(event) =>
-                                setChosenStatus(event.target.value as ReviewStatus)
-                              }
-                              disabled={busy}
-                              className="bg-card text-foreground"
-                            >
-                              {Object.entries(reviewStatuses).map(([status, label]) => (
-                                <NativeSelectOption key={status} value={status}>
-                                  {label}
-                                </NativeSelectOption>
-                              ))}
-                            </NativeSelect>
-                          </label>
-                        )}
-                      </div>
+                      <p className="min-w-0 break-all text-xs text-muted-foreground">
+                        <span className="font-medium text-foreground">À</span> {sendTarget.to}
+                      </p>
                     ) : (
                       <p className="text-xs text-muted-foreground">
                         L’envoi est actuellement indisponible.
@@ -257,7 +214,6 @@ export function HumanReviewPanel({
                                 ...sendTarget,
                                 text: signed,
                                 workflowRevision,
-                                ticketStatusAfterReply: afterReply,
                                 expectedReply:
                                   generatedDraft && review
                                     ? {
@@ -267,7 +223,6 @@ export function HumanReviewPanel({
                                     : undefined,
                               });
                               setText(null);
-                              setChosenStatus(undefined);
                               setNotice("Envoi validé.");
                             }, "La réponse a changé ou l’envoi est indisponible. Vérifie le ticket.");
                           }}
