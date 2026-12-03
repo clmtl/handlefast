@@ -1,7 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { type ReviewStatus, reviewStatuses } from "./lib/humanReviewPolicy";
+import { reviewStatuses } from "./lib/humanReviewPolicy";
 import { humanActor, recordTicketActivity } from "./lib/ticketActivity";
 
 export async function latestSavReceipt(
@@ -70,7 +70,6 @@ export async function refreshTicket(
 export async function markTicketAnswered(
   ctx: MutationCtx,
   receipt: Doc<"emailReceipts">,
-  status: ReviewStatus = "waiting_customer",
   approvedBy?: Id<"profiles">,
 ) {
   if (receipt.triage?.bucket !== "sav" || receipt.expiresAt <= Date.now()) return;
@@ -78,21 +77,20 @@ export async function markTicketAnswered(
   const review = receipt.humanReview;
   await ctx.db.patch(receipt._id, {
     humanReview: {
-      status,
-      requiresTeamAction: status === "open" ? true : undefined,
+      status: "waiting_customer",
       reason: review?.reason ?? "auto_reply_disabled",
       createdAt: review?.createdAt ?? now,
       updatedAt: now,
       updatedBy: approvedBy ?? review?.updatedBy,
     },
   });
-  if (approvedBy && status !== review?.status)
+  if (approvedBy && review?.status !== "waiting_customer")
     await recordTicketActivity(
       ctx,
       receipt,
       "status_changed",
       humanActor(approvedBy),
-      reviewStatuses[status],
+      reviewStatuses.waiting_customer,
     );
 }
 

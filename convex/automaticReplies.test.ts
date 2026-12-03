@@ -1143,7 +1143,7 @@ test("a new guided step permits a follow-up after sending on the same ticket", a
   expect(followUp?.payload.text).toBe(`${args.text}\n\nSAV automatic`);
 });
 
-test("a manual reply can be sent without an AI review and sets the selected status after delivery", async () => {
+test("a manual reply waits for the customer after delivery and can then be closed by an agent", async () => {
   const f = await fixture({ enabled: false });
   await f.t.run((ctx) => ctx.db.patch(f.receiptId, { humanReview: undefined }));
   const composer = await f.shop.client.query(api.humanReviews.get, { receiptId: f.receiptId });
@@ -1153,19 +1153,39 @@ test("a manual reply can be sent without an AI review and sets the selected stat
     receiptId: f.receiptId,
     ...composer.sendTarget,
     text: "Pouvez-vous préciser votre demande ?",
-    ticketStatusAfterReply: "waiting_customer",
   });
   const queued = await requireRow(f);
   expect((await receipt(f))?.humanReview).toBeUndefined();
   expect(queued.payload?.text).toBe("Pouvez-vous préciser votre demande ?\n\nSAV automatic");
   const input = await f.t.mutation(internal.automaticReplies.claimSend, { id: queued._id });
   if (!input) throw new Error("Missing manual send claim");
+  const markResolved = () =>
+    f.shop.client.mutation(api.humanReviews.setStatus, {
+      receiptId: f.receiptId,
+      status: "resolved",
+    });
+  await expect(markResolved()).rejects.toThrow("SendAlreadyStarted");
   await f.t.mutation(internal.automaticReplies.sent, {
     id: queued._id,
     token: input.token,
     providerId: "accepted",
   });
   expect((await receipt(f))?.humanReview?.status).toBe("waiting_customer");
+  const timeline = () =>
+    f.shop.client.query(api.emailConversations.timeline, {
+      receiptId: f.receiptId,
+      includeOlder: false,
+    });
+  expect((await timeline()).find((message) => message.receiptId === f.receiptId)).toMatchObject({
+    ticketStatus: "waiting_customer",
+    canResolve: true,
+  });
+  await markResolved();
+  expect((await receipt(f))?.humanReview?.status).toBe("resolved");
+  expect((await f.t.run((ctx) => ctx.db.get(queued.conversationId)))?.status).toBe("closed");
+  expect(
+    (await timeline()).find((message) => message.receiptId === f.receiptId)?.canResolve,
+  ).not.toBe(true);
 });
 
 test("an invited agent can approve a manual SAV reply without enabling automatic replies", async () => {
@@ -1226,7 +1246,7 @@ test("a provider-accepted AI reply is attributed once in the ticket and transcri
   expect(transcript.find((item) => item.id === reply._id)).toMatchObject({ actor: { type: "ai" } });
 });
 
-test("the approved post-send status keeps a supplier investigation assigned to the team", async () => {
+test("older clients and queued replies cannot override the status after sending", async () => {
   const f = await fixture();
   vi.stubEnv("REQUIRE_EMAIL_APPROVAL", "true");
   await f.shop.client.mutation(api.automaticReplies.cancel, { receiptId: f.receiptId });
@@ -1240,7 +1260,7 @@ test("the approved post-send status keeps a supplier investigation assigned to t
   });
   const queued = await row(f);
   if (!queued) throw new Error("Missing queued reply");
-  expect(queued.ticketStatusAfterReply).toBe("open");
+  expect(queued.ticketStatusAfterReply).toBe("waiting_customer");
   await f.t.run((ctx) => ctx.db.patch(queued._id, { ticketStatusAfterReply: "in_progress" }));
   await expect(
     f.t.mutation(internal.savTickets.migrateInProgress, {
@@ -1257,12 +1277,20 @@ test("the approved post-send status keeps a supplier investigation assigned to t
     token: input.token,
     providerId: "accepted",
   });
-  expect((await receipt(f))?.humanReview).toMatchObject({
-    status: "open",
-    requiresTeamAction: true,
-    job: expect.any(Object),
+  expect((await receipt(f))?.humanReview?.status).toBe("waiting_customer");
+  expect((await row(f))?.ticketStatusAfterReply).toBe("waiting_customer");
+  expect(await f.shop.client.query(api.humanReviews.get, { receiptId: f.receiptId })).toBeNull();
+});
+
+test("marking a ticket as treated cancels an automatic reply that has not been sent", async () => {
+  const f = await fixture();
+  const automatic = await ready(f);
+  await f.shop.client.mutation(api.humanReviews.setStatus, {
+    receiptId: f.receiptId,
+    status: "resolved",
   });
-  expect(
-    (await f.shop.client.query(api.humanReviews.get, { receiptId: f.receiptId }))?.sendTarget,
-  ).toBeNull();
+  expect((await receipt(f))?.humanReview?.status).toBe("resolved");
+  expect((await receipt(f))?.humanReview?.job).toBeUndefined();
+  expect(await row(f)).toMatchObject({ status: "cancelled", attempts: 0 });
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: automatic._id })).toBeNull();
 });

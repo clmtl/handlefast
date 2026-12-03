@@ -9,6 +9,7 @@ import {
   type QueryCtx,
   query,
 } from "./_generated/server";
+import { cancelAutomaticReply } from "./automaticReplies";
 import { requireInboxScope, requireShopMembership } from "./lib/authorization";
 import { activeAutoReply, signSupportReply, supportSignature } from "./lib/automaticReplyPolicy";
 import { categoryValidator, priorityValidator } from "./lib/emailClassificationPolicy";
@@ -62,6 +63,7 @@ export async function ensureHumanReview(
   if (
     receipt?.triage?.bucket !== "sav" ||
     receipt.status !== "processed" ||
+    receipt.humanReview?.status === "resolved" ||
     receipt.expiresAt <= Date.now()
   )
     return;
@@ -93,7 +95,7 @@ export async function ensureHumanReview(
   await ctx.db.patch(receiptId, { humanReview: review });
 }
 
-async function editableReview(ctx: MutationCtx, receiptId: Id<"emailReceipts">) {
+async function editableReview(ctx: MutationCtx, receiptId: Id<"emailReceipts">, closing = false) {
   const receipt = await ctx.db.get(receiptId);
   if (!receipt || receipt.expiresAt <= Date.now()) throw new ConvexError("EmailUnavailable");
   const auth = await requireShopMembership(ctx, receipt.shopId);
@@ -105,9 +107,13 @@ async function editableReview(ctx: MutationCtx, receiptId: Id<"emailReceipts">) 
     .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
     .order("desc")
     .first();
-  if (blocksReview(automatic, (await humanReviewContext(ctx, receipt)).workflowRevision))
+  if (
+    !closing &&
+    automatic &&
+    blocksReview(automatic, (await humanReviewContext(ctx, receipt)).workflowRevision)
+  )
     throw new ConvexError("AutomaticReplyActive");
-  return { ...auth, receipt };
+  return { ...auth, receipt, automatic };
 }
 
 export const request = mutation({
@@ -150,26 +156,54 @@ export const setStatus = mutation({
   },
   returns: v.null(),
   handler: async (ctx, { receiptId, status, expectedProposalAt }) => {
-    const { receipt, profile } = await editableReview(ctx, receiptId);
-    if (!receipt.humanReview) throw new ConvexError("ReviewUnavailable");
+    const closing = status === "resolved";
+    const { receipt, profile, automatic } = await editableReview(ctx, receiptId, closing);
+    const review = receipt.humanReview;
+    if (!review && !closing) throw new ConvexError("ReviewUnavailable");
     if (
       expectedProposalAt !== undefined &&
-      (receipt.humanReview.generatedAt !== expectedProposalAt ||
-        receipt.humanReview.job ||
-        suggestedStatus(receipt.humanReview.proposal?.recommendation?.action) !== status ||
-        receipt.humanReview.contextKey !== (await humanReviewContext(ctx, receipt)).contextKey)
+      (!review ||
+        review.generatedAt !== expectedProposalAt ||
+        review.job ||
+        suggestedStatus(review.proposal?.recommendation?.action) !== status ||
+        review.contextKey !== (await humanReviewContext(ctx, receipt)).contextKey)
     )
       throw new ConvexError("SavProposalChanged");
-    if (receipt.humanReview.status === status) return null;
+    if (review?.status === status) return null;
+    const now = Date.now();
+    const pendingReply =
+      automatic && activeAutoReply.has(automatic.status) && automatic.status !== "sent";
+    if (closing) {
+      if (pendingReply && automatic.attempts > 0) throw new ConvexError("SendAlreadyStarted");
+      const message = await ctx.db
+        .query("supportMessages")
+        .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+        .first();
+      const conversation = message?.conversationId
+        ? await ctx.db.get(message.conversationId)
+        : null;
+      if (
+        receipt.ticketVisible === false ||
+        (conversation?.ticketReceiptId && conversation.ticketReceiptId !== receiptId)
+      )
+        throw new ConvexError("TicketChanged");
+      if (conversation) await ctx.db.patch(conversation._id, { status: "closed", updatedAt: now });
+    }
     await ctx.db.patch(receiptId, {
       humanReview: {
-        ...receipt.humanReview,
+        reason: "auto_reply_disabled",
+        createdAt: now,
+        ...review,
         status,
         requiresTeamAction: undefined,
-        updatedAt: Date.now(),
+        updatedAt: now,
         updatedBy: profile._id,
       },
     });
+    if (closing && pendingReply) {
+      await cancelAutomaticReply(ctx, receiptId);
+      await recordTicketActivity(ctx, receipt, "reply_cancelled", humanActor(profile._id));
+    }
     await recordTicketActivity(
       ctx,
       receipt,
@@ -275,7 +309,9 @@ export const get = query({
       supportSignature(shop),
     );
     const target =
-      membership.role === "viewer" ? null : await reviewSendTarget(ctx, receipt, context, reply);
+      membership.role === "viewer" || receipt.humanReview?.status === "resolved"
+        ? null
+        : await reviewSendTarget(ctx, receipt, context, reply);
     return {
       suggestedDraft: reply.suggestedDraft,
       suggestedStepPending: Boolean(reply.pendingStep),
@@ -484,7 +520,7 @@ async function saveProposal(
   proposal: InferProposal,
   contextKey: string,
   draftLocale?: string,
-  automaticStatus?: ReviewStatus,
+  requiresTeamAction?: boolean,
 ) {
   const review = receipt.humanReview;
   if (!review) return;
@@ -492,12 +528,7 @@ async function saveProposal(
   await ctx.db.patch(receipt._id, {
     humanReview: {
       ...rest,
-      ...(automaticStatus && {
-        status: automaticStatus,
-        requiresTeamAction: automaticStatus === "open" ? true : undefined,
-        updatedAt: Date.now(),
-        updatedBy: undefined,
-      }),
+      ...(requiresTeamAction && { requiresTeamAction: true }),
       proposal,
       contextKey,
       draftLocale,
@@ -537,10 +568,6 @@ export const complete = internalMutation({
         ? {
             action: proposal.recommendation.action,
             stepId: validStep ? step?.id : undefined,
-            afterReply:
-              proposal.recommendation.action === "reply"
-                ? normalizeReviewStatus(proposal.recommendation.afterReply)
-                : undefined,
           }
         : undefined;
     const canDraft =
@@ -548,31 +575,13 @@ export const complete = internalMutation({
       (!recommendation || recommendation.action === "reply") &&
       (!proposal.recommendation?.stepId || validStep) &&
       (!step?.confirmation || Boolean(selected?.verifiedAction) || selected?.id === "investigate");
-    const nextStatus = suggestedStatus(recommendation?.action);
-    const conversation = context.conversation;
-    const automaticStatus =
-      nextStatus &&
+    const requiresTeamAction =
+      recommendation?.action === "team" &&
       currentContext &&
-      conversation?.ticketReceiptId === receiptId &&
-      review.status !== "resolved" &&
-      (review.status !== nextStatus || (nextStatus === "open" && !review.requiresTeamAction)) &&
+      context.conversation?.ticketReceiptId === receiptId &&
+      normalizeReviewStatus(review.status) === "open" &&
       !(review.updatedBy && review.updatedAt > job.requestedAt) &&
-      !blocksReview(context.automatic, context.workflowRevision) &&
-      (nextStatus === "open" ||
-        (context.hasOutbound &&
-          (!proposal.recommendation?.stepId || (validStep && selected?.id === step?.id)) &&
-          !review.editedDraft?.trim() &&
-          (proposal.confidence ?? 0) >= 0.9 &&
-          !context.warnings.some((warning) =>
-            [
-              "classification_uncertain",
-              "truncated_input",
-              "attachments_not_read",
-              "identity_mismatch",
-            ].includes(warning),
-          )))
-        ? nextStatus
-        : undefined;
+      !blocksReview(context.automatic, context.workflowRevision);
     await saveProposal(
       ctx,
       receipt,
@@ -588,7 +597,7 @@ export const complete = internalMutation({
           ),
       contextKey,
       currentContext ? proposal.customerLocale : undefined,
-      automaticStatus,
+      requiresTeamAction,
     );
     if (currentContext && proposal.source === "ai")
       await recordTicketActivity(
@@ -600,25 +609,6 @@ export const complete = internalMutation({
           ? `Brouillon · ${proposal.customerLocale}`
           : "Résumé et proposition",
       );
-    if (automaticStatus && conversation) {
-      await ctx.db.patch(conversation._id, {
-        status:
-          automaticStatus === "resolved"
-            ? "closed"
-            : automaticStatus === "waiting_customer"
-              ? "pending"
-              : "open",
-        updatedAt: Date.now(),
-      });
-      if (normalizeReviewStatus(review.status) !== automaticStatus)
-        await recordTicketActivity(
-          ctx,
-          receipt,
-          "status_changed",
-          aiActor,
-          reviewStatuses[automaticStatus],
-        );
-    }
     return null;
   },
 });

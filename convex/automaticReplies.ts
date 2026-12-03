@@ -16,7 +16,6 @@ import {
   planValidator,
   renderAutomaticReply,
   signSupportReply,
-  statusAfterManualReply,
   supportSignature,
   suppressAutoResponse,
   validMailbox,
@@ -24,7 +23,7 @@ import {
 } from "./lib/automaticReplyPolicy";
 import { emailOrderReferences } from "./lib/commerceModel";
 import { humanReviewContext, reviewReplyContext } from "./lib/humanReviewContext";
-import { normalizeReviewStatus, storedReviewStatus } from "./lib/humanReviewPolicy";
+import { storedReviewStatus } from "./lib/humanReviewPolicy";
 import { replyAlias } from "./lib/inboundEmailRoutes";
 import { manualReplyTarget } from "./lib/manualReply";
 import { writeSavStep } from "./lib/savTicketWorkflow";
@@ -261,6 +260,7 @@ export const approveManual = mutation({
     to: v.string(),
     from: v.string(),
     workflowRevision: v.optional(v.number()),
+    // Previously loaded clients still submit a status. Every accepted reply now waits for the customer.
     ticketStatusAfterReply: v.optional(storedReviewStatus),
     expectedReply: v.optional(
       v.object({ generatedAt: v.optional(v.number()), draftUpdatedAt: v.optional(v.number()) }),
@@ -268,10 +268,7 @@ export const approveManual = mutation({
   },
 
   returns: v.null(),
-  handler: async (
-    ctx,
-    { receiptId, text, to, from, workflowRevision, ticketStatusAfterReply, expectedReply },
-  ) => {
+  handler: async (ctx, { receiptId, text, to, from, workflowRevision, expectedReply }) => {
     const receipt = await ctx.db.get(receiptId);
     if (!receipt) throw new ConvexError("EmailUnavailable");
     const { membership, profile, shop } = await requireShopMembership(ctx, receipt.shopId);
@@ -291,6 +288,7 @@ export const approveManual = mutation({
     const context = await humanReviewContext(ctx, receipt);
     if (context.workflowRevision !== workflowRevision) throw new ConvexError("SavStepChanged");
     const review = receipt.humanReview;
+    if (review?.status === "resolved") throw new ConvexError("ManualReplyUnavailable");
     const reply = expectedReply
       ? reviewReplyContext(review, context, receipt.classification, signature)
       : undefined;
@@ -301,7 +299,6 @@ export const approveManual = mutation({
         (review.proposal && review.contextKey !== context.contextKey) ||
         review.generatedAt !== expectedReply.generatedAt ||
         review.draftUpdatedAt !== expectedReply.draftUpdatedAt ||
-        review.status === "resolved" ||
         review.status === "waiting_customer" ||
         reply?.stepRequiresConfirmation)
     )
@@ -356,17 +353,7 @@ export const approveManual = mutation({
             signSupportReply(receipt.humanReview.proposal.draftReply, signature) === body,
         ),
       workflowRevision: approvedRevision,
-      ticketStatusAfterReply:
-        normalizeReviewStatus(ticketStatusAfterReply) ??
-        (reply
-          ? statusAfterManualReply(
-              body,
-              signature,
-              reply.draft,
-              reply.proposal?.recommendation?.afterReply,
-              reply.suggestedDraft,
-            )
-          : undefined),
+      ticketStatusAfterReply: "waiting_customer" as const,
       status: "ready" as const,
       revision: 0,
       createdAt: now,
@@ -680,10 +667,10 @@ export const sent = internalMutation({
       status: "sent",
       providerId,
       sentAt: Date.now(),
+      ticketStatusAfterReply: "waiting_customer",
       token: undefined,
       reason: undefined,
     });
-    const ticketStatus = normalizeReviewStatus(row.ticketStatusAfterReply) ?? "waiting_customer";
     const receipt = await ctx.db.get(row.receiptId);
     if (receipt) {
       await recordTicketActivity(
@@ -694,17 +681,14 @@ export const sent = internalMutation({
         row.generatedDraft ? "À partir d’un brouillon de l’IA" : undefined,
         row._id,
       );
-      await markTicketAnswered(ctx, receipt, ticketStatus, row.approvedBy);
+      await markTicketAnswered(ctx, receipt, row.approvedBy);
     }
     const conversation = await ctx.db.get(row.conversationId);
     if (
       conversation &&
       (!conversation.ticketReceiptId || conversation.ticketReceiptId === row.receiptId)
     ) {
-      const status =
-        ticketStatus === "resolved" ? "closed" : ticketStatus === "open" ? "open" : "pending";
-      await ctx.db.patch(conversation._id, { status, updatedAt: Date.now() });
-      if (ticketStatus === "open") await ensureHumanReview(ctx, row.receiptId, true);
+      await ctx.db.patch(conversation._id, { status: "pending", updatedAt: Date.now() });
     }
     return null;
   },

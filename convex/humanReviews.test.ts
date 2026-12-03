@@ -1006,13 +1006,9 @@ test("a recommendation cannot automatically put a ticket in waiting status witho
 });
 
 test.each([
-  { action: "wait_customer", status: "waiting_customer", conversationStatus: "pending" },
-  { action: "resolve", status: "resolved", conversationStatus: "closed" },
-] as const)("applies $action automatically when there is a previous outbound reply", async ({
-  action,
-  status,
-  conversationStatus,
-}) => {
+  "wait_customer",
+  "resolve",
+] as const)("keeps a ticket open when AI recommends %s after an earlier reply", async (action) => {
   const f = await fixture();
   const receiptId = f.receiptId;
   const conversationId = await f.t.run(async (ctx) => {
@@ -1039,15 +1035,15 @@ test.each([
   });
   model.mockResolvedValueOnce({ ...proposal, recommendation: { action } });
   await f.t.action(internal.humanReviewProcessing.process, { receiptId, token: f.token });
-  expect((await current(f))?.humanReview?.status).toBe(status);
-  expect((await f.t.run((ctx) => ctx.db.get(conversationId)))?.status).toBe(conversationStatus);
-  expect(await f.shop.client.query(api.ticketActivity.list, { receiptId })).toContainEqual(
+  expect((await current(f))?.humanReview?.status).toBe("open");
+  expect((await f.t.run((ctx) => ctx.db.get(conversationId)))?.status).toBe("open");
+  expect(await f.shop.client.query(api.ticketActivity.list, { receiptId })).not.toContainEqual(
     expect.objectContaining({ action: "status_changed", actor: { type: "ai" } }),
   );
   expect(await f.t.run((ctx) => ctx.db.query("automaticReplies").first())).toBeNull();
 });
 
-test("one approval records a simple SAV step and applies the proposed status only after sending", async () => {
+test("one approval records a simple SAV step and waits for the customer only after sending", async () => {
   const f = await fixture();
   const receiptId = f.receiptId;
   const text = "Pouvez-vous confirmer votre adresse de livraison ?";

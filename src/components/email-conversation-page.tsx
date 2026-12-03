@@ -1,9 +1,11 @@
-import { useAction, useQuery } from "convex/react";
+import { useAction, useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
+import { ConvexError } from "convex/values";
 import {
   ArrowDown,
   ArrowLeft,
   ChevronDown,
+  CircleCheck,
   Languages,
   Mail,
   Maximize2,
@@ -45,6 +47,9 @@ export function EmailConversationPage({
   onBack: () => void;
 }) {
   const [includeOlder, setIncludeOlder] = useState(false);
+  const [resolving, setResolving] = useState(false);
+  const [resolveError, setResolveError] = useState("");
+  const setStatus = useMutation(api.humanReviews.setStatus);
   const title = useRef<HTMLHeadingElement>(null);
   const replyCard = useRef<HTMLDivElement>(null);
   const messages = useQuery(api.emailConversations.timeline, { receiptId, shopId, includeOlder });
@@ -110,27 +115,61 @@ export function EmailConversationPage({
             </div>
           )}
         </div>
-        {showReplyShortcut && (
-          <Button
-            type="button"
-            variant="secondary"
-            className="bg-accent text-accent-foreground hover:bg-accent/70"
-            onClick={() => {
-              replyCard.current?.scrollIntoView({ block: "start" });
-              replyCard.current?.focus({ preventScroll: true });
-            }}
-          >
-            {showDraftShortcut ? (
-              <>
-                <Sparkles aria-hidden="true" /> Voir le brouillon IA
-              </>
-            ) : (
-              <>
-                <Send aria-hidden="true" /> Répondre
-              </>
+        {(showReplyShortcut || incoming?.canResolve) && (
+          <div className="flex flex-wrap gap-2">
+            {showReplyShortcut && (
+              <Button
+                type="button"
+                variant="secondary"
+                className="bg-accent text-accent-foreground hover:bg-accent/70"
+                onClick={() => {
+                  replyCard.current?.scrollIntoView({ block: "start" });
+                  replyCard.current?.focus({ preventScroll: true });
+                }}
+              >
+                {showDraftShortcut ? (
+                  <>
+                    <Sparkles aria-hidden="true" /> Voir le brouillon IA
+                  </>
+                ) : (
+                  <>
+                    <Send aria-hidden="true" /> Répondre
+                  </>
+                )}
+                <ArrowDown aria-hidden="true" />
+              </Button>
             )}
-            <ArrowDown aria-hidden="true" />
-          </Button>
+            {incoming?.canResolve && incoming.receiptId && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={resolving}
+                onClick={() => {
+                  const receiptId = incoming.receiptId;
+                  if (!receiptId) return;
+                  setResolving(true);
+                  setResolveError("");
+                  void setStatus({ receiptId, status: "resolved" })
+                    .then(() => title.current?.focus({ preventScroll: true }))
+                    .catch((error: unknown) =>
+                      setResolveError(
+                        error instanceof ConvexError && error.data === "SendAlreadyStarted"
+                          ? "Attends la fin de l’envoi avant de marquer le ticket comme traité."
+                          : "Impossible de marquer le ticket comme traité.",
+                      ),
+                    )
+                    .finally(() => setResolving(false));
+                }}
+              >
+                <CircleCheck aria-hidden="true" /> Marquer comme traité
+              </Button>
+            )}
+          </div>
+        )}
+        {resolveError && (
+          <p role="alert" className="w-full text-sm text-destructive">
+            {resolveError}
+          </p>
         )}
       </header>
       {messages === undefined && (
