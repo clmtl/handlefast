@@ -1,5 +1,14 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowRight, Bot, Inbox, ListChecks, ShoppingBag, Truck } from "lucide-react";
+import {
+  ArrowRight,
+  Bot,
+  Clock3,
+  Inbox,
+  ListChecks,
+  MessageCircle,
+  ShoppingBag,
+  Truck,
+} from "lucide-react";
 import { Brand } from "@/components/brand";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -41,7 +50,7 @@ function Home() {
           </Button>
         </div>
         <section
-          aria-label="Aperçu du dashboard"
+          aria-label="Aperçu des tickets SAV"
           className="overflow-hidden rounded-2xl border bg-card shadow-xl shadow-primary/5"
         >
           <div className="flex items-center justify-between gap-3 border-b px-5 py-4">
@@ -51,12 +60,12 @@ function Home() {
             <Badge variant="secondary">Aperçu</Badge>
           </div>
           <div className="bg-background p-4 sm:p-6">
-            <p className="mb-4 text-lg font-semibold tracking-tight">Vue d’ensemble</p>
+            <p className="mb-4 text-lg font-semibold tracking-tight">Tickets SAV</p>
             <div className="grid gap-2 sm:grid-cols-3">
               {[
-                { label: "Boîte SAV", icon: Inbox },
                 { label: "À traiter", icon: ListChecks },
-                { label: "Retards", icon: Truck },
+                { label: "En cours", icon: Clock3 },
+                { label: "En attente", icon: MessageCircle },
               ].map(({ label, icon: Icon }) => (
                 <div
                   key={label}
