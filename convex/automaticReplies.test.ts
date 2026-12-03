@@ -503,6 +503,32 @@ test("owner approval is required even for queued automatic replies in test mode"
   expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: queued._id })).toBeNull();
 });
 
+test("migrating a ticket to open does not release a queued automatic reply", async () => {
+  const f = await fixture();
+  const queued = await ready(f);
+  const now = Date.now();
+  await f.t.run((ctx) =>
+    ctx.db.patch(f.receiptId, {
+      humanReview: {
+        status: "in_progress",
+        reason: "no_authorized_rule",
+        createdAt: now,
+        updatedAt: now,
+      },
+    }),
+  );
+  await f.t.mutation(internal.savTickets.migrateInProgress, {
+    table: "emailReceipts",
+    cursor: null,
+  });
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: queued._id })).toBeNull();
+  expect(await row(f)).toMatchObject({
+    status: "cancelled",
+    attempts: 0,
+    reason: "human_takeover",
+  });
+});
+
 test("a queued reply cannot send from an old HandleFast address or a revoked shop address", async () => {
   const f = await fixture();
   const queued = await ready(f);
