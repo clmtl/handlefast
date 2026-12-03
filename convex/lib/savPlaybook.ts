@@ -186,8 +186,8 @@ export const savProcedures: Procedure[] = [
       reply(
         "reply",
         "Retrouver la confirmation",
-        "Vérifier la commande et l’identité. Utiliser le lien de statut vérifié s’il est disponible.",
-        "Bonjour [prénom], votre commande [référence] est bien enregistrée. Vous pouvez retrouver sa confirmation et ses détails sur [lien vérifié]. Si vous ne parvenez pas à ouvrir la page, répondez à ce message et nous vous aiderons.",
+        "Vérifier la commande et l’identité. Si elle est en préparation, donner le délai et annoncer l’e-mail de suivi à l’expédition.",
+        "Bonjour [prénom], votre commande [référence] est bien enregistrée. [Indiquer son état vérifié et rappeler le délai applicable si nécessaire.]",
       ),
     ],
   },
@@ -200,8 +200,14 @@ export const savProcedures: Procedure[] = [
       reply(
         "update",
         "Renseigner le client sur le délai et le suivi",
-        "Rappeler le délai annoncé et transmettre le lien disponible. Dire si une date reste à confirmer et indiquer quand ou comment demander une vérification.",
+        "Rappeler le délai annoncé et transmettre le lien disponible. Donner une estimation vérifiée si elle est disponible et indiquer quand demander une vérification.",
         "Bonjour [prénom], je comprends que cette attente vous inquiète. [Délai annoncé et lien de suivi disponible.] [Information connue sur la date et prochaine étape.]",
+      ),
+      reply(
+        "preparing",
+        "Commande en préparation",
+        "Confirmer la réception de la commande, rappeler les délais et annoncer l’e-mail de suivi dès l’expédition.",
+        "Bonjour [prénom], votre commande [référence] a bien été reçue et est en préparation. [Rappeler les délais applicables.] Dès son expédition, vous recevrez un e-mail avec votre numéro de suivi.",
       ),
       reply(
         "shipped",

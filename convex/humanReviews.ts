@@ -30,7 +30,11 @@ import {
   warningValidator,
 } from "./lib/humanReviewPolicy";
 import { manualReplyTarget } from "./lib/manualReply";
-import { deliveryTimeframeCopy } from "./lib/savDelivery";
+import {
+  containsPrivateOrderLink,
+  deliveryTimeframeCopy,
+  preparingDeliveryReply,
+} from "./lib/savDelivery";
 
 import { aiActor, humanActor, recordTicketActivity } from "./lib/ticketActivity";
 
@@ -503,24 +507,32 @@ export const claim = internalMutation({
 
 function renderReviewDraft(
   draft: string,
-  context: Awaited<ReturnType<typeof humanReviewContext>>,
+  context: Pick<
+    Awaited<ReturnType<typeof humanReviewContext>>,
+    "deliveryLinks" | "preparingOrder" | "trackingNumbers" | "trackingUrls"
+  >,
   customerLocale: string,
-  includeDelivery: boolean,
+  delivery: "preparing" | "tracking" | null,
 ) {
   if (!draft.trim()) return "";
-  const timeframe = includeDelivery ? deliveryTimeframeCopy(customerLocale) : "";
+  if (delivery === "preparing" && context.preparingOrder) {
+    const preparing = preparingDeliveryReply(customerLocale, context.preparingOrder);
+    if (preparing) return preparing;
+  }
+  if (containsPrivateOrderLink(draft)) return "";
+  const timeframe = delivery ? deliveryTimeframeCopy(customerLocale) : "";
   const links = new Set<string>();
   const text = draft
     .replaceAll("{{DELIVERY_TIMEFRAME}}", timeframe)
-    .replaceAll("{{DELIVERY_LINKS}}", includeDelivery ? context.deliveryLinks.join("\n") : "")
-    .replaceAll("{{ORDER_STATUS_URL}}", context.orderStatusUrl ?? "")
+    .replaceAll("{{DELIVERY_LINKS}}", delivery ? context.deliveryLinks.join("\n") : "")
+    .replaceAll("{{ORDER_STATUS_URL}}", "")
     .replace(/\{\{TRACKING_(URL_)?(\d+)\}\}/g, (_, url: string | undefined, index: string) => {
       const parcel = Number(index) - 1;
       const link = context.trackingUrls[parcel];
       if (link) links.add(link);
       return (url ? link : context.trackingNumbers[parcel]) ?? "";
     });
-  if (includeDelivery) for (const link of context.deliveryLinks) links.add(link);
+  if (delivery) for (const link of context.deliveryLinks) links.add(link);
   const additions = [timeframe, ...links].filter((value) => value && !text.includes(value));
   return [text.trim(), ...additions].filter(Boolean).join("\n\n").slice(0, 6000);
 }
@@ -588,10 +600,15 @@ export const complete = internalMutation({
       (!step?.confirmation || Boolean(selected?.verifiedAction) || selected?.id === "investigate");
     const procedureId = selected?.procedureId ?? candidate?.id;
     const stepId = selected?.id ?? step?.id;
-    const includeDelivery =
+    const trackingReply =
       (procedureId === "order_tracking" && stepId !== "pickup") ||
       (procedureId === "stalled_parcel" && stepId === "investigate") ||
       ((!procedureId || procedureId === "order_lookup") && Boolean(context.reportedNumber));
+    const preparingReply =
+      context.preparingOrder &&
+      ((procedureId === "order_tracking" && stepId !== "pickup") ||
+        ["order_confirmation", "order_lookup", "shipping_estimate"].includes(procedureId ?? "") ||
+        (!procedureId && receipt.classification?.category === "order_status"));
     const requiresTeamAction =
       recommendation?.action === "team" &&
       currentContext &&
@@ -613,7 +630,7 @@ export const complete = internalMutation({
                     proposal.draftReply,
                     context,
                     proposal.customerLocale,
-                    includeDelivery,
+                    preparingReply ? "preparing" : trackingReply ? "tracking" : null,
                   )
                 : "",
           }
