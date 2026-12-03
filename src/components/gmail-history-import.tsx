@@ -12,10 +12,12 @@ import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 export function GmailHistoryImport({
   shopId,
   address,
+  mailbox,
   clientId,
 }: {
   shopId: Id<"shops">;
   address: string;
+  mailbox?: string;
   clientId: string;
 }) {
   const [oauth, setOAuth] = useState<Awaited<ReturnType<typeof loadGoogleAuthorization>>>();
@@ -70,6 +72,7 @@ export function GmailHistoryImport({
             void importGmailHistory({
               token: response.access_token,
               address,
+              mailbox,
               shopId,
               signal: controller.signal,
               report: (progress) => !controller.signal.aborted && setCounts(progress),
@@ -84,7 +87,9 @@ export function GmailHistoryImport({
                 fail(
                   reason instanceof Error && reason.message === "GmailExpired"
                     ? "La connexion Google a expiré. Reconnectez-vous pour reprendre sans doublons."
-                    : "L’import a été interrompu. Relancez-le pour reprendre sans doublons.",
+                    : reason instanceof Error && reason.message === "GmailWrongMailbox"
+                      ? `Sélectionnez le compte ${mailbox} dans la fenêtre Google.`
+                      : "L’import a été interrompu. Relancez-le pour reprendre sans doublons.",
                 ),
             );
           },
@@ -102,8 +107,9 @@ export function GmailHistoryImport({
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
         <p className="text-muted-foreground">
-          Importez les messages reçus et envoyés pour {address} sur les 12 derniers mois. L’import
-          ne déclenche aucun envoi.
+          Importez les messages reçus et envoyés pour {address}
+          {mailbox && mailbox !== address ? ` et ${mailbox}` : ""} sur les 12 derniers mois.
+          L’import ne déclenche aucun envoi.
         </p>
         <Button
           type="button"
