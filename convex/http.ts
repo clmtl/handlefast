@@ -37,9 +37,14 @@ async function renderStorefrontTracking(
   const accent = params.get("accent");
   const { text } = language;
   const message = (content: keyof typeof text, status = 200) =>
-    trackingPage(shop, language, trackingMessage(text[content], status >= 400), status, accent, {
-      shareNumber: null,
-    });
+    trackingPage(
+      shop,
+      language,
+      trackingMessage(text[content], status >= 400),
+      status,
+      accent,
+      null,
+    );
   if (invalid) return message(invalid, 400);
   if (!search) return trackingPage(shop, language, "", 200, accent);
 
@@ -51,11 +56,7 @@ async function renderStorefrontTracking(
     case "limited":
       return message("limited", 429);
     case "missing":
-      if (search.mode === "order") return message("missingOrder", 404);
-      return trackingPage(shop, language, "", 200, accent, {
-        shareNumber: search.number,
-        showCarrierTracking: true,
-      });
+      return message(search.mode === "order" ? "missingOrder" : "missingTracking", 404);
     case "pending":
     case "noTracking":
     case "cancelled":
@@ -67,10 +68,7 @@ async function renderStorefrontTracking(
         trackingResult(language, result.parcels, await deliveryMap(ctx, result.destination)),
         200,
         accent,
-        {
-          shareNumber:
-            result.parcels.find(({ number }) => trackingNumberPattern.test(number))?.number ?? null,
-        },
+        result.parcels.find(({ number }) => trackingNumberPattern.test(number))?.number ?? null,
       );
   }
 }

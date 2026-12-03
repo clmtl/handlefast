@@ -2,7 +2,6 @@ import type { DeliveryMap } from "./storefrontDeliveryMap";
 import type { StorefrontLanguage } from "./storefrontTrackingLanguage";
 import type { StorefrontTrackingShop } from "./storefrontTrackingShops";
 
-const carrierWidgetOrigin = "https://extcall.17track.net";
 const statusLabels = new Map<string, keyof StorefrontLanguage["text"]>([
   ["Unavailable", "unavailable"],
   ["NotFound", "noInfo"],
@@ -28,25 +27,6 @@ function escapeHtml(text: string): string {
 
 export function trackingMessage(message: string, error = false) {
   return `<p class="message" role="${error ? "alert" : "status"}">${escapeHtml(message)}</p>`;
-}
-
-function carrierTrackingResult({ locale, text }: StorefrontLanguage, number: string) {
-  const widgetUrl = new URL(`/${locale}/track`, carrierWidgetOrigin);
-  // Use the single-parcel iframe created by 17TRACK's public widget.
-  widgetUrl.search = new URLSearchParams({
-    apitype: "1",
-    uheight: "560",
-    nums: number,
-    fc: "0",
-    sc: "0",
-  }).toString();
-  const publicUrl = `https://t.17track.net/${locale}#nums=${encodeURIComponent(number)}`;
-  return `<section class="results" aria-labelledby="carrier-tracking-title">
-    <h2 id="carrier-tracking-title">${text.oneParcel}</h2>
-    <p class="number">${escapeHtml(number)}</p>
-    <iframe class="carrier-tracking" title="${text.carrierTracking}" src="${escapeHtml(widgetUrl.href)}" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>
-    <a href="${escapeHtml(publicUrl)}" target="_blank" rel="noopener noreferrer">${text.carrierTracking}</a>
-  </section>`;
 }
 
 export function trackingResult(
@@ -154,7 +134,7 @@ export function trackingPage(
   content = "",
   status = 200,
   themeAccent?: string | null,
-  result?: { shareNumber: string | null; showCarrierTracking?: boolean },
+  shareNumber?: string | null,
 ) {
   const hasAccent = themeAccent && /^#[0-9a-f]{6}$/i.test(themeAccent);
   const accent = hasAccent ? themeAccent : "#24262a";
@@ -168,8 +148,6 @@ export function trackingPage(
   if (hasAccent) params.set("accent", accent);
   const action = escapeHtml(`${shop.path}?${params.toString()}`);
   const storefrontOrigins = [...shop.origins, `https://${shop.domain}`];
-  const shareNumber = result?.shareNumber;
-  const carrierNumber = result?.showCarrierTracking ? shareNumber : null;
   const scriptNonce = shareNumber !== undefined ? crypto.randomUUID() : undefined;
   const shareScript = scriptNonce
     ? `<script nonce="${scriptNonce}" data-number="${escapeHtml(shareNumber ?? "")}">
@@ -250,7 +228,6 @@ export function trackingPage(
     .delivery-map figcaption { padding: .7rem 1rem; }
     .map-source { margin: .35rem .75rem; font-size: .75rem; }
     .delivery-map iframe { display: block; border: 0; width: 100%; height: 235px; }
-    .carrier-tracking { display: block; width: 100%; height: 560px; margin: .5rem 0; border: 1px solid #d8dbe0; border-radius: .75rem; background: white; }
     .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     @media (max-width: 600px) {
       .methods { grid-template-columns: minmax(0, 1fr); }
@@ -266,7 +243,7 @@ export function trackingPage(
   <main>
     <h1>${text.title}</h1>
     <p>${text.intro}</p>
-    ${carrierNumber ? carrierTrackingResult({ locale, text }, carrierNumber) : content}
+    ${content}
     <div class="methods">${orderForm}<p class="method-separator">${text.separator}</p>${trackingForm}</div>
   </main>
   ${shareScript}
@@ -277,7 +254,7 @@ export function trackingPage(
       headers: {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",
-        "Content-Security-Policy": `default-src 'none';${scriptNonce ? ` script-src 'nonce-${scriptNonce}';` : ""} style-src 'unsafe-inline'; form-action 'self'; frame-src https://www.openstreetmap.org${carrierNumber ? ` ${carrierWidgetOrigin}` : ""}; base-uri 'none'; frame-ancestors ${storefrontOrigins.join(" ")} https://admin.shopify.com https://online-store-web.shopifyapps.com`,
+        "Content-Security-Policy": `default-src 'none';${scriptNonce ? ` script-src 'nonce-${scriptNonce}';` : ""} style-src 'unsafe-inline'; form-action 'self'; frame-src https://www.openstreetmap.org; base-uri 'none'; frame-ancestors ${storefrontOrigins.join(" ")} https://admin.shopify.com https://online-store-web.shopifyapps.com`,
         "Referrer-Policy": "no-referrer",
         "X-Content-Type-Options": "nosniff",
         "X-Robots-Tag": "noindex, nofollow",
