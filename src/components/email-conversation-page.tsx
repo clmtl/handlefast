@@ -4,10 +4,8 @@ import { ConvexError } from "convex/values";
 import {
   ArrowDown,
   ArrowLeft,
-  ChevronDown,
   CircleCheck,
   Languages,
-  Mail,
   Maximize2,
   Package,
   Paperclip,
@@ -17,6 +15,7 @@ import {
 } from "lucide-react";
 import PostalMime, { type Email } from "postal-mime";
 import { useEffect, useRef, useState } from "react";
+import { splitEmailHistory } from "@/lib/email-history";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { AttributionBadge } from "./attribution-badge";
@@ -55,7 +54,6 @@ export function EmailConversationPage({
   const messages = useQuery(api.emailConversations.timeline, { receiptId, shopId, includeOlder });
   const selected = messages?.find((message) => message.receiptId === receiptId);
   const incoming = messages?.filter((message) => message.direction === "inbound").at(-1);
-  const last = messages?.at(-1);
   const reply = useQuery(
     api.humanReviews.get,
     incoming?.receiptId ? { receiptId: incoming.receiptId } : "skip",
@@ -201,13 +199,10 @@ export function EmailConversationPage({
                   Afficher les messages plus anciens
                 </Button>
               )}
-              <ol className="space-y-3">
+              <ol className="space-y-4">
                 {messages?.map((message) => (
-                  <li key={message.id}>
-                    <MessageCard
-                      message={message}
-                      expanded={message.id === last?.id || message.id === selected?.id}
-                    />
+                  <li key={message.id} className="flex">
+                    <MessageBubble message={message} />
                   </li>
                 ))}
               </ol>
@@ -275,17 +270,16 @@ export function EmailConversationPage({
   );
 }
 
-function MessageCard({ message, expanded }: { message: Message; expanded: boolean }) {
-  const [open, setOpen] = useState(expanded);
+function MessageBubble({ message }: { message: Message }) {
   const translate = useAction(api.emailTranslation.translate);
-  const card = useRef<HTMLElement>(null);
+  const bubble = useRef<HTMLElement>(null);
   const [showOriginal, setShowOriginal] = useState(false);
   const [showDownloads, setShowDownloads] = useState(false);
   const state = message.translation?.state;
   const retryAt = message.translation?.state === "pending" ? message.translation.retryAt : 0;
   useEffect(() => {
-    const node = card.current;
-    if (!node || !open || state === "original" || state === "translated") return;
+    const node = bubble.current;
+    if (!node || state === "original" || state === "translated") return;
     if (retryAt > Date.now()) return;
     const observer = new IntersectionObserver((entries) => {
       if (!entries.some((entry) => entry.isIntersecting)) return;
@@ -294,56 +288,57 @@ function MessageCard({ message, expanded }: { message: Message; expanded: boolea
     });
     observer.observe(node);
     return () => observer.disconnect();
-  }, [message.id, open, retryAt, state, translate]);
+  }, [message.id, retryAt, state, translate]);
   const translated = message.translation?.state === "translated" ? message.translation : null;
   const outbound = message.direction === "outbound";
-  const Icon = outbound ? Send : Mail;
+  const { text, history } = splitEmailHistory((!showOriginal && translated?.text) || message.text);
+  const date = new Date(message.date);
   return (
     <article
-      ref={card}
-      className={`overflow-hidden rounded-xl border ${outbound ? "bg-muted/35" : "bg-card"}`}
+      ref={bubble}
+      className={`min-w-0 max-w-[90%] rounded-2xl border px-3 py-2.5 sm:max-w-[80%] sm:px-4 ${
+        outbound
+          ? "ml-auto rounded-br-sm border-primary/20 bg-accent"
+          : "mr-auto rounded-bl-sm bg-muted"
+      }`}
     >
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-muted/40 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:px-5"
-      >
-        <span
-          className={`grid size-9 shrink-0 place-items-center rounded-lg ${outbound ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"}`}
-        >
-          <Icon aria-hidden="true" className="size-4" />
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-medium">{message.sender}</span>
-          <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-            {outbound ? "Envoyé" : "Reçu"}
-            {message.actor && <AttributionBadge actor={message.actor} kind="reply" />}
-            {message.generatedDraft && <AttributionBadge actor={{ type: "ai" }} kind="generated" />}
-          </span>
-        </span>
+      <header className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+        <p className="min-w-0 [overflow-wrap:anywhere] text-xs font-medium">
+          <span className="sr-only">{outbound ? "Envoyé · " : "Reçu · "}</span>
+          {message.sender}
+        </p>
         <time
-          className="shrink-0 text-xs text-muted-foreground"
-          dateTime={new Date(message.date).toISOString()}
+          className="whitespace-nowrap text-xs text-muted-foreground"
+          dateTime={date.toISOString()}
         >
-          {new Date(message.date).toLocaleString("fr-FR", {
+          {date.toLocaleString("fr-FR", {
             day: "numeric",
             month: "short",
             hour: "2-digit",
             minute: "2-digit",
           })}
         </time>
-        <ChevronDown
-          aria-hidden="true"
-          className={`size-4 shrink-0 text-muted-foreground ${open ? "rotate-180" : ""}`}
-        />
-      </button>
-      {open && (
-        <div className="border-t border-border/70 px-4 py-4 sm:px-5 sm:py-5">
+      </header>
+      {(message.actor || message.generatedDraft) && (
+        <div className="mt-1 flex flex-wrap gap-1.5">
+          {message.actor && <AttributionBadge actor={message.actor} kind="reply" />}
+          {message.generatedDraft && <AttributionBadge actor={{ type: "ai" }} kind="generated" />}
+        </div>
+      )}
+      {translated?.subject && (
+        <p className="mt-2 [overflow-wrap:anywhere] text-sm font-medium">
+          {showOriginal ? message.subject : translated.subject}
+        </p>
+      )}
+      <p className="mt-1.5 max-w-[75ch] whitespace-pre-wrap [overflow-wrap:anywhere] text-sm leading-6">
+        {text || "Aucun contenu texte."}
+      </p>
+      {(translated || history || message.receiptId) && (
+        <div className="mt-2.5 space-y-2 text-xs text-muted-foreground">
           {translated && (
-            <div className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-              <Languages aria-hidden="true" className="size-3.5 text-muted-foreground" />
-              <span className="font-medium text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <Languages aria-hidden="true" className="size-3.5" />
+              <span className="font-medium">
                 {showOriginal ? "Texte original" : "Traduit en français par l’IA"}
               </span>
               <button
@@ -355,19 +350,16 @@ function MessageCard({ message, expanded }: { message: Message; expanded: boolea
               </button>
             </div>
           )}
-          {translated?.subject && (
-            <p className="mt-3 break-words text-sm font-medium">
-              {showOriginal ? message.subject : translated.subject}
-            </p>
+          {history && (
+            <details>
+              <summary className="w-fit cursor-pointer underline">Voir les messages cités</summary>
+              <blockquote className="mt-2 max-w-[75ch] border-l-2 border-current pl-3 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                {history}
+              </blockquote>
+            </details>
           )}
-          <p className="max-w-[75ch] whitespace-pre-wrap [overflow-wrap:anywhere] text-[15px] leading-7">
-            {(!showOriginal && translated?.text) || message.text || "Aucun contenu texte."}
-          </p>
           {message.receiptId && (
-            <details
-              className="mt-4 text-xs text-muted-foreground"
-              onToggle={(event) => setShowDownloads(event.currentTarget.open)}
-            >
+            <details onToggle={(event) => setShowDownloads(event.currentTarget.open)}>
               <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-md border bg-background px-2.5 py-1.5 hover:bg-muted [&::-webkit-details-marker]:hidden">
                 <Paperclip className="size-3.5" aria-hidden="true" />
                 {message.attachmentCount > 0
