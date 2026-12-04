@@ -41,9 +41,17 @@ function SignIn() {
           />
         </div>
         <div className="grid gap-2">
-          <label className="text-sm font-medium" htmlFor="password">
-            Mot de passe
-          </label>
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+            <label className="text-sm font-medium" htmlFor="password">
+              Mot de passe
+            </label>
+            <Link
+              className="text-sm font-medium text-primary hover:underline"
+              to="/forgot-password"
+            >
+              Mot de passe oublié ?
+            </Link>
+          </div>
           <Input
             autoComplete="current-password"
             className="h-11"
