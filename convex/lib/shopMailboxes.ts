@@ -24,7 +24,17 @@ export function shopMailAddresses(shop: Doc<"shops">) {
 }
 
 export function gmailInboundSyncMailbox(shopId: Doc<"shops">["_id"]) {
-  if (env.GMAIL_INBOUND_SYNC_SHOP_ID !== shopId) return undefined;
+  if (env.GMAIL_INBOUND_SYNC_SHOP_ID !== shopId && !additionalInboundSyncShop(shopId))
+    return undefined;
   const mailbox = gmailShopMailbox(shopId);
   return mailbox?.replace(/(?:\+[^@]*)?@gmail\.com$/i, "+handlefast@gmail.com");
+}
+
+function additionalInboundSyncShop(shopId: Doc<"shops">["_id"]) {
+  try {
+    const shopIds: unknown = JSON.parse(env.GMAIL_INBOUND_SYNC_SHOP_IDS ?? "[]");
+    return Array.isArray(shopIds) && shopIds.includes(shopId);
+  } catch {
+    return false;
+  }
 }
