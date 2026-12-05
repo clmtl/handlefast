@@ -81,6 +81,28 @@ export const provisionAgent = internalMutation({
   },
 });
 
+export const setShopRestrictions = internalMutation({
+  args: { membershipId: v.id("memberships"), shopIds: v.array(v.id("shops")) },
+  returns: v.null(),
+  handler: async (ctx, { membershipId, shopIds }) => {
+    const membership = await ctx.db.get(membershipId);
+    if (!membership || (membership.role !== "agent" && membership.role !== "viewer")) {
+      throw new ConvexError("InvalidRestrictedMembership");
+    }
+    const uniqueShopIds = [...new Set(shopIds)];
+    if (uniqueShopIds.length > 100) throw new ConvexError("TooManyShopRestrictions");
+    const shops = await Promise.all(uniqueShopIds.map((id) => ctx.db.get(id)));
+    if (shops.some((shop) => shop?.organizationId !== membership.organizationId)) {
+      throw new ConvexError("InvalidShopRestrictions");
+    }
+    await ctx.db.patch(membershipId, {
+      restrictedShopIds: uniqueShopIds.length ? uniqueShopIds : undefined,
+      updatedAt: Date.now(),
+    });
+    return null;
+  },
+});
+
 export const revoke = mutation({
   args: { invitationId: v.id("teamInvitations") },
   returns: v.null(),

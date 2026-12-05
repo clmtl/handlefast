@@ -2,7 +2,12 @@ import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { mutation } from "./_generated/server";
-import { getMembership, getProfileByAuthUserId, requireAuthContext } from "./lib/authorization";
+import {
+  getMembership,
+  getProfileByAuthUserId,
+  listVisibleShops,
+  requireAuthContext,
+} from "./lib/authorization";
 import { ensureInboundEmailRouteForShop } from "./lib/inboundEmailRoutes";
 import { slugify } from "./lib/slugs";
 
@@ -92,17 +97,13 @@ export const bootstrap = mutation({
         invitedOrganization ??
         activeOrganization?.organizationId ??
         existingMembership[0].organizationId;
-      const existingShop = await ctx.db
-        .query("shops")
-        .withIndex("by_organizationId_and_shopifyImportDomain", (q) =>
-          q.eq("organizationId", organizationId).eq("shopifyImportDomain", undefined),
-        )
-        .take(1);
-      const inboundEmailRoute = existingShop[0]
+      const membership = await getMembership(ctx, organizationId, profile._id);
+      const [existingShop] = membership ? await listVisibleShops(ctx, membership, 1) : [];
+      const inboundEmailRoute = existingShop
         ? await ctx.db
             .query("inboundEmailRoutes")
             .withIndex("by_shopId_and_status", (q) =>
-              q.eq("shopId", existingShop[0]._id).eq("status", "active"),
+              q.eq("shopId", existingShop._id).eq("status", "active"),
             )
             .first()
         : null;
@@ -110,7 +111,7 @@ export const bootstrap = mutation({
       return {
         profileId: profile._id,
         organizationId,
-        ...(existingShop[0] ? { shopId: existingShop[0]._id } : {}),
+        ...(existingShop ? { shopId: existingShop._id } : {}),
         ...(inboundEmailRoute ? { inboundEmailRouteId: inboundEmailRoute._id } : {}),
         created: false,
       };

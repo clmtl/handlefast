@@ -5,7 +5,7 @@ import { internalQuery, mutation, type QueryCtx, query } from "./_generated/serv
 import { cancelAutomaticReply, routeSupportReply } from "./automaticReplies";
 import { queueClassification } from "./emailClassification";
 import { getOrCreateConversationId } from "./inboundEmails";
-import { requireInboxScope, requireShopMembership } from "./lib/authorization";
+import { hasShopAccess, requireInboxScope, requireShopMembership } from "./lib/authorization";
 import {
   categoryValidator,
   classificationValidator,
@@ -165,7 +165,7 @@ export const list = query({
   }),
   handler: async (ctx, args) => {
     const { bucket, category, priority, asOf, paginationOpts, ticketsOnly, ticketStatus } = args;
-    const { shopId, organizationId } = await requireInboxScope(ctx, args);
+    const { shopId, organizationId, membership } = await requireInboxScope(ctx, args);
     const receipts = ctx.db.query("emailReceipts");
     const grouped = bucket === "sav" && ticketsOnly;
     const filtered = !shopId
@@ -230,6 +230,7 @@ export const list = query({
       .paginate({ ...paginationOpts, numItems: Math.min(50, paginationOpts.numItems) });
     const page = [];
     for (const receipt of result.page) {
+      if (!hasShopAccess(membership, receipt.shopId)) continue;
       if (receipt.expiresAt <= Math.max(asOf, Date.now())) continue;
       const message = await ctx.db
         .query("supportMessages")

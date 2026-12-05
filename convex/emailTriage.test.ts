@@ -182,6 +182,78 @@ describe("SAV triage", () => {
     ).rejects.toThrow("Forbidden");
   });
 
+  test("keeps restricted shops out of an agent's dashboard and unified inbox", async () => {
+    const { t, workspace, receiptId } = await fixture("sav");
+    const { client: owner, organizationId, shopId: hiddenShopId } = workspace;
+    const visibleShopId = await owner.mutation(api.shops.add, {
+      organizationId,
+      name: "Visible shop",
+    });
+    const visibleReceiptId = await t.run(async (ctx) => {
+      const row = await ctx.db.get(receiptId);
+      if (!row?.humanReview) throw new Error("Missing open review");
+      const { _id, _creationTime, ...fields } = row;
+      return await ctx.db.insert("emailReceipts", {
+        ...fields,
+        key: "visible-shop",
+        shopId: visibleShopId,
+        receivedAt: row.receivedAt - 1,
+      });
+    });
+
+    await owner.mutation(api.team.invite, {
+      organizationId,
+      email: "restricted-agent@example.com",
+      name: "Agent",
+    });
+    const { client: agent } = await createAuthenticatedClient(t, "restricted-agent");
+    await agent.mutation(api.onboarding.bootstrap, {});
+    const { memberships } = await agent.query(api.viewer.me);
+    await t.mutation(internal.team.setShopRestrictions, {
+      membershipId: memberships[0]._id,
+      shopIds: [hiddenShopId],
+    });
+
+    const viewer = await agent.query(api.viewer.me);
+    expect(viewer.shops.map((shop) => shop._id)).toEqual([visibleShopId]);
+    expect(viewer.shopSettings.map((settings) => settings.shopId)).toEqual([visibleShopId]);
+    expect(viewer.inboundEmailRoutes.map((route) => route.shopId)).toEqual([visibleShopId]);
+    expect(await agent.query(api.shops.listForOrganization, { organizationId })).toMatchObject([
+      { _id: visibleShopId },
+    ]);
+    await expect(agent.mutation(api.onboarding.bootstrap, {})).resolves.toMatchObject({
+      shopId: visibleShopId,
+    });
+    await expect(agent.query(api.shops.getWithSettings, { shopId: hiddenShopId })).rejects.toThrow(
+      "Forbidden",
+    );
+
+    const args = {
+      bucket: "sav" as const,
+      ticketStatus: "open" as const,
+      ticketsOnly: true,
+      asOf: Date.now(),
+      paginationOpts: { cursor: null, numItems: 1 },
+    };
+    const first = await agent.query(api.emailTriage.list, { ...args, organizationId });
+    expect(first).toMatchObject({ page: [], isDone: false });
+    const next = await agent.query(api.emailTriage.list, {
+      ...args,
+      organizationId,
+      paginationOpts: { ...args.paginationOpts, cursor: first.continueCursor },
+    });
+    expect(next.page).toMatchObject([{ id: visibleReceiptId }]);
+    await expect(
+      agent.query(api.emailTriage.list, { ...args, shopId: hiddenShopId }),
+    ).rejects.toThrow("Forbidden");
+    await expect(
+      agent.query(api.humanReviews.overview, { organizationId, asOf: args.asOf }),
+    ).resolves.toMatchObject({ open: 1 });
+    await expect(
+      owner.query(api.humanReviews.overview, { organizationId, asOf: args.asOf }),
+    ).resolves.toMatchObject({ open: 2 });
+  });
+
   test("filters a unified ticket list by status and excludes historical messages", async () => {
     const f = await fixture("sav");
     const now = Date.now();
