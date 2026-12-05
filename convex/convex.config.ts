@@ -11,6 +11,7 @@ const app = defineApp({
     EMAIL_ROUTE_NAMESPACE: v.optional(v.string()),
     GMAIL_OAUTH_CLIENT_ID: v.optional(v.string()),
     GMAIL_INBOUND_SYNC_SHOP_ID: v.optional(v.string()),
+    GMAIL_INBOUND_SYNC_SHOP_IDS: v.optional(v.string()),
     GMAIL_SHOP_MAILBOXES: v.optional(v.string()),
     INBOUND_EMAIL_DOMAIN: v.optional(v.string()),
     INBOUND_SES_FORWARDING_DOMAIN: v.optional(v.string()),
