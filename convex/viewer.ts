@@ -1,5 +1,10 @@
 import { query } from "./_generated/server";
-import { getProfileByAuthUserId, requireAuthContext, requireProfile } from "./lib/authorization";
+import {
+  getProfileByAuthUserId,
+  listVisibleShops,
+  requireAuthContext,
+  requireProfile,
+} from "./lib/authorization";
 
 export const me = query({
   args: {},
@@ -44,14 +49,10 @@ export const me = query({
     const activeOrganization =
       organizations.find((organization) => organization._id === profile.activeOrganizationId) ??
       organizations[0];
-    const shops = activeOrganization
-      ? await ctx.db
-          .query("shops")
-          .withIndex("by_organizationId_and_shopifyImportDomain", (q) =>
-            q.eq("organizationId", activeOrganization._id).eq("shopifyImportDomain", undefined),
-          )
-          .take(20)
-      : [];
+    const activeMembership = memberships.find(
+      (membership) => membership.organizationId === activeOrganization?._id,
+    );
+    const shops = activeMembership ? await listVisibleShops(ctx, activeMembership, 20) : [];
 
     const shopSettings = (
       await Promise.all(

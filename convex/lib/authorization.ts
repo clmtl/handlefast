@@ -91,6 +91,20 @@ export async function requireMembership(ctx: AppCtx, organizationId: Id<"organiz
   };
 }
 
+export function hasShopAccess(membership: Doc<"memberships">, shopId: Id<"shops">) {
+  return !membership.restrictedShopIds?.includes(shopId);
+}
+
+export async function listVisibleShops(ctx: AppCtx, membership: Doc<"memberships">, limit: number) {
+  const shops = await ctx.db
+    .query("shops")
+    .withIndex("by_organizationId_and_shopifyImportDomain", (q) =>
+      q.eq("organizationId", membership.organizationId).eq("shopifyImportDomain", undefined),
+    )
+    .take(limit + (membership.restrictedShopIds?.length ?? 0));
+  return shops.filter((shop) => hasShopAccess(membership, shop._id)).slice(0, limit);
+}
+
 export async function requireShopMembership(ctx: AppCtx, shopId: Id<"shops">) {
   const shop = await ctx.db.get(shopId);
 
@@ -99,6 +113,7 @@ export async function requireShopMembership(ctx: AppCtx, shopId: Id<"shops">) {
   }
 
   const auth = await requireMembership(ctx, shop.organizationId);
+  if (!hasShopAccess(auth.membership, shopId)) throw new ConvexError("Forbidden");
 
   return {
     ...auth,
@@ -111,12 +126,12 @@ export async function requireInboxScope(
   { shopId, organizationId }: { shopId?: Id<"shops">; organizationId?: Id<"organizations"> },
 ) {
   if (shopId && !organizationId) {
-    const { shop } = await requireShopMembership(ctx, shopId);
-    return { shopId: shop._id, organizationId: shop.organizationId };
+    const { shop, membership } = await requireShopMembership(ctx, shopId);
+    return { shopId: shop._id, organizationId: shop.organizationId, membership };
   }
   if (organizationId && !shopId) {
-    await requireMembership(ctx, organizationId);
-    return { shopId: undefined, organizationId };
+    const { membership } = await requireMembership(ctx, organizationId);
+    return { shopId: undefined, organizationId, membership };
   }
   throw new ConvexError("InboxScopeRequired");
 }

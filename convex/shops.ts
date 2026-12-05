@@ -2,6 +2,7 @@ import { ConvexError, v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import {
   assertCanManageOrganization,
+  listVisibleShops,
   requireMembership,
   requireShopMembership,
 } from "./lib/authorization";
@@ -13,14 +14,8 @@ export const listForOrganization = query({
     organizationId: v.id("organizations"),
   },
   handler: async (ctx, args) => {
-    await requireMembership(ctx, args.organizationId);
-
-    return await ctx.db
-      .query("shops")
-      .withIndex("by_organizationId_and_shopifyImportDomain", (q) =>
-        q.eq("organizationId", args.organizationId).eq("shopifyImportDomain", undefined),
-      )
-      .take(100);
+    const { membership } = await requireMembership(ctx, args.organizationId);
+    return await listVisibleShops(ctx, membership, 100);
   },
 });
 

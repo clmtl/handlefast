@@ -10,7 +10,7 @@ import {
   query,
 } from "./_generated/server";
 import { cancelAutomaticReply } from "./automaticReplies";
-import { requireInboxScope, requireShopMembership } from "./lib/authorization";
+import { hasShopAccess, requireInboxScope, requireShopMembership } from "./lib/authorization";
 import { activeAutoReply, signSupportReply, supportSignature } from "./lib/automaticReplyPolicy";
 import { categoryValidator, priorityValidator } from "./lib/emailClassificationPolicy";
 import { humanReviewContext, reviewReplyContext } from "./lib/humanReviewContext";
@@ -373,11 +373,31 @@ export const overview = query({
     waitingMore: v.boolean(),
   }),
   handler: async (ctx, args) => {
-    const { shopId, organizationId } = await requireInboxScope(ctx, args);
+    const { shopId, organizationId, membership } = await requireInboxScope(ctx, args);
     const now = Math.max(args.asOf, Date.now());
-    const [open, waiting] = await Promise.all(
-      (["open", "waiting_customer"] as const).map((status) =>
-        (shopId
+    const visibleShopIds =
+      !shopId && membership.restrictedShopIds?.length
+        ? (
+            await ctx.db
+              .query("shops")
+              .withIndex("by_organizationId", (q) => q.eq("organizationId", organizationId))
+              .take(100)
+          )
+            .filter((shop) => hasShopAccess(membership, shop._id))
+            .map((shop) => shop._id)
+        : null;
+    const [countOpen, countWaiting] = await Promise.all(
+      (["open", "waiting_customer"] as const).map(async (status) => {
+        if (visibleShopIds) {
+          let count = 0;
+          for (const id of visibleShopIds) {
+            const rows = await reviewList(ctx, id, status, true).take(51);
+            count += rows.filter((receipt) => receipt.expiresAt > now).length;
+            if (count > 50) break;
+          }
+          return count;
+        }
+        const rows = await (shopId
           ? reviewList(ctx, shopId, status, args.ticketsOnly)
           : ctx.db
               .query("emailReceipts")
@@ -388,11 +408,10 @@ export const overview = query({
                   .eq("humanReview.status", status),
               )
               .order("desc")
-        ).take(51),
-      ),
+        ).take(51);
+        return rows.filter((receipt) => receipt.expiresAt > now).length;
+      }),
     );
-    const countOpen = open.filter((r) => r.expiresAt > now).length,
-      countWaiting = waiting.filter((r) => r.expiresAt > now).length;
     return {
       open: Math.min(50, countOpen),
       waiting: Math.min(50, countWaiting),
