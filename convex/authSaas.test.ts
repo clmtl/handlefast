@@ -3,7 +3,7 @@
 import betterAuthTest from "@convex-dev/better-auth/test";
 import type { UserIdentity } from "convex/server";
 import { convexTest } from "convex-test";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { api, components } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import schema from "./schema";
@@ -138,6 +138,92 @@ async function createProfileWithRole(
 }
 
 describe("auth and SaaS foundation", () => {
+  test("delivers a single-use password reset link and revokes existing sessions", async () => {
+    const t = createTestBackend();
+    const site = "https://handlefast.example";
+    vi.stubEnv("SITE_URL", site);
+    vi.stubEnv("CONVEX_SITE_URL", issuer);
+    vi.stubEnv("BETTER_AUTH_SECRET", "test-secret-for-password-reset-only");
+    vi.stubEnv("AUTH_EMAIL_FROM", "auth@example.com");
+    vi.stubEnv("SES_REGION", "eu-west-1");
+    vi.stubEnv(
+      "SES_AUTH_CREDENTIALS",
+      JSON.stringify({
+        accessKeyId: "test-access",
+        secretAccessKey: "test-secret",
+      }),
+    );
+    const deliver = vi.fn(async (_request: Request) => Response.json({ MessageId: "sent" }));
+    vi.stubGlobal("fetch", deliver);
+
+    try {
+      const email = "reset-account@example.com";
+      const { authUserId } = await createAuthenticatedClient(t, "reset-account");
+      await t.mutation(components.betterAuth.adapter.create, {
+        input: {
+          model: "account",
+          data: {
+            accountId: authUserId,
+            providerId: "credential",
+            userId: authUserId,
+            password: "previous-password-hash",
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          },
+        },
+      });
+
+      const postAuth = (path: string, body: Record<string, string>) =>
+        t.fetch(`/api/auth/${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: site },
+          body: JSON.stringify(body),
+        });
+      const requestReset = (email: string) =>
+        postAuth("request-password-reset", { email, redirectTo: "/reset-password" });
+      const unknown = await requestReset("missing@example.com");
+      const known = await requestReset(email);
+      expect(known.status).toBe(200);
+      expect(unknown.status).toBe(200);
+      expect(await unknown.json()).toEqual(await known.json());
+      await vi.waitFor(() => expect(deliver).toHaveBeenCalledTimes(1));
+      await t.finishInProgressScheduledFunctions();
+
+      const [message] = deliver.mock.calls[0];
+      const payload = (await message.json()) as {
+        Destination: { ToAddresses: string[] };
+        Content: { Simple: { Body: { Text: { Data: string } } } };
+      };
+      expect(payload.Destination.ToAddresses).toEqual([email]);
+      const resetLink = new URL(payload.Content.Simple.Body.Text.Data.split("\n\n")[1]);
+      expect(resetLink.origin).toBe(site);
+      const redirect = await t.fetch(`${resetLink.pathname}${resetLink.search}`, {
+        redirect: "manual",
+      });
+      const destination = new URL(redirect.headers.get("location") ?? "");
+      expect(destination.origin + destination.pathname).toBe(`${site}/reset-password`);
+      const token = destination.searchParams.get("token");
+      if (!token) throw new Error("Missing token in reset redirect");
+
+      const newPassword = "new-password-for-test";
+      const reset = () => postAuth("reset-password", { token, newPassword });
+      expect((await reset()).status).toBe(200);
+      const replay = await reset();
+      expect(replay.status).toBe(400);
+      expect(await replay.json()).toMatchObject({ code: "INVALID_TOKEN" });
+      await expect(
+        t.query(components.betterAuth.adapter.findOne, {
+          model: "session",
+          where: [{ field: "userId", value: authUserId }],
+        }),
+      ).resolves.toBeNull();
+      expect((await postAuth("sign-in/email", { email, password: newPassword })).status).toBe(200);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
   test("rejects unauthenticated app queries and mutations", async () => {
     const t = createTestBackend();
 
