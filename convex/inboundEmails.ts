@@ -14,7 +14,7 @@ import {
   resolveInboundEmailRoute,
 } from "./lib/inboundEmailRoutes";
 import { shopifyContactAddress } from "./lib/shopifyContact";
-import { gmailInboundSyncMailbox, shopMailAddresses } from "./lib/shopMailboxes";
+import { gmailInboundSyncMailbox, gmailShopMailbox, shopMailAddresses } from "./lib/shopMailboxes";
 import { aiActor, recordTicketActivity, triageLabels } from "./lib/ticketActivity";
 import { latestSavReceipt, refreshTicket } from "./savTickets";
 
@@ -157,9 +157,10 @@ export const ingestFromWorker = internalMutation({
     const duplicate =
       (gmailCopyTo &&
         ((await findGmailCopyOriginal(ctx, shop._id, gmailCopyTo, args)) ||
+          (await findSentGmailCopy(ctx, shop, messageId, normalizedFrom.address)) ||
           (messageId &&
             (await findStoredInbound(ctx, shop._id, messageId, normalizedFrom.address, now))))) ||
-      (await findGmailSpamDuplicate(ctx, route.shopId, args, now));
+      (await findGmailSpamDuplicate(ctx, shop, args, now));
     if (duplicate) {
       if (receipt) {
         // Hide the duplicate immediately and let retention reclaim its stored MIME.
@@ -375,8 +376,12 @@ export const ingestFromWorker = internalMutation({
 
 async function findGmailSpamDuplicate(
   ctx: MutationCtx,
-  shopId: Id<"shops">,
-  args: { subject?: string; headers: Array<{ name: string; value: string }> },
+  shop: Doc<"shops">,
+  args: {
+    subject?: string;
+    from: { address: string };
+    headers: Array<{ name: string; value: string }>;
+  },
   now: number,
 ) {
   if (!args.subject || !/^\[Spam Gmail\] HFGM[0-9A-F]{1,40} - /u.test(args.subject)) return null;
@@ -388,7 +393,39 @@ async function findGmailSpamDuplicate(
   const originalId = header("x-handlefast-original-message-id");
   const originalFrom = header("x-handlefast-original-from");
   if (!originalId || originalId.length > 700 || !originalFrom) return null;
-  return findStoredInbound(ctx, shopId, originalId, originalFrom, now);
+  if (normalizeEmailAddress(args.from.address) === gmailShopMailbox(shop._id)) {
+    const copy = await findSentGmailCopy(ctx, shop, originalId, originalFrom);
+    if (copy) return copy;
+  }
+  return findStoredInbound(ctx, shop._id, originalId, originalFrom, now);
+}
+
+async function findSentGmailCopy(
+  ctx: MutationCtx,
+  shop: Doc<"shops">,
+  messageId: string | null,
+  from: string,
+) {
+  if (
+    !shop.supportEmail ||
+    normalizeEmailAddress(from) !== normalizeEmailAddress(shop.supportEmail)
+  )
+    return null;
+  // SES assigns the RFC Message-ID. Gmail's spam relay keeps it as an original
+  // message header but does not copy our custom receipt header.
+  const providerId = messageId?.match(/^<([a-f0-9-]+)@(?:[a-z0-9-]+\.)?amazonses\.com>$/i)?.[1];
+  if (!providerId) return null;
+  const original = await ctx.db
+    .query("emailReceipts")
+    .withIndex("by_shopId_and_gmailCopy_sentMessageId", (q) =>
+      q.eq("shopId", shop._id).eq("gmailCopy.sentMessageId", providerId),
+    )
+    .first();
+  if (original?.gmailCopy?.status !== "sent" || original.status !== "processed") return null;
+  return ctx.db
+    .query("supportMessages")
+    .withIndex("by_receiptId", (q) => q.eq("receiptId", original._id))
+    .first();
 }
 
 async function findStoredInbound(
