@@ -670,6 +670,38 @@ describe("inbound email routing", () => {
       status: "received",
     });
     expect((await readSupportRows(t, workspace.shopId)).messages).toHaveLength(2);
+
+    const sentMessageId = "010201a247a95324-63d5eea6-814d-4886-ab4c-bbb0e7fa1dbc-000000";
+    await t.run(async (ctx) => {
+      await ctx.db.patch(workspace.shopId, { supportEmail: "support@example.com" });
+      await ctx.db.patch(originalReceipt, {
+        gmailCopy: { status: "sent", attempts: 1, sentMessageId },
+      });
+    });
+    vi.stubEnv("GMAIL_SHOP_MAILBOXES", JSON.stringify({ [workspace.shopId]: "team@gmail.com" }));
+    try {
+      const echoed = wrap(`<${sentMessageId}@eu-west-1.amazonses.com>`);
+      echoed.headers = echoed.headers?.map((item) =>
+        item.name === "X-HandleFast-Original-From"
+          ? { ...item, value: "support@example.com" }
+          : item,
+      );
+      const echoReceipt = await addReceipt("spam-relay-of-sent-copy");
+      const result = await t.mutation(
+        internal.inboundEmails.ingestFromWorker,
+        inboundPayload(route.address, {
+          ...echoed,
+          receiptId: echoReceipt,
+          processingAttempt: 1,
+          deliveryKey: "spam-relay-of-sent-copy",
+          messageId: "<echo-copy@gmail.com>",
+        }),
+      );
+      expect(result.status).toBe("duplicate");
+      expect((await readSupportRows(t, workspace.shopId)).messages).toHaveLength(2);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   test.each([
