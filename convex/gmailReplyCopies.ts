@@ -74,3 +74,20 @@ export const markUncertain = internalMutation({
     }
   },
 });
+
+export const retryFailed = internalMutation({
+  args: { receiptId: v.id("emailReceipts") },
+  returns: v.boolean(),
+  handler: async (ctx, { receiptId }) => {
+    const receipt = await ctx.db.get(receiptId);
+    if (
+      receipt?.gmailCopy?.status !== "failed" ||
+      receipt.expiresAt <= Date.now() ||
+      !gmailInboundSyncMailbox(receipt.shopId)
+    )
+      return false;
+    await ctx.db.patch(receiptId, { gmailCopy: { ...receipt.gmailCopy, status: "queued" } });
+    await ctx.scheduler.runAfter(0, internal.gmailReplyCopyProcessing.send, { receiptId });
+    return true;
+  },
+});
