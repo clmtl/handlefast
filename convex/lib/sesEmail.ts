@@ -77,13 +77,47 @@ export async function sendWithSes(
   });
 }
 
-export function sendRawShopEmail(from: string, to: string, data: string): Promise<EmailDelivery> {
-  if (!sesShopAddressAllowed(from) || !validMailbox(to))
+export function sendShopInboxCopy(copy: {
+  from: string;
+  to: string;
+  replyTo?: string;
+  subject: string;
+  text?: string;
+  html?: string;
+  headers: Record<string, string>;
+  attachments: Array<{
+    filename: string;
+    contentType: string;
+    base64: string;
+    contentId?: string;
+    inline: boolean;
+  }>;
+}): Promise<EmailDelivery> {
+  if (!sesShopAddressAllowed(copy.from) || !validMailbox(copy.to))
     return Promise.resolve({ retryable: false, definite: true });
+  const content = (Data: string) => ({ Data, Charset: "UTF-8" });
   return sendSesRequest("shop", {
-    FromEmailAddress: from,
-    Destination: { ToAddresses: [to] },
-    Content: { Raw: { Data: data } },
+    FromEmailAddress: copy.from,
+    Destination: { ToAddresses: [copy.to] },
+    ReplyToAddresses: copy.replyTo ? [copy.replyTo] : undefined,
+    Content: {
+      Simple: {
+        Subject: content(copy.subject),
+        Body: {
+          Text: copy.text ? content(copy.text) : undefined,
+          Html: copy.html ? content(copy.html) : undefined,
+        },
+        Headers: sesHeaders(copy.headers),
+        Attachments: copy.attachments.map((attachment) => ({
+          FileName: attachment.filename,
+          ContentType: attachment.contentType,
+          ContentId: attachment.contentId,
+          RawContent: attachment.base64,
+          ContentTransferEncoding: "BASE64",
+          ContentDisposition: attachment.inline ? "INLINE" : "ATTACHMENT",
+        })),
+      },
+    },
   });
 }
 

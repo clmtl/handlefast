@@ -1,5 +1,4 @@
 import { Buffer } from "node:buffer";
-import PostalMime from "postal-mime";
 import { expect, test } from "vitest";
 import { buildGmailReplyCopy } from "./gmailReplyCopyProcessing";
 
@@ -29,21 +28,22 @@ test("keeps the original thread headers and attachments in the Gmail copy", asyn
       "",
     ].join("\r\n"),
   );
-  const from = "contacto@example.com";
-  const to = "team+handlefast@gmail.com";
-  const copy = await buildGmailReplyCopy(original, from, to, "receipt-id");
-  const parsed = await PostalMime.parse(copy);
-  expect(parsed.from?.address).toBe(from);
-  expect(parsed.to).toMatchObject([{ address: to }]);
-  expect(parsed.replyTo).toMatchObject([{ address: "customer@example.com" }]);
-  expect(parsed.inReplyTo).toBe("<parent@example.com>");
-  expect(parsed.references).toBe("<first@example.com> <parent@example.com>");
-  expect(parsed.headers).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ key: "x-handlefast-gmail-copy", value: "receipt-id" }),
-    ]),
+  const copy = await buildGmailReplyCopy(
+    await new Blob([new Uint8Array(original)]).arrayBuffer(),
+    "receipt-id",
   );
-  expect(parsed.text).toContain("Please see the attachment.");
-  expect(parsed.attachments).toHaveLength(1);
-  expect(Buffer.from(parsed.attachments[0].content as ArrayBuffer).toString()).toBe("Hello");
+  expect(copy.replyTo).toBe("customer@example.com");
+  expect(copy.headers).toMatchObject({
+    "In-Reply-To": "<parent@example.com>",
+    References: "<first@example.com> <parent@example.com>",
+    "X-HandleFast-Gmail-Copy": "receipt-id",
+  });
+  expect(copy.text).toContain("Please see the attachment.");
+  expect(copy.attachments).toEqual([
+    expect.objectContaining({
+      filename: "test.txt",
+      contentType: "text/plain",
+      base64: Buffer.from("Hello").toString("base64"),
+    }),
+  ]);
 });
