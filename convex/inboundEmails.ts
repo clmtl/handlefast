@@ -1,4 +1,5 @@
 import { ConvexError, v } from "convex/values";
+import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx } from "./_generated/server";
 import { routeSupportReply } from "./automaticReplies";
@@ -13,7 +14,7 @@ import {
   resolveInboundEmailRoute,
 } from "./lib/inboundEmailRoutes";
 import { shopifyContactAddress } from "./lib/shopifyContact";
-import { shopMailAddresses } from "./lib/shopMailboxes";
+import { gmailInboundSyncMailbox, shopMailAddresses } from "./lib/shopMailboxes";
 import { aiActor, recordTicketActivity, triageLabels } from "./lib/ticketActivity";
 import { latestSavReceipt, refreshTicket } from "./savTickets";
 
@@ -152,11 +153,16 @@ export const ingestFromWorker = internalMutation({
       shopifyContactAddress({ from: normalizedFrom, replyTo }) ?? normalizedFrom.address;
     const subject = truncateOptional(args.subject, 1_000);
     const messageId = normalizeOptionalString(args.messageId);
-    const duplicate = await findGmailSpamDuplicate(ctx, route.shopId, args, now);
+    const gmailCopyTo = gmailInboundSyncMailbox(shop._id);
+    const duplicate =
+      (gmailCopyTo &&
+        ((await findGmailCopyOriginal(ctx, shop._id, gmailCopyTo, args)) ||
+          (messageId &&
+            (await findStoredInbound(ctx, shop._id, messageId, normalizedFrom.address, now))))) ||
+      (await findGmailSpamDuplicate(ctx, route.shopId, args, now));
     if (duplicate) {
       if (receipt) {
-        // The original already has a durable message and receipt. Hide the relay copy
-        // immediately and let the existing retention sweep reclaim its stored MIME.
+        // Hide the duplicate immediately and let retention reclaim its stored MIME.
         await ctx.db.patch(receipt._id, {
           status: "processed",
           expiresAt: now,
@@ -287,16 +293,29 @@ export const ingestFromWorker = internalMutation({
     }
 
     if (receipt) {
+      const queueGmailCopy =
+        gmailCopyTo &&
+        envelopeTo !== route.address &&
+        ![...args.to, ...args.cc].some((address) =>
+          [gmailCopyTo, ...shopMailAddresses(shop)].includes(
+            normalizeEmailAddress(address.address),
+          ),
+        );
       await ctx.db.patch(receipt._id, {
         status: "processed",
         proactiveNoticeId: proactive?._id,
         automaticReplySuppressed: suppressAutoResponse(args.headers),
         error: undefined,
         updatedAt: now,
+        ...(queueGmailCopy ? { gmailCopy: { status: "queued", attempts: 0 } as const } : {}),
         ...(decision
           ? { triage: decision, automaticTriage: args.triage, triageUpdatedAt: now }
           : {}),
       });
+      if (queueGmailCopy)
+        await ctx.scheduler.runAfter(0, internal.gmailReplyCopyProcessing.send, {
+          receiptId: receipt._id,
+        });
       if (decision?.source === "ai")
         await recordTicketActivity(ctx, receipt, "triage", aiActor, triageLabels[decision.bucket]);
       if (decision?.bucket === "sav" && conversationId)
@@ -362,23 +381,29 @@ async function findGmailSpamDuplicate(
 ) {
   if (!args.subject || !/^\[Spam Gmail\] HFGM[0-9A-F]{1,40} - /u.test(args.subject)) return null;
 
-  const header = (name: string) => {
-    const values = args.headers.filter((item) => item.name.toLowerCase() === name);
-    return values.length === 1 ? values[0].value.trim() : undefined;
-  };
+  const header = (name: string) => singleHeader(args.headers, name);
   if (header("x-handlefast-spam") !== "gmail" || header("auto-submitted") !== "auto-generated") {
     return null;
   }
   const originalId = header("x-handlefast-original-message-id");
   const originalFrom = header("x-handlefast-original-from");
   if (!originalId || originalId.length > 700 || !originalFrom) return null;
+  return findStoredInbound(ctx, shopId, originalId, originalFrom, now);
+}
 
+async function findStoredInbound(
+  ctx: MutationCtx,
+  shopId: Id<"shops">,
+  messageId: string,
+  from: string,
+  now: number,
+) {
   const candidates = await ctx.db
     .query("supportMessages")
-    .withIndex("by_shopId_and_messageId", (q) => q.eq("shopId", shopId).eq("messageId", originalId))
+    .withIndex("by_shopId_and_messageId", (q) => q.eq("shopId", shopId).eq("messageId", messageId))
     .take(20);
   for (const candidate of candidates) {
-    if (candidate.direction !== "inbound" || candidate.from.address !== originalFrom) continue;
+    if (candidate.direction !== "inbound" || candidate.from.address !== from) continue;
     if (candidate.expiresAt !== undefined && candidate.expiresAt <= now) continue;
     const originalReceipt = candidate.receiptId ? await ctx.db.get(candidate.receiptId) : null;
     if (
@@ -390,6 +415,30 @@ async function findGmailSpamDuplicate(
     }
   }
   return null;
+}
+
+async function findGmailCopyOriginal(
+  ctx: MutationCtx,
+  shopId: Id<"shops">,
+  gmailCopyTo: string,
+  args: { to: Array<{ address: string }>; headers: Array<{ name: string; value: string }> },
+) {
+  const mirrorId = singleHeader(args.headers, "x-handlefast-gmail-copy");
+  if (!mirrorId || !args.to.some(({ address }) => normalizeEmailAddress(address) === gmailCopyTo))
+    return null;
+  const receiptId = ctx.db.normalizeId("emailReceipts", mirrorId);
+  const receipt = receiptId ? await ctx.db.get(receiptId) : null;
+  if (receipt?.shopId !== shopId || !receipt.gmailCopy || receipt.status !== "processed")
+    return null;
+  return ctx.db
+    .query("supportMessages")
+    .withIndex("by_receiptId", (q) => q.eq("receiptId", receipt._id))
+    .first();
+}
+
+function singleHeader(headers: Array<{ name: string; value: string }>, name: string) {
+  const matches = headers.filter((item) => item.name.toLowerCase() === name);
+  return matches.length === 1 ? matches[0].value.trim() : undefined;
 }
 
 type ConversationInput = {
