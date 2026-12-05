@@ -56,12 +56,8 @@ export async function sendWithSes(
     [message.subject, message.text, message.html ?? ""].some(containsPrivateOrderLink)
   )
     return { retryable: false, definite: true };
-  const credentials = sesCredentials(scope);
-  if (!credentials) return { retryable: false, definite: true };
-  const aws = new AwsClient({ ...credentials, service: "ses" });
-  const url = `https://email.${credentials.region}.amazonaws.com/v2/email/outbound-emails`;
   const content = (Data: string) => ({ Data, Charset: "UTF-8" });
-  const body = JSON.stringify({
+  return sendSesRequest(scope, {
     FromEmailAddress: message.from,
     Destination: { ToAddresses: message.to },
     ReplyToAddresses: message.replyTo ? [message.replyTo] : undefined,
@@ -79,13 +75,30 @@ export async function sendWithSes(
       ? [{ Name: "handlefast_delivery", Value: message.deliveryKey.replaceAll("/", "_") }]
       : undefined,
   });
+}
+
+export function sendRawShopEmail(from: string, to: string, data: string): Promise<EmailDelivery> {
+  if (!sesShopAddressAllowed(from) || !validMailbox(to))
+    return Promise.resolve({ retryable: false, definite: true });
+  return sendSesRequest("shop", {
+    FromEmailAddress: from,
+    Destination: { ToAddresses: [to] },
+    Content: { Raw: { Data: data } },
+  });
+}
+
+async function sendSesRequest(scope: SesScope, payload: object): Promise<EmailDelivery> {
+  const credentials = sesCredentials(scope);
+  if (!credentials) return { retryable: false, definite: true };
+  const aws = new AwsClient({ ...credentials, service: "ses" });
+  const url = `https://email.${credentials.region}.amazonaws.com/v2/email/outbound-emails`;
   // SES has no idempotency token. Once a send has started, an ambiguous outcome needs review.
   const unknown = { retryable: false, definite: false };
   try {
     const request = await aws.sign(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body,
+      body: JSON.stringify(payload),
       signal: AbortSignal.timeout(15_000),
       redirect: "error",
     });
