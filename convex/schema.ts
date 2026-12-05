@@ -163,6 +163,7 @@ export default defineSchema({
     .index("by_status_and_nextAttemptAt", ["status", "nextAttemptAt"]),
   emailReceipts: defineTable(receiptFields)
     .index("by_key", ["key"])
+    .index("by_shopId_and_gmailCopy_sentMessageId", ["shopId", "gmailCopy.sentMessageId"])
     .index("by_sha256_and_status", ["sha256", "status"])
     .index("by_rawStorageId", ["rawStorageId"])
     .index("by_status_and_nextAttemptAt", ["status", "nextAttemptAt"])
