@@ -30,6 +30,7 @@ type Env = {
   readonly CLOUDFLARE_EMAIL_WEBHOOK_SECRET: string | undefined;
   readonly COMMERCE_ENCRYPTION_KEY: string | undefined;
   readonly EMAIL_ROUTE_NAMESPACE: string | undefined;
+  readonly GMAIL_INBOUND_SYNC_SHOP_ID: string | undefined;
   readonly GMAIL_OAUTH_CLIENT_ID: string | undefined;
   readonly GMAIL_SHOP_MAILBOXES: string | undefined;
   readonly INBOUND_EMAIL_DOMAIN: string | undefined;
