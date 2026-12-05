@@ -291,6 +291,7 @@ function TriageList({
           ))}
         </div>
       ) : (
+        status === "Exhausted" &&
         !results.length && (
           <div className="grid justify-items-center gap-3 px-5 py-16 text-center">
             <span className="grid size-12 place-items-center rounded-xl bg-accent text-primary">

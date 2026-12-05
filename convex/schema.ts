@@ -316,6 +316,7 @@ export default defineSchema({
     organizationId: v.id("organizations"),
     profileId: v.id("profiles"),
     role: roleValidator,
+    restrictedShopIds: v.optional(v.array(v.id("shops"))),
     displayName: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
