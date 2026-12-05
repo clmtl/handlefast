@@ -22,3 +22,9 @@ export function shopMailAddresses(shop: Doc<"shops">) {
     Boolean(address),
   );
 }
+
+export function gmailInboundSyncMailbox(shopId: Doc<"shops">["_id"]) {
+  if (env.GMAIL_INBOUND_SYNC_SHOP_ID !== shopId) return undefined;
+  const mailbox = gmailShopMailbox(shopId);
+  return mailbox?.replace(/(?:\+[^@]*)?@gmail\.com$/i, "+handlefast@gmail.com");
+}

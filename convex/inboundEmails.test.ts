@@ -672,6 +672,67 @@ describe("inbound email routing", () => {
     expect((await readSupportRows(t, workspace.shopId)).messages).toHaveLength(2);
   });
 
+  test("stores one inbound message when Gmail and the domain forward the same email", async () => {
+    const t = createTestBackend();
+    const { client, shopId, organizationId } = await createWorkspace(t, "gmail-dual-delivery");
+    const route = await client.query(api.inboundEmailRoutes.getForShop, { shopId });
+    if (!route) throw new Error("Expected route");
+    vi.stubEnv("GMAIL_INBOUND_SYNC_SHOP_ID", shopId);
+    vi.stubEnv("GMAIL_SHOP_MAILBOXES", JSON.stringify({ [shopId]: "team@gmail.com" }));
+    try {
+      const now = Date.now();
+      const stored = await t.run(async (ctx) => {
+        const [direct, gmail] = await Promise.all(
+          ["improvmx", "gmail"].map(async (key) => {
+            const rawStorageId = await ctx.storage.store(new Blob([key]));
+            return ctx.db.insert("emailReceipts", {
+              shopId,
+              organizationId,
+              routeId: route._id,
+              key,
+              envelopeFrom: "customer@example.com",
+              envelopeTo: route.address,
+              sha256: key,
+              rawSize: 2048,
+              rawStorageId,
+              status: "processing",
+              receivedAt: now,
+              expiresAt: now + 86_400_000,
+              attempts: 1,
+              nextAttemptAt: now,
+              updatedAt: now,
+            });
+          }),
+        );
+        return { direct, gmail };
+      });
+      const [original, copy] = await Promise.all([
+        t.mutation(
+          internal.inboundEmails.ingestFromWorker,
+          inboundPayload(route.address, {
+            deliveryKey: "improvmx",
+            receiptId: stored.direct,
+            processingAttempt: 1,
+          }),
+        ),
+        t.mutation(
+          internal.inboundEmails.ingestFromWorker,
+          inboundPayload(route.address, {
+            deliveryKey: "gmail",
+            envelopeFrom: "changed-return-path@gmail.com",
+            receiptId: stored.gmail,
+            processingAttempt: 1,
+          }),
+        ),
+      ]);
+      expect([original.status, copy.status].sort()).toEqual(["duplicate", "received"]);
+      expect(original.deliveryId).toBe(copy.deliveryId);
+      expect((await readSupportRows(t, shopId)).messages).toHaveLength(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   test("records unmatched deliveries without creating support messages", async () => {
     const t = createTestBackend();
 

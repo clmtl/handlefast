@@ -42,6 +42,19 @@ export const receiptFields = {
   proactiveNoticeId: v.optional(v.id("delayNotices")),
   autoReplyEligibility: v.optional(v.object({ eligible: v.boolean(), revision: v.number() })),
   automaticReplySuppressed: v.optional(v.boolean()),
+  gmailCopy: v.optional(
+    v.object({
+      status: v.union(
+        v.literal("queued"),
+        v.literal("sending"),
+        v.literal("sent"),
+        v.literal("failed"),
+        v.literal("uncertain"),
+      ),
+      attempts: v.number(),
+      sentMessageId: v.optional(v.string()),
+    }),
+  ),
   classificationJob: v.optional(
     v.object({
       token: v.string(),
