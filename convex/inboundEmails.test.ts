@@ -672,12 +672,18 @@ describe("inbound email routing", () => {
     expect((await readSupportRows(t, workspace.shopId)).messages).toHaveLength(2);
   });
 
-  test("stores one inbound message when Gmail and the domain forward the same email", async () => {
+  test.each([
+    "GMAIL_INBOUND_SYNC_SHOP_ID",
+    "GMAIL_INBOUND_SYNC_SHOP_IDS",
+  ])("deduplicates SMTP copies for a shop enabled by %s", async (variable) => {
     const t = createTestBackend();
     const { client, shopId, organizationId } = await createWorkspace(t, "gmail-dual-delivery");
     const route = await client.query(api.inboundEmailRoutes.getForShop, { shopId });
     if (!route) throw new Error("Expected route");
-    vi.stubEnv("GMAIL_INBOUND_SYNC_SHOP_ID", shopId);
+    vi.stubEnv(
+      variable,
+      variable.endsWith("_IDS") ? JSON.stringify([shopId, "another-shop"]) : shopId,
+    );
     vi.stubEnv("GMAIL_SHOP_MAILBOXES", JSON.stringify({ [shopId]: "team@gmail.com" }));
     try {
       const now = Date.now();
