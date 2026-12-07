@@ -620,6 +620,107 @@ test("every storefront shows a localized message for an unmatched shared trackin
   }
 });
 
+test("the storefront renders a registered supplier parcel without a Shopify order", async () => {
+  const t = backend();
+  const [french, spanish] = storefrontTrackingShops;
+  vi.stubEnv("STOREFRONT_TRACKING_PILOT", `${french.domain},${spanish.domain}`);
+  vi.stubEnv("TRACK17_API_KEY", "test-tracking-key");
+  const owner = await workspace(t, "supplier-parcel");
+  const other = await workspace(t, "other-storefront");
+  await connect(t, owner, french.domain);
+  await connect(t, other, spanish.domain, "b".repeat(32));
+
+  const number = "YT0000000000000000";
+  const carrier = 190008;
+  const provider = vi.fn<typeof fetch>(async (input, init) => {
+    expect(JSON.parse(String(init?.body))).toEqual([{ number, carrier }]);
+    const item = { number, carrier };
+    const accepted = String(input).endsWith("/register")
+      ? [item]
+      : [
+          {
+            ...item,
+            track_info: {
+              latest_status: { status: "InTransit" },
+              latest_event: {
+                time_utc: "2026-12-07T12:00:00Z",
+                stage: "Departure",
+                description: "Private details from the carrier",
+              },
+            },
+          },
+        ];
+    return Response.json({ code: 0, data: { accepted, rejected: [] } });
+  });
+
+  vi.stubGlobal("fetch", provider);
+  expect((await t.fetch(`${french.path}?nums=${number}`)).status).toBe(404);
+  expect(provider).not.toHaveBeenCalled();
+  const args = { domain: french.domain, number: number.toLowerCase(), carrier };
+  const id = await t.action(internal.standaloneTracking.register, args);
+  expect(await t.action(internal.standaloneTracking.register, args)).toBe(id);
+  expect(provider).toHaveBeenCalledTimes(1);
+  expect((await t.fetch(`${spanish.path}?nums=${number}`)).status).toBe(404);
+  const post = (body: URLSearchParams) => t.fetch(french.path, { method: "POST", body });
+  expect(
+    (
+      await post(
+        new URLSearchParams({
+          mode: "order",
+          number,
+          email: "customer@example.com",
+        }),
+      )
+    ).status,
+  ).toBe(404);
+  expect(provider).toHaveBeenCalledTimes(1);
+
+  const response = await post(new URLSearchParams({ mode: "tracking", number: args.number }));
+  expect(response.status).toBe(200);
+  const html = await response.text();
+  expect(html).toContain("En transit");
+  expect(html).toContain(`data-number="${number}"`);
+  expect(html).toContain("Dernière mise à jour");
+  expect(html).not.toMatch(/Commande confirmée|Zone de livraison|Private details|<iframe/i);
+  const cached = await t.fetch(`${french.path}?nums=${number}`);
+  expect(await cached.text()).toContain("En transit");
+  expect(provider).toHaveBeenCalledTimes(2);
+});
+
+test("supplier tracking preserves the last carrier result and limits retries during failures", async () => {
+  const t = backend();
+  const [{ domain, path }] = storefrontTrackingShops;
+  vi.stubEnv("STOREFRONT_TRACKING_PILOT", domain);
+  vi.stubEnv("TRACK17_API_KEY", "test-tracking-key");
+  const owner = await workspace(t, "supplier-retries");
+  await connect(t, owner, domain);
+  const number = "YT0000000000000001";
+  const provider = vi.fn<typeof fetch>().mockResolvedValue(
+    Response.json({
+      code: 0,
+      data: { accepted: [], rejected: [{ number, error: { code: -18019901 } }] },
+    }),
+  );
+  vi.stubGlobal("fetch", provider);
+  const id = await t.action(internal.standaloneTracking.register, {
+    domain,
+    number,
+    carrier: 190008,
+  });
+  await t.run((ctx) =>
+    ctx.db.patch(id, {
+      snapshot: { status: "InTransit", lastEventAt: Date.now() },
+    }),
+  );
+  provider.mockRejectedValue(new Error("provider offline"));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await t.fetch(`${path}?nums=${number}`);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("En transit");
+  }
+  expect(provider).toHaveBeenCalledTimes(2);
+});
+
 test("only a valid storefront lookup queues first registration for the matching parcels", async () => {
   const domain = "8vvazz-uj.myshopify.com";
   const path = "/storefront/tracking-pilot";

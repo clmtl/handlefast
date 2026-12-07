@@ -1,7 +1,12 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { automaticReplyFields, replyRule } from "./lib/automaticReplyPolicy";
-import { connectionFields, orderFields, shipmentFields } from "./lib/commerceModel";
+import {
+  connectionFields,
+  orderFields,
+  shipmentFields,
+  standaloneParcelSnapshot,
+} from "./lib/commerceModel";
 import { noticeFields, policyFields, versionFields } from "./lib/deliveryPolicy";
 import { receiptFields } from "./lib/emailReceiptValidators";
 import { translation } from "./lib/emailTranslationPolicy";
@@ -149,6 +154,14 @@ export default defineSchema({
     startedAt: v.number(),
     count: v.number(),
   }).index("by_shopId", ["shopId"]),
+  storefrontStandaloneParcels: defineTable({
+    shopId: v.id("shops"),
+    domain: v.string(),
+    number: v.string(),
+    carrier: v.number(),
+    nextRefreshAt: v.number(),
+    snapshot: v.optional(standaloneParcelSnapshot),
+  }).index("by_shopId_and_domain_and_number", ["shopId", "domain", "number"]),
   orderShipments: defineTable(shipmentFields)
     .index("by_connectionId_and_number", ["connectionId", "number"])
     .index("by_connectionId_and_active_and_autoTrackAt", ["connectionId", "active", "autoTrackAt"])

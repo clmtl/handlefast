@@ -91,6 +91,11 @@ const trackingMilestones = v.object({
   outForDelivery: v.optional(v.number()),
   delivered: v.optional(v.number()),
 });
+export const standaloneParcelSnapshot = v.object({
+  status: v.string(),
+  lastEventAt: v.number(),
+  milestones: v.optional(trackingMilestones),
+});
 export const shipmentFields = {
   shopId: v.id("shops"),
   organizationId: v.id("organizations"),

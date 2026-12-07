@@ -1,3 +1,5 @@
+export const trackingNumberPattern = /^[a-z0-9 _-]{3,128}$/i;
+
 export const storefrontTrackingShops = [
   {
     path: "/storefront/tracking-pilot",

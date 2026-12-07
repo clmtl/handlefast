@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalMutation } from "./_generated/server";
+import { standaloneParcelRetentionMs } from "./lib/standaloneParcel";
 
 export const purge = internalMutation({
   args: {
@@ -50,7 +51,15 @@ export const expire = internalMutation({
       .withIndex("by_expiresAt", (q) => q.lte("expiresAt", Date.now()))
       .take(100);
     for (const pair of pairs) await ctx.db.delete(pair._id);
-    const cutoff = Date.now() - 365 * 86_400_000;
+    const now = Date.now();
+    const standaloneParcels = await ctx.db
+      .query("storefrontStandaloneParcels")
+      .withIndex("by_creation_time", (q) =>
+        q.lt("_creationTime", now - standaloneParcelRetentionMs),
+      )
+      .take(100);
+    for (const parcel of standaloneParcels) await ctx.db.delete(parcel._id);
+    const cutoff = now - 365 * 86_400_000;
     const orders = await ctx.db
       .query("shopifyOrders")
       .withIndex("by_placedAt", (q) => q.lt("placedAt", cutoff))
