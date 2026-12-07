@@ -35,6 +35,7 @@ export function trackingResult(
     number: string;
     status: string;
     awaitingCarrier?: boolean;
+    standalone?: boolean;
     placedAt?: number;
     lastEventAt: number;
     milestones?: Partial<
@@ -64,12 +65,12 @@ export function trackingResult(
   return `<section class="results" aria-labelledby="result-title">
     <h2 id="result-title">${parcels.length === 1 ? text.oneParcel : text.parcels}</h2>
     ${parcels
-      .map(({ status, awaitingCarrier, number, placedAt, milestones, lastEventAt }) => {
+      .map(({ status, awaitingCarrier, standalone, number, placedAt, milestones, lastEventAt }) => {
         const pickup =
           status === "AvailableForPickup" ||
           Boolean(milestones?.pickup && !milestones.outForDelivery);
         const steps = [
-          { label: text.confirmed, time: placedAt },
+          ...(!standalone ? [{ label: text.confirmed, time: placedAt }] : []),
           { label: text.prepared, time: milestones?.prepared, statuses: ["InfoReceived"] },
           {
             label: text.transitStep,
@@ -94,9 +95,9 @@ export function trackingResult(
           <div><h3>${text.trackingNumber}</h3><p class="number">${escapeHtml(number)}</p></div>
           <span class="parcel-status">${text[awaitingCarrier ? "starting" : (statusLabels.get(status) ?? "waiting")]}</span>
         </div>
-        <ol class="progress" aria-label="${text.progress}">${steps
+        <ol class="progress${standalone ? " progress-standalone" : ""}" aria-label="${text.progress}">${steps
           .map(({ label, time }, index) => {
-            const current = index === Math.max(progress, 0);
+            const current = index === (standalone ? progress : Math.max(progress, 0));
             const unconfirmedHandoff = label === text.localCourier && !time && index < progress;
             const done =
               (index < progress && !unconfirmedHandoff) || (current && status === "Delivered");
@@ -214,6 +215,7 @@ export function trackingPage(
     .parcel-status { display: inline-block; padding: .28rem .7rem; border-radius: 99px; background: #e9f2ee; color: #234d3b; font-weight: 650; font-size: .875rem; }
     .message { padding: .75rem 1rem; background: #f6f7f8; border: 1px solid #d8dbe0; border-radius: .5rem; }
     .progress { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); list-style: none; padding: 0; margin: 1.4rem 0 0; }
+    .progress-standalone { grid-template-columns: repeat(5, minmax(0, 1fr)); }
     .progress li { position: relative; display: grid; grid-template-rows: 1.55rem auto auto; justify-items: center; align-content: start; gap: .45rem; text-align: center; padding: 0 .2rem; }
     .progress li + li::before { content: ""; position: absolute; top: .73rem; right: 50%; width: 100%; border-top: 2px solid #d8dbe0; }
     .progress li.done::before, .progress li.current::before { border-color: #42836b; }
