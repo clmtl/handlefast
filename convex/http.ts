@@ -5,6 +5,7 @@ import { type ActionCtx, env, httpAction } from "./_generated/server";
 import { authComponent, createAuth } from "./auth";
 import { shopifyWebhook, trackingWebhook } from "./commerceHttp";
 import { normalizedEmail } from "./lib/commerceModel";
+import { refreshStandaloneParcel } from "./lib/standaloneParcel";
 import { deliveryMap } from "./lib/storefrontDeliveryMap";
 import { storefrontLanguage } from "./lib/storefrontTrackingLanguage";
 import { trackingMessage, trackingPage, trackingResult } from "./lib/storefrontTrackingPage";
@@ -12,6 +13,7 @@ import {
   enabledTrackingDomains,
   type StorefrontTrackingShop,
   storefrontTrackingShops,
+  trackingNumberPattern,
 } from "./lib/storefrontTrackingShops";
 import { verifyWebhookSignature } from "./lib/webhookSignatures";
 import { takeoutMessage } from "./takeoutHttp";
@@ -23,8 +25,6 @@ authComponent.registerRoutes(http, createAuth);
 http.route({ path: "/takeout/message", method: "POST", handler: takeoutMessage });
 http.route({ path: "/webhooks/shopify", method: "POST", handler: shopifyWebhook });
 http.route({ path: "/webhooks/17track", method: "POST", handler: trackingWebhook });
-
-const trackingNumberPattern = /^[a-z0-9 _-]{3,128}$/i;
 
 async function renderStorefrontTracking(
   ctx: ActionCtx,
@@ -57,6 +57,17 @@ async function renderStorefrontTracking(
       return message("limited", 429);
     case "missing":
       return message(search.mode === "order" ? "missingOrder" : "missingTracking", 404);
+    case "standalone": {
+      const parcel = await refreshStandaloneParcel(ctx, result.parcel, result.claim);
+      return trackingPage(
+        shop,
+        language,
+        trackingResult(language, [parcel]),
+        200,
+        accent,
+        parcel.number,
+      );
+    }
     case "pending":
     case "noTracking":
     case "cancelled":

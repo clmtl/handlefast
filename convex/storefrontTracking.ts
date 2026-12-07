@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { env, internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
 import { normalizedEmail } from "./lib/commerceModel";
+import { activeStorefrontConnection, claimStandaloneParcel } from "./lib/standaloneParcel";
 import { isCompletedStorefrontShipment } from "./lib/storefrontTrackingShops";
 
 const requestLimit = 60;
@@ -16,14 +17,9 @@ export const lookup = internalMutation({
     ),
   },
   handler: async (ctx, { domain, search }) => {
-    const connection = await ctx.db
-      .query("shopifyConnections")
-      .withIndex("by_domain", (q) => q.eq("domain", domain))
-      .unique();
-    if (connection?.status !== "active") return { kind: "missing" } as const;
-    const shop = await ctx.db.get("shops", connection.shopId);
-    if (!shop || shop.status === "disabled" || shop.organizationId !== connection.organizationId)
-      return { kind: "missing" } as const;
+    const storefront = await activeStorefrontConnection(ctx, domain);
+    if (!storefront) return { kind: "missing" } as const;
+    const { connection, shop } = storefront;
 
     const budget = await ctx.db
       .query("storefrontTrackingLimits")
@@ -69,6 +65,8 @@ export const lookup = internalMutation({
       )
         .flat()
         .filter((row) => row.active && belongsToShop(row));
+      if (rows.length === 0)
+        return claimStandaloneParcel(ctx, shop._id, domain, search.number, now);
       if (new Set(rows.map((row) => row.orderId)).size !== 1) return { kind: "missing" } as const;
       const [shipment] = rows.sort((a, b) => (b.syncedAt ?? 0) - (a.syncedAt ?? 0));
       const order = await ctx.db.get("shopifyOrders", shipment.orderId);
