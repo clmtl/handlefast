@@ -372,7 +372,17 @@ function TriageList({
               <span className="col-start-2 flex min-w-0 flex-wrap items-center gap-2 md:col-start-3 md:flex-col md:items-end md:gap-1.5">
                 {email.ticketStatus && <SavTicketStatus status={email.ticketStatus} />}
                 {email.draftCandidate && <DraftReadyBadge receiptId={email.id} />}
-                {email.replyBy && <AttributionBadge actor={email.replyBy} kind="reply" />}
+                {Boolean(email.replyAuthors?.length) && (
+                  <span className="flex flex-wrap gap-1 md:max-w-52 md:justify-end">
+                    {email.replyAuthors?.map(({ profileId, actor }) => (
+                      <AttributionBadge key={profileId} actor={actor} kind="reply" />
+                    ))}
+                  </span>
+                )}
+                {email.replyBy &&
+                  (email.replyBy.type !== "human" || !email.replyAuthors?.length) && (
+                    <AttributionBadge actor={email.replyBy} kind="reply" />
+                  )}
                 <time
                   className="whitespace-nowrap text-xs text-muted-foreground"
                   dateTime={new Date(email.receivedAt).toISOString()}

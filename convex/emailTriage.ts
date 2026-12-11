@@ -131,6 +131,24 @@ function organizationInbox(
   );
 }
 
+async function conversationReplyAuthors(
+  ctx: QueryCtx,
+  conversationId: Id<"supportConversations">,
+  shopId: Id<"shops">,
+) {
+  const authors = new Set<Id<"profiles">>();
+  const replies = ctx.db
+    .query("automaticReplies")
+    .withIndex("by_conversationId_and_status", (q) =>
+      q.eq("conversationId", conversationId).eq("status", "sent"),
+    )
+    .order("desc");
+  for await (const reply of replies) {
+    if (reply.shopId === shopId && reply.sentAt && reply.approvedBy) authors.add(reply.approvedBy);
+  }
+  return authors;
+}
+
 export const list = query({
   args: {
     shopId: v.optional(v.id("shops")),
@@ -155,6 +173,9 @@ export const list = query({
         classification: v.union(classificationValidator, v.null()),
         classificationPending: v.boolean(),
         replyBy: v.optional(attribution),
+        replyAuthors: v.optional(
+          v.array(v.object({ profileId: v.id("profiles"), actor: attribution })),
+        ),
         triagedByAi: v.boolean(),
         ticketStatus: v.optional(reviewStatus),
         draftCandidate: v.optional(v.boolean()),
@@ -229,6 +250,16 @@ export const list = query({
       .order("desc")
       .paginate({ ...paginationOpts, numItems: Math.min(50, paginationOpts.numItems) });
     const page = [];
+    const humanAttributions = new Map<Id<"profiles">, Promise<typeof attribution.type>>();
+    function attributeAuthor(profileId: Id<"profiles">) {
+      let actor = humanAttributions.get(profileId);
+      if (!actor) {
+        actor = attribute(ctx, organizationId, humanActor(profileId));
+        humanAttributions.set(profileId, actor);
+      }
+      return actor;
+    }
+
     for (const receipt of result.page) {
       if (!hasShopAccess(membership, receipt.shopId)) continue;
       if (receipt.expiresAt <= Math.max(asOf, Date.now())) continue;
@@ -244,6 +275,10 @@ export const list = query({
               .order("desc")
               .first()
           : null;
+      const authorIds =
+        grouped && message?.conversationId
+          ? await conversationReplyAuthors(ctx, message.conversationId, receipt.shopId)
+          : null;
       page.push({
         id: receipt._id,
         shopId: receipt.shopId,
@@ -256,8 +291,18 @@ export const list = query({
         triagedByAi: receipt.triage?.source === "ai",
         replyBy:
           reply?.status === "sent"
-            ? await attribute(ctx, receipt.organizationId, replyActor(reply))
+            ? await (reply.approvedBy
+                ? attributeAuthor(reply.approvedBy)
+                : attribute(ctx, organizationId, replyActor(reply)))
             : undefined,
+        replyAuthors: authorIds
+          ? await Promise.all(
+              Array.from(authorIds, async (profileId) => ({
+                profileId,
+                actor: await attributeAuthor(profileId),
+              })),
+            )
+          : undefined,
         receivedAt: receipt.receivedAt,
         classification: bucket === "sav" ? (receipt.classification ?? null) : null,
         ticketStatus:
