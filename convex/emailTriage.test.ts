@@ -86,24 +86,23 @@ async function fixture(bucket: "sav" | "review" | "other" = "review") {
     shopId: workspace.shopId,
   });
   if (!route) throw new Error("Missing route");
-  const receiptId = await t.run((ctx) =>
-    ctx.db.insert("emailReceipts", {
-      organizationId: workspace.organizationId,
-      shopId: workspace.shopId,
-      routeId: route._id,
-      key: "test-key",
-      envelopeFrom: "customer@example.com",
-      envelopeTo: route.address,
-      sha256: "hash",
-      rawSize: 100,
-      receivedAt: Date.now(),
-      expiresAt: Date.now() + 86400000,
-      status: "processing",
-      attempts: 1,
-      nextAttemptAt: Date.now() + 300000,
-      updatedAt: Date.now(),
-    }),
-  );
+  const receiptFields = {
+    organizationId: workspace.organizationId,
+    shopId: workspace.shopId,
+    routeId: route._id,
+    key: "test-key",
+    envelopeFrom: "customer@example.com",
+    envelopeTo: route.address,
+    sha256: "hash",
+    rawSize: 100,
+    receivedAt: Date.now(),
+    expiresAt: Date.now() + 86400000,
+    status: "processing" as const,
+    attempts: 1,
+    nextAttemptAt: Date.now() + 300000,
+    updatedAt: Date.now(),
+  };
+  const receiptId = await t.run((ctx) => ctx.db.insert("emailReceipts", receiptFields));
   const payload = {
     provider: "cloudflare_email_routing" as const,
     deliveryKey: "test-key",
@@ -126,7 +125,7 @@ async function fixture(bucket: "sav" | "review" | "other" = "review") {
     triage: { bucket, reason: "unclear", source: "ai" as const, version: TRIAGE_VERSION },
   };
   const result = await t.mutation(internal.inboundEmails.ingestFromWorker, payload);
-  return { t, workspace, route, receiptId, payload, result };
+  return { t, workspace, route, receiptId, receiptFields, payload, result };
 }
 
 describe("SAV triage", () => {
@@ -286,6 +285,84 @@ describe("SAV triage", () => {
     expect(open.page.map(({ id }) => id)).toEqual([f.receiptId]);
     expect(waiting.page).toMatchObject([{ id: waitingId, ticketStatus: "waiting_customer" }]);
     expect((await f.workspace.client.query(api.emailTriage.list, args)).page).toHaveLength(2);
+  });
+
+  test("lists each human who sent a reply anywhere in the ticket conversation", async () => {
+    const f = await fixture("sav");
+    const { client, organizationId, profileId, shopId } = f.workspace;
+    const conversationId = f.result.status === "received" && f.result.conversationId;
+    if (!conversationId) throw new Error("Missing SAV conversation");
+
+    await client.mutation(api.team.invite, {
+      organizationId,
+      email: "nico@example.com",
+      name: "Nico",
+    });
+    const { client: nico } = await createAuthenticatedClient(f.t, "nico");
+    const { profileId: nicoId } = await nico.mutation(api.onboarding.bootstrap, {});
+    await f.t.run((ctx) => ctx.db.patch(profileId, { name: "Clément" }));
+    const deliveryKey = "customer-follow-up";
+    const receivedAt = f.payload.receivedAt + 1;
+    const followUpId = await f.t.run((ctx) =>
+      ctx.db.insert("emailReceipts", { ...f.receiptFields, key: deliveryKey, receivedAt }),
+    );
+    const followUp = await f.t.mutation(internal.inboundEmails.ingestFromWorker, {
+      ...f.payload,
+      receiptId: followUpId,
+      deliveryKey,
+      messageId: "<follow-up@example.com>",
+      inReplyTo: f.payload.messageId,
+      receivedAt,
+    });
+    expect(followUp).toMatchObject({ status: "received", conversationId });
+
+    const now = Date.now();
+    const nicoReplyId = await f.t.run(async (ctx) => {
+      const base = {
+        receiptId: f.receiptId,
+        shopId,
+        conversationId,
+        revision: 0,
+        createdAt: now,
+        expiresAt: now + 60_000,
+        nextAttemptAt: now,
+        attempts: 1,
+      };
+      const sent = { ...base, status: "sent" as const, sentAt: now };
+      await ctx.db.insert("automaticReplies", { ...sent, approvedBy: profileId });
+      await ctx.db.insert("automaticReplies", { ...sent, approvedBy: profileId });
+      await ctx.db.insert("automaticReplies", { ...sent, receiptId: followUpId });
+      return await ctx.db.insert("automaticReplies", {
+        ...base,
+        status: "sending",
+        token: "pending-send",
+        approvedBy: nicoId,
+      });
+    });
+    const args = {
+      shopId,
+      bucket: "sav" as const,
+      ticketsOnly: true,
+      asOf: now,
+      paginationOpts: { cursor: null, numItems: 25 },
+    };
+    const clement = { profileId, actor: { type: "human", name: "Clément" } };
+    const before = await client.query(api.emailTriage.list, args);
+    expect(before.page).toMatchObject([
+      { id: followUpId, replyBy: { type: "system" }, replyAuthors: [clement] },
+    ]);
+
+    await f.t.mutation(internal.automaticReplies.sent, {
+      id: nicoReplyId,
+      token: "pending-send",
+      providerId: "test-send",
+    });
+    const after = await client.query(api.emailTriage.list, args);
+    expect(after.page[0].id).toBe(followUpId);
+    expect(after.page[0].replyAuthors).toEqual([
+      { profileId: nicoId, actor: { type: "human", name: "Nico" } },
+      clement,
+    ]);
   });
 
   test("a filtered intermediate reply does not split a later SAV response from its conversation", async () => {
