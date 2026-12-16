@@ -20,7 +20,7 @@ import {
 import { effectiveReplyPolicy, validMailbox } from "./lib/automaticReplyPolicy";
 import { encrypt } from "./lib/commerceSecrets";
 import { emailExpiresAt, MAX_EMAIL_BYTES, RAW_EMAIL_CONTENT_TYPE } from "./lib/emailPolicy";
-import { checkSender, GmailError, gmailGet, googleToken } from "./lib/gmailApi";
+import { GmailError, gmailGet, googleToken } from "./lib/gmailApi";
 import { gmailShopMailbox } from "./lib/shopMailboxes";
 import { gmailConnection } from "./lib/shopSender";
 
@@ -70,7 +70,6 @@ export const connect = action({
         "profile",
       );
       if (profile.emailAddress.toLowerCase() !== mailbox) throw new GmailError("mailbox");
-      await checkSender(token.access, mailbox, sender);
       const encryptedRefresh = token.refresh
         ? await encrypt(token.refresh, `gmail:${shopId}:${mailbox}`)
         : undefined;
@@ -281,7 +280,7 @@ export const storeMessage = internalMutation({
       sha256: file.sha256,
       rawSize: file.size,
       envelopeTo: route.address,
-      envelopeFrom: sent ? row.sender : "",
+      envelopeFrom: sent ? row.mailbox : "",
       gmail: { threadId, sent },
       receivedAt,
       expiresAt,

@@ -56,7 +56,7 @@ export async function manualReplyTarget(
     .first();
   if (latest?._id !== message._id) return null;
   const from = await shopSender(ctx, shop);
-  if (!from) return null;
+  if (!from || to === from) return null;
   return {
     from,
     to,

@@ -359,8 +359,8 @@ export default defineSchema({
 
   gmailConnections: defineTable({
     shopId: v.id("shops"),
-    mailbox: v.string(),
-    sender: v.string(),
+    mailbox: v.string(), // Verified Google identity used for From and Reply-To.
+    sender: v.string(), // Legacy name for the shop support address pinned at connection.
     encryptedRefresh: v.string(),
     historyId: v.string(),
     scanSince: v.optional(v.number()),
