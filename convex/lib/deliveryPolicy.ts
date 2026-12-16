@@ -132,6 +132,8 @@ export const noticeFields = {
   cancelledBy: v.optional(v.id("profiles")),
   sendDeadline: v.optional(v.number()),
   sendProvider: v.optional(emailSendProvider),
+  gmailConnectionId: v.optional(v.id("gmailConnections")),
+  gmailThreadId: v.optional(v.string()),
   providerId: v.optional(v.string()),
   sentAt: v.optional(v.number()),
 };

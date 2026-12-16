@@ -7,7 +7,7 @@ import { DAY, NOTICE_WINDOW } from "./deliveryPolicy";
 import { replyAlias } from "./inboundEmailRoutes";
 import { carrierTrackingUrl, containsPrivateOrderLink } from "./savDelivery";
 import { defaultSavProfile, effectiveSavProcedures, trackingScenarioFor } from "./savPlaybook";
-import { verifiedShopSender } from "./shopSender";
+import { shopSender } from "./shopSender";
 import { shipmentTrackingUrl } from "./storefrontTrackingShops";
 
 export async function observeTrackingNotice(
@@ -126,7 +126,7 @@ export async function inspectTrackingNotice(
   )
     return null;
   const connection = await ctx.db.get(order.connectionId);
-  const from = verifiedShopSender(shop);
+  const from = await shopSender(ctx, shop);
   const config = settings?.savProcedures?.find((item) => item.id === notice.trackingScenario);
   if (
     connection?.status !== "active" ||

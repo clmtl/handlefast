@@ -4,7 +4,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { env, internalMutation, type MutationCtx, mutation, query } from "./_generated/server";
 import { assertCanManageOrganization, requireShopMembership } from "./lib/authorization";
-import { emailPayload, supportSignature } from "./lib/automaticReplyPolicy";
+import { supportSignature } from "./lib/automaticReplyPolicy";
 import { ensureDeliveryPromise, inspectDelivery } from "./lib/deliveryContext";
 import {
   DAY,
@@ -22,9 +22,10 @@ import {
   validDeliveryConfig,
 } from "./lib/deliveryPolicy";
 import { deliveryUpdateEmail } from "./lib/deliveryUpdateEmail";
+import { sendClaim } from "./lib/gmailApi";
 import { replyAlias } from "./lib/inboundEmailRoutes";
 import { shopLocale, supportedEmailLanguage } from "./lib/shopLanguage";
-import { verifiedShopSender } from "./lib/shopSender";
+import { gmailConnection, shopSender } from "./lib/shopSender";
 import { trackingUpdateShop } from "./lib/storefrontTrackingShops";
 import { approveTrackingNotice, inspectTrackingNotice } from "./lib/trackingNotice";
 
@@ -102,7 +103,7 @@ export const get = query({
         : null,
       canManage: ["owner", "admin"].includes(membership.role),
       approvalRequired: env.REQUIRE_EMAIL_APPROVAL === "true" && !p?.trackingUpdates,
-      configured: Boolean(verifiedShopSender(shop)),
+      configured: Boolean(await shopSender(ctx, shop)),
     };
   },
 });
@@ -164,7 +165,7 @@ async function savePolicy(
       .withIndex("by_shopId_and_status", (q) => q.eq("shopId", shop._id).eq("status", "active"))
       .first();
     if (
-      !verifiedShopSender(shop) ||
+      !(await shopSender(ctx, shop)) ||
       shop.status === "disabled" ||
       connection?.status !== "active" ||
       !route ||
@@ -312,7 +313,7 @@ export const list = query({
       .paginate({ ...paginationOpts, numItems: Math.min(25, paginationOpts.numItems) });
     const page = [];
     const shop = await ctx.db.get(shopId);
-    const canSend = Boolean(verifiedShopSender(shop));
+    const canSend = Boolean(await shopSender(ctx, shop));
     for (const row of result.page) {
       if (row.expiresAt <= Date.now() || !row.promise) continue;
       const order = await ctx.db.get(row.orderId);
@@ -462,7 +463,7 @@ async function evaluateNotice(
   const info = await inspectDelivery(ctx, row, policy.trackingUpdates, prepareTracking);
   const { order, route, shop, language } = info;
   if (!order) return;
-  const from = verifiedShopSender(shop);
+  const from = await shopSender(ctx, shop);
   const reason = !simulation && historical ? "historical" : info.reason;
   for (const shipment of info.refresh) {
     await ctx.db.patch(shipment._id, { deliveryTrackingUntil: expiry, autoTrackAt: Date.now() });
@@ -630,7 +631,7 @@ export const approve = mutation({
     )
       throw new ConvexError("NotificationUnavailable");
     const info = await inspectDelivery(ctx, row);
-    const from = verifiedShopSender(info.shop ?? null);
+    const from = await shopSender(ctx, info.shop ?? null);
     if (
       info.reason !== "eligible" ||
       !info.order ||
@@ -660,7 +661,7 @@ export const approve = mutation({
 
 export const claimSend = internalMutation({
   args: { id: v.id("delayNotices") },
-  returns: v.union(v.null(), v.object({ token: v.string(), payload: emailPayload })),
+  returns: v.union(v.null(), sendClaim),
   handler: async (ctx, { id }) => {
     const row = await ctx.db.get(id);
     if (
@@ -679,7 +680,12 @@ export const claimSend = internalMutation({
       await stop(ctx, row, "expired");
       return null;
     }
-    if (row.attempts > 0 && row.sendProvider !== "ses") {
+    const connection = await gmailConnection(ctx, row.shopId);
+    const provider = connection ? ("gmail" as const) : ("ses" as const);
+    if (
+      row.attempts > 0 &&
+      (row.sendProvider !== provider || row.gmailConnectionId !== connection?._id)
+    ) {
       // A retry across providers cannot establish whether the old send was accepted.
       await ctx.db.patch(id, { acceptanceUncertain: true });
       await stop(ctx, row, "delivery_unknown");
@@ -706,31 +712,43 @@ export const claimSend = internalMutation({
       if (
         info.reason !== "eligible" ||
         info.contextKey !== row.contextKey ||
-        verifiedShopSender(info.shop ?? null) !== row.payload.from
+        (await shopSender(ctx, info.shop ?? null)) !== row.payload.from
       ) {
         await stop(ctx, row, info.reason !== "eligible" ? info.reason : "context_changed");
         return null;
       }
     }
     const token = crypto.randomUUID();
+    const gmail = connection ? { id: connection._id } : undefined;
+    const payload = gmail ? { ...row.payload, reply_to: row.payload.from } : row.payload;
     await ctx.db.patch(id, {
       status: "sending",
-      sendProvider: "ses",
+      payload,
+      sendProvider: provider,
+      gmailConnectionId: connection?._id,
       token,
       attempts: row.attempts + 1,
       nextAttemptAt: Date.now() + NOTICE_LEASE,
       updatedAt: Date.now(),
     });
-    return { token, payload: row.payload };
+    return { token, payload, gmail };
   },
 });
 export const sent = internalMutation({
-  args: { id: v.id("delayNotices"), token: v.string(), providerId: v.string() },
+  args: {
+    id: v.id("delayNotices"),
+    token: v.string(),
+    providerId: v.string(),
+    gmailThreadId: v.optional(v.string()),
+  },
   returns: v.null(),
-  handler: async (ctx, { id, token, providerId }) => {
+  handler: async (ctx, { id, token, providerId, gmailThreadId }) => {
     const row = await ctx.db.get(id);
     if (row?.status !== "sending" || row.token !== token) return null;
+    if (row.gmailConnectionId && (await ctx.db.get(row.gmailConnectionId)))
+      await ctx.db.patch(row.gmailConnectionId, { sendProblem: undefined });
     await ctx.db.patch(id, {
+      gmailThreadId,
       status: "sent",
       providerId,
       sentAt: Date.now(),
@@ -746,13 +764,21 @@ export const sendFailed = internalMutation({
   args: {
     id: v.id("delayNotices"),
     token: v.string(),
+    problem: v.optional(v.string()),
     retryable: v.boolean(),
     definite: v.boolean(),
   },
   returns: v.null(),
-  handler: async (ctx, { id, token, retryable, definite }) => {
+  handler: async (ctx, { id, token, retryable, definite, problem }) => {
     const row = await ctx.db.get(id);
     if (row?.status !== "sending" || row.token !== token) return null;
+    if (
+      problem &&
+      problem !== "thread_changed" &&
+      row.gmailConnectionId &&
+      (await ctx.db.get(row.gmailConnectionId))
+    )
+      await ctx.db.patch(row.gmailConnectionId, { sendProblem: problem });
     const retry = retryable && row.attempts < 3 && Date.now() + 60_000 < (row.sendDeadline ?? 0),
       uncertain = Boolean(row.acceptanceUncertain || !definite);
     await ctx.db.patch(id, {

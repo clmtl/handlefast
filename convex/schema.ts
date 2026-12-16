@@ -64,6 +64,7 @@ export default defineSchema({
     "effectiveAt",
   ]),
   delayNotices: defineTable(noticeFields)
+    .index("by_shopId_and_gmailThreadId", ["shopId", "gmailThreadId"])
     .index("by_conversationId", ["conversationId"])
     .index("by_shopId_and_orderGid", ["shopId", "orderGid"])
     .index("by_shopId_and_orderGid_and_trackingScenario_and_deliveryStage", [
@@ -170,6 +171,7 @@ export default defineSchema({
     .index("by_connectionId", ["connectionId"])
     .index("by_active_and_nextAttemptAt", ["active", "nextAttemptAt"]),
   automaticReplies: defineTable(automaticReplyFields)
+    .index("by_shopId_and_gmailThreadId", ["shopId", "gmailThreadId"])
     .index("by_conversationId_and_status", ["conversationId", "status"])
     .index("by_replyToken", ["replyToken"])
     .index("by_receiptId", ["receiptId"])
@@ -355,6 +357,24 @@ export default defineSchema({
     .index("by_organizationId_and_state", ["organizationId", "state"])
     .index("by_email_and_state_and_expiresAt", ["email", "state", "expiresAt"]),
 
+  gmailConnections: defineTable({
+    shopId: v.id("shops"),
+    mailbox: v.string(),
+    sender: v.string(),
+    encryptedRefresh: v.string(),
+    historyId: v.string(),
+    scanSince: v.optional(v.number()),
+    page: v.optional(v.string()),
+    lastSync: v.optional(v.number()),
+    nextSync: v.number(),
+    lease: v.optional(v.string()),
+    problem: v.optional(v.string()),
+    lastSkipped: v.optional(v.number()),
+    sendProblem: v.optional(v.string()),
+  })
+    .index("by_shopId", ["shopId"])
+    .index("by_mailbox", ["mailbox"])
+    .index("by_nextSync", ["nextSync"]),
   shops: defineTable({
     organizationId: v.id("organizations"),
     name: v.string(),

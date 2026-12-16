@@ -29,7 +29,9 @@ export const process = internalAction({
         rawSize: raw.size,
       });
       let triage: TriageDecision = receipt.triage ?? reviewDecision("unavailable");
-      if (!receipt.triage) {
+      if (receipt.gmail?.sent) {
+        triage = { bucket: "other", reason: "gmail", source: "rules", version: TRIAGE_VERSION };
+      } else if (!receipt.triage) {
         const context = await ctx.runQuery(internal.emailTriage.context, {
           receiptId,
           now: Date.now(),
