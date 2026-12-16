@@ -109,6 +109,7 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
   const sender = message.from.address.toLowerCase();
   if (
     sender === route.address ||
+    sender === from ||
     sender === shop.supportEmail?.toLowerCase() ||
     /(?:no-?reply|do-?not-?reply|mailer-daemon|postmaster)@/i.test(sender) ||
     message.replyTo.some((to) => to.address.toLowerCase() !== sender)

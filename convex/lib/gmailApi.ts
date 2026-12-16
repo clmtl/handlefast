@@ -73,16 +73,6 @@ export async function gmailGet<T>(access: string, path: string): Promise<T> {
   return (await response.json()) as T;
 }
 
-export async function checkSender(access: string, mailbox: string, sender: string) {
-  if (sender === mailbox) return;
-  const { sendAs } = await gmailGet<{
-    sendAs: { sendAsEmail: string; verificationStatus?: string; smtpMsa?: { host?: string } }[];
-  }>(access, "settings/sendAs");
-  const alias = sendAs.find((item) => item.sendAsEmail.toLowerCase() === sender);
-  if (alias?.verificationStatus !== "accepted") throw new GmailError("alias");
-  if (/(^|\.)amazonaws\.com$/i.test(alias.smtpMsa?.host ?? "")) throw new GmailError("relay");
-}
-
 export const gmailTarget = v.object({
   id: v.id("gmailConnections"),
   threadId: v.optional(v.string()),
@@ -202,9 +192,9 @@ export async function sendGmail(
   let attempted = false;
   try {
     const row = await ctx.runQuery(internal.gmailConnections.credentials, { id: target.id });
-    if (!row || row.sender !== payload.from) throw new GmailError("paused");
+    if (!row || row.mailbox !== payload.from || row.mailbox !== payload.reply_to)
+      throw new GmailError("paused");
     const access = await accessToken(row);
-    await checkSender(access, row.mailbox, row.sender);
     const threadId = await currentThread(access, target, payload);
     const body = JSON.stringify({ raw: gmailMime(payload), threadId });
     attempted = true;

@@ -12,9 +12,6 @@ import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 
 const errors: Record<string, string> = {
   mailbox: "Le compte sélectionné ne correspond pas à la boîte de cette boutique.",
-  alias: "Dans Gmail, ajoutez et vérifiez l’adresse SAV dans « Envoyer des e-mails en tant que ».",
-  relay:
-    "L’alias utilise encore Amazon SES. Configurez son envoi direct dans Gmail avant la connexion.",
   authorization: "Accès Google expiré ou refusé. Reconnectez la boîte.",
   permissions:
     "Google n’a pas autorisé la lecture et l’envoi. Vérifiez les autorisations du compte.",
@@ -109,14 +106,14 @@ export function GmailDirect({
       <CardContent className="space-y-3 text-sm">
         {canManage && supportEmail && (
           <p className="break-all">
-            Compte Google · <strong>{gmailMailbox ?? supportEmail}</strong>
+            Compte Google et adresse d’envoi · <strong>{gmailMailbox ?? supportEmail}</strong>
           </p>
         )}
         {direct ? (
           <>
             <p>
               Les messages reçus et envoyés sont synchronisés en arrière-plan. Les réponses partent
-              de <strong>{supportEmail}</strong>.
+              du compte Gmail connecté et les clients répondent directement à cette boîte.
             </p>
             <p className="text-muted-foreground" role="status">
               {direct.lastSync
