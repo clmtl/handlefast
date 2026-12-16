@@ -136,6 +136,20 @@ export function GmailDirect({
             historique. Vérifiez d’abord que les messages clients arrivent directement dans Gmail.
           </p>
         )}
+        {canManage && (
+          <p className="text-muted-foreground">
+            Des extraits de messages et des données de commande peuvent être transmis à OpenAI pour
+            le tri, la traduction et la rédaction.{" "}
+            <a
+              href="/privacy"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline underline-offset-4"
+            >
+              Politique de confidentialité
+            </a>
+          </p>
+        )}
         {problem && (
           <p role="alert" className="text-destructive">
             {errors[problem] ?? errors.unavailable}
