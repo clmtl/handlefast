@@ -11,7 +11,6 @@ import {
   activeAutoReply,
   autoReplyStatus,
   effectiveReplyPolicy,
-  emailPayload,
   matchesRule,
   planValidator,
   renderAutomaticReply,
@@ -22,6 +21,7 @@ import {
   validMessageId,
 } from "./lib/automaticReplyPolicy";
 import { emailOrderReferences } from "./lib/commerceModel";
+import { replyTarget, sendClaim } from "./lib/gmailApi";
 import { humanReviewContext, reviewReplyContext } from "./lib/humanReviewContext";
 import { storedReviewStatus } from "./lib/humanReviewPolicy";
 import { replyAlias } from "./lib/inboundEmailRoutes";
@@ -29,7 +29,7 @@ import { manualReplyTarget } from "./lib/manualReply";
 import { carrierTrackingUrl, containsPrivateOrderLink } from "./lib/savDelivery";
 import { writeSavStep } from "./lib/savTicketWorkflow";
 import { normalizeCustomerLocale, supportedEmailLanguage } from "./lib/shopLanguage";
-import { verifiedShopSender } from "./lib/shopSender";
+import { gmailConnection, shopSender } from "./lib/shopSender";
 import { shipmentTrackingUrl } from "./lib/storefrontTrackingShops";
 import {
   attribute,
@@ -73,7 +73,7 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     route.shopId !== receipt.shopId
   )
     return { blocked: "reception_disabled" } as const;
-  const from = verifiedShopSender(shop);
+  const from = await shopSender(ctx, shop);
   if (!env.OPENAI_API_KEY || !from) return { blocked: "provider_unavailable" } as const;
   const classification = receipt.classification;
   if (
@@ -116,8 +116,8 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     return { blocked: "unsafe_recipient" } as const;
   const latest = await ctx.db
     .query("supportMessages")
-    .withIndex("by_conversationId_and_direction_and_receivedAt", (q) =>
-      q.eq("conversationId", message.conversationId).eq("direction", "inbound"),
+    .withIndex("by_conversationId_and_receivedAt", (q) =>
+      q.eq("conversationId", message.conversationId),
     )
     .order("desc")
     .first();
@@ -601,7 +601,7 @@ export const preparationFailed = internalMutation({
 
 export const claimSend = internalMutation({
   args: { id: v.id("automaticReplies") },
-  returns: v.union(v.null(), v.object({ token: v.string(), payload: emailPayload })),
+  returns: v.union(v.null(), sendClaim),
   handler: async (ctx, { id }) => {
     const row = await ctx.db.get(id);
     if (
@@ -617,7 +617,12 @@ export const claimSend = internalMutation({
       await stop(ctx, row, "context_or_deadline_changed");
       return null;
     }
-    if (row.attempts > 0 && row.sendProvider !== "ses") {
+    const connection = await gmailConnection(ctx, row.shopId);
+    const provider = connection ? ("gmail" as const) : ("ses" as const);
+    if (
+      row.attempts > 0 &&
+      (row.sendProvider !== provider || row.gmailConnectionId !== connection?._id)
+    ) {
       // A retry across providers cannot establish whether the old send was accepted.
       await ctx.db.patch(id, { acceptanceUncertain: true });
       await stop(ctx, row, "delivery_unknown");
@@ -647,26 +652,38 @@ export const claimSend = internalMutation({
       }
     }
     const token = crypto.randomUUID();
+    const gmail = connection ? await replyTarget(ctx, row, connection) : undefined;
+    const payload = gmail ? { ...row.payload, reply_to: row.payload.from } : row.payload;
     await ctx.db.patch(id, {
       status: "sending",
-      sendProvider: "ses",
+      payload,
+      sendProvider: provider,
+      gmailConnectionId: connection?._id,
       token,
       attempts: row.attempts + 1,
       firstAttemptAt: row.firstAttemptAt ?? Date.now(),
       nextAttemptAt: Date.now() + AUTO_REPLY_LEASE,
     });
-    return { token, payload: row.payload };
+    return { token, payload, gmail };
   },
 });
 
 export const sent = internalMutation({
-  args: { id: v.id("automaticReplies"), token: v.string(), providerId: v.string() },
+  args: {
+    id: v.id("automaticReplies"),
+    token: v.string(),
+    providerId: v.string(),
+    gmailThreadId: v.optional(v.string()),
+  },
   returns: v.null(),
-  handler: async (ctx, { id, token, providerId }) => {
+  handler: async (ctx, { id, token, providerId, gmailThreadId }) => {
     const row = await ctx.db.get(id);
     if (!row || row.status === "sent") return null;
     if (row.token !== token) return null;
+    if (row.gmailConnectionId && (await ctx.db.get(row.gmailConnectionId)))
+      await ctx.db.patch(row.gmailConnectionId, { sendProblem: undefined });
     await ctx.db.patch(id, {
+      gmailThreadId,
       status: "sent",
       providerId,
       sentAt: Date.now(),
@@ -701,13 +718,21 @@ export const sendFailed = internalMutation({
   args: {
     id: v.id("automaticReplies"),
     token: v.string(),
+    problem: v.optional(v.string()),
     retryable: v.boolean(),
     definite: v.boolean(),
   },
   returns: v.null(),
-  handler: async (ctx, { id, token, retryable, definite }) => {
+  handler: async (ctx, { id, token, retryable, definite, problem }) => {
     const row = await ctx.db.get(id);
     if (row?.status !== "sending" || row.token !== token) return null;
+    if (
+      problem &&
+      problem !== "thread_changed" &&
+      row.gmailConnectionId &&
+      (await ctx.db.get(row.gmailConnectionId))
+    )
+      await ctx.db.patch(row.gmailConnectionId, { sendProblem: problem });
     const retry = retryable && row.attempts < 3 && Date.now() + 60_000 < row.expiresAt;
     const uncertain = Boolean(row.acceptanceUncertain || !definite);
     const status = retry ? "retrying" : uncertain ? "uncertain" : "failed";

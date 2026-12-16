@@ -84,7 +84,7 @@ export const emailPayload = v.object({
   headers: v.record(v.string(), v.string()),
 });
 export type EmailPayload = Infer<typeof emailPayload>;
-export const emailSendProvider = v.union(v.literal("resend"), v.literal("ses"));
+export const emailSendProvider = v.union(v.literal("resend"), v.literal("ses"), v.literal("gmail"));
 export const automaticReplyFields = {
   receiptId: v.id("emailReceipts"),
   shopId: v.id("shops"),
@@ -107,6 +107,8 @@ export const automaticReplyFields = {
   translation: v.optional(translation),
   replyToken: v.optional(v.string()),
   sendProvider: v.optional(emailSendProvider),
+  gmailConnectionId: v.optional(v.id("gmailConnections")),
+  gmailThreadId: v.optional(v.string()),
   providerId: v.optional(v.string()),
   sentAt: v.optional(v.number()),
   firstAttemptAt: v.optional(v.number()),

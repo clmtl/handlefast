@@ -2,8 +2,9 @@ import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx } from "./_generated/server";
-import { routeSupportReply } from "./automaticReplies";
+import { cancelAutomaticReply, routeSupportReply } from "./automaticReplies";
 import { queueClassification } from "./emailClassification";
+import { gmailConversation } from "./gmailReconciliation";
 import { suppressAutoResponse } from "./lib/automaticReplyPolicy";
 import { emailExpiresAt } from "./lib/emailPolicy";
 import { triageDecision } from "./lib/emailTriagePolicy";
@@ -15,8 +16,9 @@ import {
 } from "./lib/inboundEmailRoutes";
 import { shopifyContactAddress } from "./lib/shopifyContact";
 import { gmailInboundSyncMailbox, gmailShopMailbox, shopMailAddresses } from "./lib/shopMailboxes";
+import { gmailConnection } from "./lib/shopSender";
 import { aiActor, recordTicketActivity, triageLabels } from "./lib/ticketActivity";
-import { latestSavReceipt, refreshTicket } from "./savTickets";
+import { latestSavReceipt, markTicketAnswered, refreshTicket } from "./savTickets";
 
 const maxBodyLength = 12_000;
 const maxHeaderCount = 40;
@@ -149,19 +151,34 @@ export const ingestFromWorker = internalMutation({
 
     const normalizedFrom = normalizeEmailIdentity(args.from, args.envelopeFrom);
     const replyTo = normalizeEmailIdentities(args.replyTo);
+    const gmail = receipt?.gmail;
+    const sent = gmail?.sent ?? false;
+    const identities = shopMailAddresses(shop);
+    const recipient = sent
+      ? [...args.to, ...args.cc]
+          .map((item) => normalizeEmailAddress(item.address))
+          .find((address) => !identities.includes(address))
+      : undefined;
     const customerEmail =
-      shopifyContactAddress({ from: normalizedFrom, replyTo }) ?? normalizedFrom.address;
+      recipient ??
+      shopifyContactAddress({ from: normalizedFrom, replyTo }) ??
+      normalizedFrom.address;
     const subject = truncateOptional(args.subject, 1_000);
     const messageId = normalizeOptionalString(args.messageId);
     const gmailCopyTo = gmailInboundSyncMailbox(shop._id);
+    const direct = gmail || (await gmailConnection(ctx, shop._id));
     const duplicate =
       (gmailCopyTo &&
+        !sent &&
         ((await findGmailCopyOriginal(ctx, shop._id, gmailCopyTo, args)) ||
-          (await findSentGmailCopy(ctx, shop, messageId, normalizedFrom.address)) ||
-          (messageId &&
-            (await findStoredInbound(ctx, shop._id, messageId, normalizedFrom.address, now))))) ||
+          (await findSentGmailCopy(ctx, shop, messageId, normalizedFrom.address)))) ||
+      ((direct || gmailCopyTo) &&
+        messageId &&
+        (await findStoredMessage(ctx, shop._id, messageId, normalizedFrom.address, now, sent))) ||
       (await findGmailSpamDuplicate(ctx, shop, args, now));
     if (duplicate) {
+      if (gmail && !duplicate.gmailThreadId)
+        await ctx.db.patch(duplicate._id, { gmailThreadId: gmail.threadId });
       if (receipt) {
         // Hide the duplicate immediately and let retention reclaim its stored MIME.
         await ctx.db.patch(receipt._id, {
@@ -177,7 +194,19 @@ export const ingestFromWorker = internalMutation({
     const inReplyTo = normalizeOptionalString(args.inReplyTo);
     const references = normalizeReferences(args.references);
     const delay = await delayReplyRoute(ctx, envelopeTo);
-    const proactive = delay?.notice.payload?.to[0] === customerEmail ? delay.notice : null;
+    const threadId = gmail?.threadId;
+    const notice =
+      delay?.notice ??
+      (threadId && !sent
+        ? await ctx.db
+            .query("delayNotices")
+            .withIndex("by_shopId_and_gmailThreadId", (q) =>
+              q.eq("shopId", shop._id).eq("gmailThreadId", threadId),
+            )
+            .first()
+        : null);
+    const proactive =
+      notice?.payload?.to[0] === customerEmail && notice.expiresAt > now ? notice : null;
     const thread = {
       route,
       customerEmail,
@@ -188,7 +217,21 @@ export const ingestFromWorker = internalMutation({
       receivedAt,
       replyAddress: envelopeTo,
     };
-    const existing = await findReferencedConversation(ctx, thread);
+    const priorReply = threadId
+      ? await ctx.db
+          .query("automaticReplies")
+          .withIndex("by_shopId_and_gmailThreadId", (q) =>
+            q.eq("shopId", shop._id).eq("gmailThreadId", threadId),
+          )
+          .first()
+      : null;
+    const existing =
+      (threadId && (await gmailConversation(ctx, shop._id, threadId, customerEmail))) ||
+      (priorReply?.payload?.to[0] === customerEmail &&
+        priorReply.sentAt &&
+        priorReply.conversationId) ||
+      proactive?.conversationId ||
+      (await findReferencedConversation(ctx, thread));
     const followUp =
       receipt &&
       existing &&
@@ -207,7 +250,9 @@ export const ingestFromWorker = internalMutation({
             }
           : args.triage;
     const conversationId =
-      !decision || decision.bucket === "sav"
+      (sent && recipient && identities.includes(normalizedFrom.address)) ||
+      !decision ||
+      decision.bucket === "sav"
         ? (existing ?? (await createConversation(ctx, thread)))
         : undefined;
 
@@ -216,9 +261,9 @@ export const ingestFromWorker = internalMutation({
       shopId: route.shopId,
       routeId: route._id,
       ...(receipt ? { receiptId: receipt._id } : {}),
-      provider: args.provider,
+      provider: gmail ? ("gmail_api" as const) : args.provider,
       deliveryKey,
-      envelopeFrom: normalizeEmailAddress(args.envelopeFrom),
+      envelopeFrom: gmail ? normalizedFrom.address : normalizeEmailAddress(args.envelopeFrom),
       envelopeTo,
       ...(messageId ? { messageId } : {}),
       receivedAt,
@@ -249,7 +294,8 @@ export const ingestFromWorker = internalMutation({
       deliveryId,
       ...(receipt ? { receiptId: receipt._id } : {}),
       expiresAt: receipt?.expiresAt ?? emailExpiresAt(receivedAt),
-      direction: "inbound",
+      gmailThreadId: threadId,
+      direction: sent ? "outbound" : "inbound",
       from: normalizedFrom,
       to: normalizeEmailIdentities(args.to, args.envelopeTo),
       cc: normalizeEmailIdentities(args.cc),
@@ -288,13 +334,14 @@ export const ingestFromWorker = internalMutation({
       const conversation = await ctx.db.get(conversationId);
       await ctx.db.patch(conversationId, {
         lastMessageAt: Math.max(conversation?.lastMessageAt ?? 0, receivedAt),
-        status: "open",
+        status: sent ? (conversation?.status ?? "pending") : "open",
         updatedAt: now,
       });
     }
 
     if (receipt) {
       const queueGmailCopy =
+        !direct &&
         gmailCopyTo &&
         envelopeTo !== route.address &&
         ![...args.to, ...args.cc].some((address) =>
@@ -305,7 +352,8 @@ export const ingestFromWorker = internalMutation({
       await ctx.db.patch(receipt._id, {
         status: "processed",
         proactiveNoticeId: proactive?._id,
-        automaticReplySuppressed: suppressAutoResponse(args.headers),
+        ...(gmail ? { envelopeFrom: normalizedFrom.address } : {}),
+        automaticReplySuppressed: sent || suppressAutoResponse(args.headers),
         error: undefined,
         updatedAt: now,
         ...(queueGmailCopy ? { gmailCopy: { status: "queued", attempts: 0 } as const } : {}),
@@ -325,6 +373,37 @@ export const ingestFromWorker = internalMutation({
         await queueClassification(ctx, receipt._id);
       if (decision?.bucket === "sav") await routeSupportReply(ctx, receipt._id, true);
     }
+    // A reply written in Gmail can be synchronized before the inbound MIME
+    // has finished classification. Reconcile in both arrival orders.
+    if (direct && conversationId && (sent || decision?.bucket === "sav")) {
+      const latest = await ctx.db
+        .query("supportMessages")
+        .withIndex("by_conversationId_and_receivedAt", (q) =>
+          q.eq("conversationId", conversationId),
+        )
+        .order("desc")
+        .first();
+      if (
+        latest?.direction === "outbound" &&
+        latest.gmailThreadId &&
+        latest.receiptId &&
+        (await ctx.db.get(latest.receiptId))?.gmail?.sent
+      ) {
+        const ticket = await latestSavReceipt(ctx, conversationId);
+        if (
+          ticket &&
+          ticket.receivedAt < latest.receivedAt &&
+          (!ticket.humanReview ||
+            ticket.humanReview.updatedAt <= latest.receivedAt ||
+            !ticket.humanReview.updatedBy)
+        ) {
+          await cancelAutomaticReply(ctx, ticket._id);
+          await markTicketAnswered(ctx, ticket);
+          await ctx.db.patch(conversationId, { status: "pending" });
+        }
+      }
+    }
+    if (sent) return { status: "filtered" as const, deliveryId, supportMessageId };
     await ctx.db.patch(route._id, {
       lastReceivedAt: Math.max(route.lastReceivedAt ?? 0, receivedAt),
       updatedAt: now,
@@ -397,7 +476,7 @@ async function findGmailSpamDuplicate(
     const copy = await findSentGmailCopy(ctx, shop, originalId, originalFrom);
     if (copy) return copy;
   }
-  return findStoredInbound(ctx, shop._id, originalId, originalFrom, now);
+  return findStoredMessage(ctx, shop._id, originalId, originalFrom, now);
 }
 
 async function findSentGmailCopy(
@@ -428,19 +507,21 @@ async function findSentGmailCopy(
     .first();
 }
 
-async function findStoredInbound(
+async function findStoredMessage(
   ctx: MutationCtx,
   shopId: Id<"shops">,
   messageId: string,
   from: string,
   now: number,
+  sent = false,
 ) {
   const candidates = await ctx.db
     .query("supportMessages")
     .withIndex("by_shopId_and_messageId", (q) => q.eq("shopId", shopId).eq("messageId", messageId))
     .take(20);
   for (const candidate of candidates) {
-    if (candidate.direction !== "inbound" || candidate.from.address !== from) continue;
+    if (candidate.direction !== (sent ? "outbound" : "inbound") || candidate.from.address !== from)
+      continue;
     if (candidate.expiresAt !== undefined && candidate.expiresAt <= now) continue;
     const originalReceipt = candidate.receiptId ? await ctx.db.get(candidate.receiptId) : null;
     if (

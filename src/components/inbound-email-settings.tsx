@@ -3,6 +3,7 @@ import { Copy, Mail, Pause, Play } from "lucide-react";
 import { useState } from "react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
+import { GmailDirect } from "./gmail-direct";
 import { GmailHistoryImport } from "./gmail-history-import";
 import { TakeoutImport } from "./takeout-import";
 import { Badge } from "./ui/badge";
@@ -62,6 +63,9 @@ export function InboundEmailSettings({
   const currentEmail = supportEmail ?? savedEmail;
   return (
     <div className="space-y-5">
+      {(canManage || connection.gmailDirect) && (
+        <GmailDirect key={shopId} shopId={shopId} connection={connection} />
+      )}
       <Card className="gap-2">
         <CardHeader>
           <CardTitle className="text-base">Adresse d’envoi</CardTitle>
@@ -71,7 +75,9 @@ export function InboundEmailSettings({
             <p>{connection.sendingAddress}</p>
           ) : (
             <p className="text-muted-foreground">
-              Envoi bloqué tant que l’adresse SAV de la boutique n’est pas autorisée.
+              {connection.gmailDirect
+                ? "Envoi suspendu en attendant une synchronisation Gmail réussie."
+                : "Envoi bloqué tant que l’adresse SAV de la boutique n’est pas autorisée."}
             </p>
           )}
         </CardContent>
@@ -79,16 +85,20 @@ export function InboundEmailSettings({
       <Card>
         <CardHeader className="gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <CardTitle className="text-base">Transfert des emails</CardTitle>
-            <Badge variant={verified && enabled ? "default" : "secondary"}>
-              {address && !enabled
-                ? "En pause"
-                : verified
-                  ? "Vérifié"
-                  : address && savedEmail
-                    ? "En attente d’un e-mail"
-                    : "À configurer"}
-            </Badge>
+            <CardTitle className="text-base">
+              {connection.gmailDirect ? "Réception Gmail" : "Transfert des emails"}
+            </CardTitle>
+            {!connection.gmailDirect && (
+              <Badge variant={verified && enabled ? "default" : "secondary"}>
+                {address && !enabled
+                  ? "En pause"
+                  : verified
+                    ? "Vérifié"
+                    : address && savedEmail
+                      ? "En attente d’un e-mail"
+                      : "À configurer"}
+              </Badge>
+            )}
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -114,90 +124,104 @@ export function InboundEmailSettings({
             )
           ) : (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
-                <div className="min-w-0">
-                  <p className="text-xs text-muted-foreground">Adresse HandleFast</p>
-                  <p className="break-all text-sm font-medium">{address}</p>
-                </div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() =>
-                    void perform(() => navigator.clipboard.writeText(address), "Adresse copiée.")
-                  }
-                >
-                  <Copy data-icon="inline-start" /> Copier
-                </Button>
-              </div>
-              <details className="rounded-lg border px-3 py-2" open={verified ? undefined : true}>
-                <summary className="cursor-pointer py-1 text-sm font-medium">
-                  Configurer ou vérifier le transfert
-                </summary>
-                <div className="space-y-3 py-3 text-sm text-muted-foreground">
-                  {connection.gmailMailbox && (
-                    <p>
-                      Boîte Gmail de la boutique · <strong>{connection.gmailMailbox}</strong>
-                    </p>
-                  )}
-                  <p>
-                    Ajoutez l’adresse HandleFast dans les réglages de transfert de votre messagerie
-                    et conservez une copie des emails dans votre boîte.
-                  </p>
-                  <p>
-                    Si Gmail envoie une confirmation, ouvrez-la dans le journal ci-dessous et
-                    validez le lien avant d’activer le transfert.
-                  </p>
-                  <a
-                    className="inline-block text-primary underline"
-                    href="https://support.google.com/mail/answer/10957"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Aide Gmail
-                  </a>
-                  {canManage && (
-                    <form
-                      className="space-y-2"
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        void perform(async () => {
-                          await saveSupportAddress({ shopId, supportEmail: currentEmail });
-                          setSupportEmail(null);
-                        }, "Adresse SAV enregistrée.");
-                      }}
+              {!connection.gmailDirect && (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
+                    <div className="min-w-0">
+                      <p className="text-xs text-muted-foreground">Adresse HandleFast</p>
+                      <p className="break-all text-sm font-medium">{address}</p>
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        void perform(
+                          () => navigator.clipboard.writeText(address),
+                          "Adresse copiée.",
+                        )
+                      }
                     >
-                      <label className="block font-medium text-foreground" htmlFor="support-email">
-                        Adresse SAV
-                      </label>
-                      <div className="flex flex-wrap gap-2">
-                        <Input
-                          id="support-email"
-                          type="email"
-                          required
-                          maxLength={320}
-                          className="w-full sm:w-72"
-                          placeholder="sav@boutique.fr"
-                          value={currentEmail}
-                          onChange={(event) => setSupportEmail(event.target.value)}
-                        />
-                        <Button
-                          type="submit"
-                          disabled={busy || shopDisabled || currentEmail === savedEmail}
+                      <Copy data-icon="inline-start" /> Copier
+                    </Button>
+                  </div>
+                  <details
+                    className="rounded-lg border px-3 py-2"
+                    open={verified ? undefined : true}
+                  >
+                    <summary className="cursor-pointer py-1 text-sm font-medium">
+                      Configurer ou vérifier le transfert
+                    </summary>
+                    <div className="space-y-3 py-3 text-sm text-muted-foreground">
+                      {connection.gmailMailbox && (
+                        <p>
+                          Boîte Gmail de la boutique · <strong>{connection.gmailMailbox}</strong>
+                        </p>
+                      )}
+                      <p>
+                        Ajoutez l’adresse HandleFast dans les réglages de transfert de votre
+                        messagerie et conservez une copie des emails dans votre boîte.
+                      </p>
+                      <p>
+                        Si Gmail envoie une confirmation, ouvrez-la dans le journal ci-dessous et
+                        validez le lien avant d’activer le transfert.
+                      </p>
+                      <a
+                        className="inline-block text-primary underline"
+                        href="https://support.google.com/mail/answer/10957"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Aide Gmail
+                      </a>
+                      {canManage && (
+                        <form
+                          className="space-y-2"
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            void perform(async () => {
+                              await saveSupportAddress({ shopId, supportEmail: currentEmail });
+                              setSupportEmail(null);
+                            }, "Adresse SAV enregistrée.");
+                          }}
                         >
-                          Enregistrer
-                        </Button>
-                      </div>
-                    </form>
-                  )}
-                  {savedEmail && !verified && enabled && (
-                    <p>
-                      HandleFast vérifie la réception dès qu’un e-mail ordinaire adressé à{" "}
-                      <strong>{savedEmail}</strong> arrive via le transfert. Vous pouvez attendre un
-                      message ou en envoyer un depuis une autre boîte, avec l’objet de votre choix.
-                    </p>
-                  )}
-                </div>
-              </details>
+                          <label
+                            className="block font-medium text-foreground"
+                            htmlFor="support-email"
+                          >
+                            Adresse SAV
+                          </label>
+                          <div className="flex flex-wrap gap-2">
+                            <Input
+                              id="support-email"
+                              type="email"
+                              required
+                              maxLength={320}
+                              className="w-full sm:w-72"
+                              placeholder="sav@boutique.fr"
+                              value={currentEmail}
+                              onChange={(event) => setSupportEmail(event.target.value)}
+                            />
+                            <Button
+                              type="submit"
+                              disabled={busy || shopDisabled || currentEmail === savedEmail}
+                            >
+                              Enregistrer
+                            </Button>
+                          </div>
+                        </form>
+                      )}
+                      {savedEmail && !verified && enabled && (
+                        <p>
+                          HandleFast vérifie la réception dès qu’un e-mail ordinaire adressé à{" "}
+                          <strong>{savedEmail}</strong> arrive via le transfert. Vous pouvez
+                          attendre un message ou en envoyer un depuis une autre boîte, avec l’objet
+                          de votre choix.
+                        </p>
+                      )}
+                    </div>
+                  </details>
+                </>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <p className="text-sm text-muted-foreground">
                   {connection.lastReceivedAt
