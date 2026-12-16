@@ -2,7 +2,7 @@ import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { suppressAutoResponse, validMailbox } from "./automaticReplyPolicy";
 import { shopifyContactAddress } from "./shopifyContact";
-import { verifiedShopSender } from "./shopSender";
+import { shopSender } from "./shopSender";
 
 export async function manualReplyTarget(
   ctx: QueryCtx | MutationCtx,
@@ -55,7 +55,7 @@ export async function manualReplyTarget(
     .order("desc")
     .first();
   if (latest?._id !== message._id) return null;
-  const from = verifiedShopSender(shop);
+  const from = await shopSender(ctx, shop);
   if (!from) return null;
   return {
     from,

@@ -1134,3 +1134,25 @@ test.each([
   ).toBeNull();
   expect(vi.mocked(fetch)).not.toHaveBeenCalled();
 });
+
+test("Gmail delivery updates use the same verified sender and no SES reply alias", async () => {
+  const f = await fixture(true);
+  const sender = "sav@fixture.example";
+  const id = await f.t.run((ctx) =>
+    ctx.db.insert("gmailConnections", {
+      shopId: f.shop.shopId,
+      mailbox: sender,
+      sender,
+      encryptedRefresh: "fixture",
+      historyId: "100",
+      lastSync: Date.now(),
+      nextSync: Date.now() + 60_000,
+    }),
+  );
+  vi.stubEnv("SES_SHOP_CREDENTIALS", undefined);
+  await scan(f, false);
+  const row = await notice(f);
+  expect(row.status).toBe("queued");
+  const claim = await f.t.mutation(internal.deliveryMonitoring.claimSend, { id: row._id });
+  expect(claim).toMatchObject({ gmail: { id }, payload: { from: sender, reply_to: sender } });
+});

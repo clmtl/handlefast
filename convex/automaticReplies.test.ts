@@ -1303,3 +1303,236 @@ test("marking a ticket as treated cancels an automatic reply that has not been s
   expect(await row(f)).toMatchObject({ status: "cancelled", attempts: 0 });
   expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: automatic._id })).toBeNull();
 });
+
+function enableGoogle(shopId: string) {
+  vi.stubEnv("GMAIL_SHOP_MAILBOXES", JSON.stringify({ [shopId]: "fixture@gmail.com" }));
+  vi.stubEnv("GMAIL_OAUTH_CLIENT_ID", "web-client");
+  vi.stubEnv("GMAIL_OAUTH_CLIENT_SECRET", "test-secret");
+  vi.stubEnv("COMMERCE_ENCRYPTION_KEY", btoa("k".repeat(32)));
+  vi.stubEnv("SITE_URL", "https://fixture.example");
+}
+
+function googleMock(
+  options: { mailbox?: string; alias?: string; newer?: boolean; timeout?: boolean } = {},
+) {
+  const mock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith("/token"))
+      return Response.json({ access_token: "access", refresh_token: "fixture-refresh" });
+    if (url.endsWith("/profile"))
+      return Response.json({
+        emailAddress: options.mailbox ?? "fixture@gmail.com",
+        historyId: "100",
+      });
+    if (url.endsWith("/settings/sendAs"))
+      return Response.json({
+        sendAs: [
+          { sendAsEmail: "sav@fixture.example", verificationStatus: options.alias ?? "accepted" },
+        ],
+      });
+    if (url.includes("/threads/"))
+      return Response.json({
+        messages: [
+          { internalDate: String(Date.now() + (options.newer ? 1000 : -1000)), labelIds: ["SENT"] },
+        ],
+      });
+    if (url.endsWith("/messages/send") && init?.method === "POST") {
+      if (options.timeout) throw new Error("transport timeout");
+      return Response.json({ id: "sent-1", threadId: "abcd" });
+    }
+    throw new Error(`Unexpected request ${url}`);
+  });
+  vi.stubGlobal("fetch", mock);
+  return mock;
+}
+
+async function link(f: Fixture) {
+  const shopId = f.shop.shopId;
+  enableGoogle(shopId);
+  await f.shop.client.action(api.gmailConnections.connect, { shopId, code: "oauth-code" });
+  const connection = await f.t.run((ctx) =>
+    ctx.db
+      .query("gmailConnections")
+      .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
+      .unique(),
+  );
+  if (!connection) throw new Error("Gmail connection missing");
+  return connection;
+}
+
+test.each([
+  { mailbox: "wrong@gmail.com" },
+  { alias: "pending" },
+])("rejects mismatched Gmail identities %o", async (options) => {
+  const f = await fixture();
+  googleMock(options);
+  await expect(link(f)).rejects.toThrow(options.mailbox ? "mailbox" : "alias");
+  expect(await f.t.run((ctx) => ctx.db.query("gmailConnections").first())).toBeNull();
+});
+
+test.each(["sent", "timeout", "newer"])("Gmail dispatch instead of SES, %s", async (scenario) => {
+  const f = await fixture();
+  const r = await ready(f);
+  const mock = googleMock({ timeout: scenario === "timeout", newer: scenario === "newer" });
+  const connection = await link(f);
+  expect(connection.encryptedRefresh).not.toContain("fixture-refresh");
+  const shopId = f.shop.shopId;
+  vi.stubEnv("SES_SHOP_CREDENTIALS", undefined);
+  await f.t.run(async (ctx) => {
+    await ctx.db.patch(connection._id, { lastSync: Date.now(), scanSince: undefined });
+    const message = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", f.receiptId))
+      .unique();
+    if (message) await ctx.db.patch(message._id, { gmailThreadId: "abcd" });
+  });
+  const state = await f.shop.client.query(api.emailInbox.connection, { shopId });
+  expect(state.sendingAddress).toBe("sav@fixture.example");
+  expect(JSON.stringify(state)).not.toContain(connection.encryptedRefresh);
+  await f.t.action(internal.automaticReplyProcessing.send, { id: r._id });
+  await f.t.action(internal.automaticReplyProcessing.send, { id: r._id });
+  const result = await requireRow(f);
+  expect(result).toMatchObject({
+    sendProvider: "gmail",
+    status: scenario === "timeout" ? "uncertain" : scenario === "newer" ? "failed" : "sent",
+    attempts: 1,
+  });
+  const sends = mock.mock.calls.filter(([url]) => url.endsWith("/messages/send"));
+  expect(sends).toHaveLength(scenario === "newer" ? 0 : 1);
+  if (scenario === "sent") {
+    const body = JSON.parse(String(sends[0][1]?.body));
+    expect(body.threadId).toBe("abcd");
+    const mime = atob(body.raw.replaceAll("-", "+").replaceAll("_", "/"));
+    expect(mime).toContain("Reply-To: sav@fixture.example");
+    expect(mime).toContain("In-Reply-To: <auto@example.com>");
+    expect(mime).not.toContain("@handlefast.io");
+    expect(result.gmailThreadId).toBe("abcd");
+  }
+});
+
+test("Gmail cursor recovery, durable inbound ingestion, manual sent reply and stale worker fencing", async () => {
+  const f = await fixture();
+  googleMock();
+  const row = await link(f);
+  const id = row._id;
+  await f.t.run((ctx) =>
+    ctx.db.patch(id, { scanSince: undefined, lastSync: Date.now() - 10000, lease: "a" }),
+  );
+  const raw = (lines: string[]) =>
+    btoa(lines.join("\r\n")).replaceAll("+", "-").replaceAll("/", "_");
+  const mail = raw([
+    "From: buyer@example.com",
+    "To: sav@fixture.example",
+    "Subject: Question",
+    "Message-ID: <direct@example.com>",
+    "",
+    "Bonjour",
+  ]);
+  const reply = raw([
+    "From: sav@fixture.example",
+    "To: buyer@example.com",
+    "Subject: Re: Question",
+    "Message-ID: <external@example.com>",
+    "In-Reply-To: <direct@example.com>",
+    "",
+    "Bien reçu",
+  ]);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url.endsWith("/token")) return Response.json({ access_token: "access" });
+      if (url.includes("/history?")) return new Response(null, { status: 404 });
+      if (url.endsWith("/profile")) return Response.json({ historyId: "200" });
+      if (url.includes("/messages?"))
+        return Response.json({ messages: [{ id: "b" }, { id: "a" }, { id: "a" }] });
+      const sent = url.includes("/messages/b?");
+      return Response.json({
+        raw: sent ? reply : mail,
+        threadId: "feed",
+        internalDate: String(Date.now() - (sent ? 300 : 5000)),
+        labelIds: [sent ? "SENT" : "INBOX"],
+      });
+    }),
+  );
+  await f.t.action(internal.gmailSync.run, { id, lease: "a" });
+  const reset = await f.t.run((ctx) => ctx.db.get(id));
+  expect(reset?.historyId).toBe("200");
+  expect(reset?.scanSince).toBeLessThan(Date.now() - 10000);
+  await f.t.run((ctx) => ctx.db.patch(id, { lease: "b" }));
+  await f.t.action(internal.gmailSync.run, { id, lease: "b" });
+  const receipts = await f.t.run(async (ctx) =>
+    (await ctx.db.query("emailReceipts").take(10)).filter((r) => r.gmail),
+  );
+  expect(receipts).toHaveLength(2);
+  const inbound = receipts.find((r) => !r.gmail?.sent);
+  if (!inbound) throw new Error("Missing Gmail email");
+  expect(inbound.autoReplyEligibility?.eligible).toBe(false);
+  await f.t.run((ctx) =>
+    ctx.db.patch(inbound._id, {
+      triage: { bucket: "sav", source: "manual", version: 1, reason: "post_purchase" },
+    }),
+  );
+  for (const entry of receipts)
+    await f.t.action(internal.emailProcessing.process, { receiptId: entry._id });
+  const messages = await f.t.run((ctx) =>
+    ctx.db
+      .query("supportMessages")
+      .withIndex("by_shopId_and_gmailThreadId", (q) =>
+        q.eq("shopId", f.shop.shopId).eq("gmailThreadId", "feed"),
+      )
+      .take(4),
+  );
+  expect(messages.map((m) => m.direction).sort()).toEqual(["inbound", "outbound"]);
+  expect(messages[0].conversationId).toBe(messages[1].conversationId);
+  expect((await f.t.run((ctx) => ctx.db.get(inbound._id)))?.humanReview?.status).toBe(
+    "waiting_customer",
+  );
+  await f.t.mutation(internal.gmailConnections.complete, { id, lease: "a", historyId: "obsolete" });
+  expect((await f.t.run((ctx) => ctx.db.get(id)))?.historyId).toBe("200");
+  await f.shop.client.mutation(api.gmailConnections.disconnect, { shopId: f.shop.shopId });
+  expect(await f.t.query(internal.gmailConnections.credentials, { id })).toBeNull();
+});
+
+test("revoked Gmail access keeps the cursor, alerts the shop and blocks SES fallback", async () => {
+  const f = await fixture();
+  googleMock();
+  const row = await link(f);
+  const { shopId, organizationId } = f.shop;
+  await f.t.run((ctx) =>
+    ctx.db.patch(row._id, { lastSync: Date.now(), lease: "sync", scanSince: undefined }),
+  );
+  const fetch = vi.fn(async () => Response.json({ error: "invalid_grant" }, { status: 400 }));
+  vi.stubGlobal("fetch", fetch);
+  await f.t.action(internal.gmailSync.run, { id: row._id, lease: "sync" });
+  expect(await f.t.run((ctx) => ctx.db.get(row._id))).toMatchObject({
+    historyId: "100",
+    problem: "authorization",
+  });
+  expect(
+    (await f.shop.client.query(api.emailInbox.connection, { shopId })).sendingAddress,
+  ).toBeNull();
+  expect(await f.shop.client.query(api.gmailConnections.health, { organizationId })).toMatchObject([
+    { shopId, problem: "authorization" },
+  ]);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await f.shop.client.mutation(api.gmailConnections.disconnect, { shopId });
+  expect((await f.shop.client.query(api.emailInbox.connection, { shopId })).sendingAddress).toBe(
+    "sav@fixture.example",
+  );
+});
+
+test("a second workspace cannot link or disconnect another shop's Gmail account", async () => {
+  const f = await fixture();
+  const other = await workspace(f.t, "second");
+  const mock = googleMock();
+  const row = await link(f);
+  mock.mockClear();
+  const shopId = f.shop.shopId;
+  await expect(
+    other.client.action(api.gmailConnections.connect, { shopId, code: "other" }),
+  ).rejects.toThrow("Forbidden");
+  await expect(other.client.mutation(api.gmailConnections.disconnect, { shopId })).rejects.toThrow(
+    "Forbidden",
+  );
+  expect(mock).not.toHaveBeenCalled();
+  expect(await f.t.run((ctx) => ctx.db.get(row._id))).not.toBeNull();
+});

@@ -2,13 +2,17 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalMutation } from "./_generated/server";
 import { gmailInboundSyncMailbox } from "./lib/shopMailboxes";
-import { verifiedShopSender } from "./lib/shopSender";
+import { gmailConnection, verifiedShopSender } from "./lib/shopSender";
 
 export const claim = internalMutation({
   args: { receiptId: v.id("emailReceipts") },
   handler: async (ctx, { receiptId }) => {
     const receipt = await ctx.db.get(receiptId);
     if (receipt?.gmailCopy?.status !== "queued") return null;
+    if (await gmailConnection(ctx, receipt.shopId)) {
+      await ctx.db.patch(receiptId, { gmailCopy: undefined });
+      return null;
+    }
     const shop = await ctx.db.get(receipt.shopId);
     const from = shop?.status !== "disabled" ? verifiedShopSender(shop) : undefined;
     const to = gmailInboundSyncMailbox(receipt.shopId);

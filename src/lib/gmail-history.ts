@@ -5,6 +5,15 @@ const apiRoot = "https://gmail.googleapis.com/gmail/v1/users/me/";
 
 type GmailToken = { access_token?: string; error?: string; scope?: string };
 type GmailOAuth = {
+  initCodeClient: (options: {
+    client_id: string;
+    scope: string;
+    ux_mode: "popup";
+    select_account: boolean;
+    include_granted_scopes: boolean;
+    callback: (response: { code?: string; error?: string }) => void;
+    error_callback: () => void;
+  }) => { requestCode: () => void };
   initTokenClient: (options: {
     client_id: string;
     scope: string;

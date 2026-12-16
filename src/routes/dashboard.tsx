@@ -311,6 +311,7 @@ function Dashboard() {
           </div>
         </header>
         <div className="mx-auto w-full max-w-[1460px] px-4 py-7 sm:px-7 lg:px-9 lg:py-9">
+          {organizationId && <GmailWarnings organizationId={organizationId} />}
           {workspaceError && (
             <p role="alert" className="mb-3 text-sm text-destructive">
               {workspaceError}
@@ -572,4 +573,42 @@ function DashboardView({
 async function signOut() {
   await authClient.signOut();
   window.location.assign("/sign-in");
+}
+
+function GmailWarnings({ organizationId }: { organizationId: Id<"organizations"> }) {
+  const health = useQuery(api.gmailConnections.health, { organizationId });
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const problems = health?.filter((row) => row.problem || now - row.since > 300_000);
+  if (!problems?.length) return null;
+  return (
+    <div
+      role="alert"
+      className="mb-4 rounded-lg border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm"
+    >
+      <strong>Gmail à vérifier</strong>
+      <div className="flex flex-wrap gap-x-4 gap-y-1">
+        {problems.map((row) => (
+          <Link
+            className="underline"
+            key={row.shopId}
+            to="/dashboard"
+            search={{ view: "playbook", settings: "receiving", shop: row.shopId }}
+          >
+            {row.name} ·{" "}
+            {row.problem === "paused"
+              ? "réception en pause"
+              : row.problem === "authorization"
+                ? "reconnexion requise"
+                : row.problem
+                  ? "erreur de connexion ou d’envoi"
+                  : "synchronisation en retard"}
+          </Link>
+        ))}
+      </div>
+    </div>
+  );
 }

@@ -2,7 +2,7 @@ import { ConvexError, v } from "convex/values";
 import { env, mutation, query } from "./_generated/server";
 import { assertCanManageOrganization, requireShopMembership } from "./lib/authorization";
 import { effectiveReplyPolicy, replyRule } from "./lib/automaticReplyPolicy";
-import { verifiedShopSender } from "./lib/shopSender";
+import { shopSender } from "./lib/shopSender";
 
 export const get = query({
   args: { shopId: v.id("shops") },
@@ -27,7 +27,7 @@ export const get = query({
       rules: policy.rules,
       canManage: ["owner", "admin"].includes(membership.role),
       approvalRequired: env.REQUIRE_EMAIL_APPROVAL === "true",
-      configured: Boolean(env.OPENAI_API_KEY && verifiedShopSender(shop)),
+      configured: Boolean(env.OPENAI_API_KEY && (await shopSender(ctx, shop))),
     };
   },
 });
@@ -46,7 +46,7 @@ export const save = mutation({
       enabled &&
       (!rules.length ||
         !env.OPENAI_API_KEY ||
-        !verifiedShopSender(shop) ||
+        !(await shopSender(ctx, shop)) ||
         shop.status === "disabled")
     )
       throw new ConvexError("AutomaticRepliesUnavailable");

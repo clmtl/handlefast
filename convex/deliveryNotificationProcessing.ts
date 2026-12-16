@@ -5,6 +5,7 @@ import { z } from "zod";
 import { components, internal } from "./_generated/api";
 import { env, internalAction } from "./_generated/server";
 import { deliverEmail } from "./lib/emailTransport";
+import { type DeliveryResult, sendGmail } from "./lib/gmailApi";
 import { REVIEW_MODEL } from "./lib/humanReviewPolicy";
 
 export const send = internalAction({
@@ -13,12 +14,15 @@ export const send = internalAction({
   handler: async (ctx, { id }): Promise<null> => {
     const input = await ctx.runMutation(internal.deliveryMonitoring.claimSend, { id });
     if (!input) return null;
-    const result = await deliverEmail(input.payload, `handlefast-delay/${id}`);
+    const result: DeliveryResult = input.gmail
+      ? await sendGmail(ctx, input.gmail, input.payload)
+      : await deliverEmail(input.payload, `handlefast-delay/${id}`);
     if ("id" in result)
       await ctx.runMutation(internal.deliveryMonitoring.sent, {
         id,
         token: input.token,
         providerId: result.id,
+        gmailThreadId: result.gmailThreadId,
       });
     else
       await ctx.runMutation(internal.deliveryMonitoring.sendFailed, {

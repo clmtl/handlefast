@@ -5,7 +5,7 @@ import { assertCanManageOrganization, requireShopMembership } from "./lib/author
 import { receiptDoc, receiptStatus } from "./lib/emailReceiptValidators";
 import { forwardingAddress } from "./lib/inboundEmailRoutes";
 import { gmailShopMailbox } from "./lib/shopMailboxes";
-import { verifiedShopSender } from "./lib/shopSender";
+import { gmailConnection, shopSender } from "./lib/shopSender";
 
 function normalizeSupportEmail(supportEmail: string) {
   const email = supportEmail.trim().toLowerCase();
@@ -27,6 +27,16 @@ export const connection = query({
     canManage: v.boolean(),
     gmailClientId: v.optional(v.string()),
     gmailMailbox: v.optional(v.string()),
+    gmailReady: v.boolean(),
+    gmailDirect: v.optional(
+      v.object({
+        since: v.number(),
+        lastSync: v.optional(v.number()),
+        problem: v.optional(v.string()),
+        lastSkipped: v.optional(v.number()),
+        sendProblem: v.optional(v.string()),
+      }),
+    ),
     testSubject: v.union(v.string(), v.null()),
     testExpiresAt: v.union(v.number(), v.null()),
   }),
@@ -37,6 +47,7 @@ export const connection = query({
       .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
       .order("desc")
       .first();
+    const direct = await gmailConnection(ctx, shopId);
     const test = route
       ? await ctx.db
           .query("emailConnectionTests")
@@ -47,7 +58,7 @@ export const connection = query({
     return {
       address: route ? forwardingAddress(route) : null,
       supportEmail: shop.supportEmail ?? "",
-      sendingAddress: verifiedShopSender(shop),
+      sendingAddress: await shopSender(ctx, shop),
       enabled: route?.status === "active" && shop.status !== "disabled",
       shopDisabled: shop.status === "disabled",
       verified: Boolean(
@@ -58,6 +69,18 @@ export const connection = query({
       ),
       lastReceivedAt: route?.lastReceivedAt ?? null,
       canManage: membership.role === "owner" || membership.role === "admin",
+      gmailReady: Boolean(
+        env.GMAIL_OAUTH_CLIENT_ID && env.GMAIL_OAUTH_CLIENT_SECRET && env.COMMERCE_ENCRYPTION_KEY,
+      ),
+      gmailDirect: direct
+        ? {
+            since: direct._creationTime,
+            lastSync: direct.lastSync,
+            problem: direct.problem,
+            lastSkipped: direct.lastSkipped,
+            sendProblem: direct.sendProblem,
+          }
+        : undefined,
       gmailClientId:
         membership.role === "owner" || membership.role === "admin"
           ? env.GMAIL_OAUTH_CLIENT_ID
@@ -79,6 +102,8 @@ export const beginTest = mutation({
     const { shop, membership } = await requireShopMembership(ctx, shopId);
     assertCanManageOrganization(membership);
     const email = normalizeSupportEmail(supportEmail);
+    if (email !== shop.supportEmail && (await gmailConnection(ctx, shopId)))
+      throw new ConvexError("DisconnectGmailFirst");
     const route = await ctx.db
       .query("inboundEmailRoutes")
       .withIndex("by_shopId_and_status", (q) => q.eq("shopId", shopId).eq("status", "active"))
@@ -107,6 +132,8 @@ export const saveSupportAddress = mutation({
     const { shop, membership } = await requireShopMembership(ctx, shopId);
     assertCanManageOrganization(membership);
     const email = normalizeSupportEmail(supportEmail);
+    if (email !== shop.supportEmail && (await gmailConnection(ctx, shopId)))
+      throw new ConvexError("DisconnectGmailFirst");
     const route = await ctx.db
       .query("inboundEmailRoutes")
       .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
@@ -169,7 +196,7 @@ export const recent = query({
       .take(25);
     return await Promise.all(
       receipts
-        .filter((receipt) => receipt.expiresAt > Date.now())
+        .filter((receipt) => !receipt.gmail?.sent && receipt.expiresAt > Date.now())
         .map(async (receipt) => {
           const message = await ctx.db
             .query("supportMessages")

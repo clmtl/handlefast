@@ -187,3 +187,7 @@ in the shop’s primary Shopify language;
 all existing AI processing remains on GPT-6 Luna. See
 [behavior and staging acceptance](docs/proactive-delivery-notifications.md),
 including the Gmail Spam placement observed during the real delivery test.
+
+## Gmail direct
+
+La [configuration de Gmail direct](docs/gmail-direct.md) permet de migrer la réception et les envois SAV boutique par boutique.
