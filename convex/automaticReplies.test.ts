@@ -1312,9 +1312,7 @@ function enableGoogle(shopId: string) {
   vi.stubEnv("SITE_URL", "https://fixture.example");
 }
 
-function googleMock(
-  options: { mailbox?: string; alias?: string; newer?: boolean; timeout?: boolean } = {},
-) {
+function googleMock(options: { mailbox?: string; newer?: boolean; timeout?: boolean } = {}) {
   const mock = vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith("/token"))
       return Response.json({ access_token: "access", refresh_token: "fixture-refresh" });
@@ -1322,12 +1320,6 @@ function googleMock(
       return Response.json({
         emailAddress: options.mailbox ?? "fixture@gmail.com",
         historyId: "100",
-      });
-    if (url.endsWith("/settings/sendAs"))
-      return Response.json({
-        sendAs: [
-          { sendAsEmail: "sav@fixture.example", verificationStatus: options.alias ?? "accepted" },
-        ],
       });
     if (url.includes("/threads/"))
       return Response.json({
@@ -1359,19 +1351,44 @@ async function link(f: Fixture) {
   return connection;
 }
 
-test.each([
-  { mailbox: "wrong@gmail.com" },
-  { alias: "pending" },
-])("rejects mismatched Gmail identities %o", async (options) => {
+test("rejects a Google account that is not the configured primary mailbox", async () => {
   const f = await fixture();
-  googleMock(options);
-  await expect(link(f)).rejects.toThrow(options.mailbox ? "mailbox" : "alias");
+  googleMock({ mailbox: "wrong@gmail.com" });
+  await expect(link(f)).rejects.toThrow("mailbox");
   expect(await f.t.run((ctx) => ctx.db.query("gmailConnections").first())).toBeNull();
+});
+
+test("switching to Gmail holds a previously prepared reply with the old sender", async () => {
+  const f = await fixture();
+  const original = await ready(f);
+  const mock = googleMock();
+  const connection = await link(f);
+  await f.t.run((ctx) =>
+    ctx.db.patch(connection._id, { lastSync: Date.now(), scanSince: undefined }),
+  );
+  mock.mockClear();
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: original._id })).toBeNull();
+  expect(await requireRow(f)).toMatchObject({ status: "cancelled", attempts: 0 });
+  expect(mock).not.toHaveBeenCalled();
+});
+
+test("changes to mailbox mapping block delivery until reconnection", async () => {
+  const f = await fixture();
+  googleMock();
+  const connection = await link(f);
+  const shopId = f.shop.shopId;
+  await f.t.run((ctx) =>
+    ctx.db.patch(connection._id, { lastSync: Date.now(), scanSince: undefined }),
+  );
+  vi.stubEnv("GMAIL_SHOP_MAILBOXES", JSON.stringify({ [shopId]: "other@gmail.com" }));
+  expect(
+    (await f.shop.client.query(api.emailInbox.connection, { shopId })).sendingAddress,
+  ).toBeNull();
+  expect(await f.t.query(internal.gmailConnections.credentials, { id: connection._id })).toBeNull();
 });
 
 test.each(["sent", "timeout", "newer"])("Gmail dispatch instead of SES, %s", async (scenario) => {
   const f = await fixture();
-  const r = await ready(f);
   const mock = googleMock({ timeout: scenario === "timeout", newer: scenario === "newer" });
   const connection = await link(f);
   expect(connection.encryptedRefresh).not.toContain("fixture-refresh");
@@ -1386,7 +1403,9 @@ test.each(["sent", "timeout", "newer"])("Gmail dispatch instead of SES, %s", asy
     if (message) await ctx.db.patch(message._id, { gmailThreadId: "abcd" });
   });
   const state = await f.shop.client.query(api.emailInbox.connection, { shopId });
-  expect(state.sendingAddress).toBe("sav@fixture.example");
+  expect(state.sendingAddress).toBe("fixture@gmail.com");
+  expect(state.supportEmail).toBe("sav@fixture.example");
+  const r = await ready(f);
   expect(JSON.stringify(state)).not.toContain(connection.encryptedRefresh);
   await f.t.action(internal.automaticReplyProcessing.send, { id: r._id });
   await f.t.action(internal.automaticReplyProcessing.send, { id: r._id });
@@ -1402,7 +1421,9 @@ test.each(["sent", "timeout", "newer"])("Gmail dispatch instead of SES, %s", asy
     const body = JSON.parse(String(sends[0][1]?.body));
     expect(body.threadId).toBe("abcd");
     const mime = atob(body.raw.replaceAll("-", "+").replaceAll("_", "/"));
-    expect(mime).toContain("Reply-To: sav@fixture.example");
+    expect(mime).toContain("From: fixture@gmail.com");
+    expect(mime).toContain("Reply-To: fixture@gmail.com");
+    expect(mime).not.toContain("sav@fixture.example");
     expect(mime).toContain("In-Reply-To: <auto@example.com>");
     expect(mime).not.toContain("@handlefast.io");
     expect(result.gmailThreadId).toBe("abcd");

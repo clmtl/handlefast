@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 import PostalMime from "postal-mime";
 import { afterEach, expect, test, vi } from "vitest";
 import { changes } from "./gmailSync";
-import { checkSender, gmailMime } from "./lib/gmailApi";
+import { gmailMime } from "./lib/gmailApi";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -40,9 +40,9 @@ test("Gmail history advances only after the final page and de-duplicates label c
   expect(fetch.mock.calls[1][0]).toContain("startHistoryId=99");
 });
 
-test("Gmail sends UTF-8 replies to the customer in the original thread, using the shop address", async () => {
+test("Gmail sends UTF-8 replies to the customer in the original thread, using the primary mailbox", async () => {
   const payload = {
-    from: "sav@example.net",
+    from: "fixture@gmail.com",
     to: ["buyer@example.org"],
     reply_to: "alias@handlefast.io",
     subject: "Re: Où est passé mon colis ? 📦",
@@ -61,22 +61,5 @@ test("Gmail sends UTF-8 replies to the customer in the original thread, using th
   expect(parsed.bcc).toBeUndefined();
   expect(() => gmailMime({ ...payload, subject: "Test\r\nBcc: other@example.org" })).toThrow(
     "payload",
-  );
-});
-
-test("verified Gmail aliases still using SES require migration first", async () => {
-  vi.stubGlobal("fetch", async () =>
-    Response.json({
-      sendAs: [
-        {
-          sendAsEmail: "sav@example.net",
-          verificationStatus: "accepted",
-          smtpMsa: { host: "email-smtp.eu-west-1.amazonaws.com" },
-        },
-      ],
-    }),
-  );
-  await expect(checkSender("access", "fixture@gmail.com", "sav@example.net")).rejects.toThrow(
-    "relay",
   );
 });
