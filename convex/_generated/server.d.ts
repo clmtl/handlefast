@@ -33,6 +33,7 @@ type Env = {
   readonly GMAIL_INBOUND_SYNC_SHOP_ID: string | undefined;
   readonly GMAIL_INBOUND_SYNC_SHOP_IDS: string | undefined;
   readonly GMAIL_OAUTH_CLIENT_ID: string | undefined;
+  readonly GMAIL_OAUTH_CLIENT_SECRET: string | undefined;
   readonly GMAIL_SHOP_MAILBOXES: string | undefined;
   readonly INBOUND_EMAIL_DOMAIN: string | undefined;
   readonly INBOUND_SES_FORWARDING_DOMAIN: string | undefined;

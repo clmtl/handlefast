@@ -1,8 +1,30 @@
 import type { Doc } from "../_generated/dataModel";
-import { env } from "../_generated/server";
+import { env, type QueryCtx } from "../_generated/server";
 import { validMailbox } from "./automaticReplyPolicy";
 import { getInboundEmailDomain } from "./inboundEmailRoutes";
 import { sesCredentials, sesShopAddressAllowed } from "./sesEmail";
+
+export function gmailConnection(ctx: QueryCtx, shopId: Doc<"shops">["_id"]) {
+  return ctx.db
+    .query("gmailConnections")
+    .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
+    .unique();
+}
+
+export async function shopSender(ctx: QueryCtx, shop: Doc<"shops"> | null) {
+  if (!shop) return null;
+  const direct = await gmailConnection(ctx, shop._id);
+  if (!direct) return verifiedShopSender(shop);
+  // A disconnected or stale Gmail mailbox must never silently fall back to SES.
+  if (
+    direct.sender !== shop.supportEmail?.toLowerCase() ||
+    direct.problem ||
+    !direct.lastSync ||
+    Date.now() - direct.lastSync > 5 * 60_000
+  )
+    return null;
+  return direct.sender;
+}
 
 export function verifiedShopSender(shop: Doc<"shops"> | null) {
   const address = shop?.supportEmail?.toLowerCase();

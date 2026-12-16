@@ -49,6 +49,14 @@ export const takeoutMessage = httpAction(async (ctx, request) => {
     return Response.json({ result: "skipped" });
   }
 
+  if (
+    source === "gmail" &&
+    parsed.headers.some(
+      (h) => h.name.toLowerCase() === "x-handlefast-direct" && h.value.trim() === "1",
+    ) &&
+    mailbox.addresses.includes(parsed.from.address)
+  )
+    return Response.json({ result: "skipped" });
   const labels = parsed.headers
     .filter((header) => header.name.toLowerCase() === "x-gmail-labels")
     .flatMap((header) => header.value.split(",").map((label) => label.trim().toLowerCase()));
