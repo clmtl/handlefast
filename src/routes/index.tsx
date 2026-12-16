@@ -40,8 +40,8 @@ function Home() {
             Le SAV de tes boutiques, au même endroit.
           </h1>
           <p className="mt-5 max-w-lg text-base leading-relaxed text-muted-foreground sm:text-lg">
-            Retrouve tes emails, tes commandes et le suivi des colis. HandleFast prépare les
-            réponses et repère les retards de livraison.
+            Connecte Gmail pour lire les demandes et répondre depuis chaque boutique. HandleFast
+            rapproche les échanges de tes commandes Shopify et repère les retards de livraison.
           </p>
           <Button asChild size="lg" className="mt-7">
             <Link to="/sign-up">
@@ -123,6 +123,11 @@ function Home() {
           ))}
         </div>
       </section>
+      <footer className="mx-auto max-w-7xl px-5 py-6 text-sm sm:px-8">
+        <Link to="/privacy" className="text-muted-foreground underline underline-offset-4">
+          Politique de confidentialité
+        </Link>
+      </footer>
     </main>
   );
 }
