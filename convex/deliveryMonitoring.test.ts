@@ -1138,10 +1138,12 @@ test.each([
 test("Gmail delivery updates use the same verified sender and no SES reply alias", async () => {
   const f = await fixture(true);
   const sender = "sav@fixture.example";
+  const mailbox = "fixture@gmail.com";
+  vi.stubEnv("GMAIL_SHOP_MAILBOXES", JSON.stringify({ [f.shop.shopId]: mailbox }));
   const id = await f.t.run((ctx) =>
     ctx.db.insert("gmailConnections", {
       shopId: f.shop.shopId,
-      mailbox: sender,
+      mailbox,
       sender,
       encryptedRefresh: "fixture",
       historyId: "100",
@@ -1154,5 +1156,5 @@ test("Gmail delivery updates use the same verified sender and no SES reply alias
   const row = await notice(f);
   expect(row.status).toBe("queued");
   const claim = await f.t.mutation(internal.deliveryMonitoring.claimSend, { id: row._id });
-  expect(claim).toMatchObject({ gmail: { id }, payload: { from: sender, reply_to: sender } });
+  expect(claim).toMatchObject({ gmail: { id }, payload: { from: mailbox, reply_to: mailbox } });
 });

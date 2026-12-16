@@ -3,6 +3,7 @@ import { env, type QueryCtx } from "../_generated/server";
 import { validMailbox } from "./automaticReplyPolicy";
 import { getInboundEmailDomain } from "./inboundEmailRoutes";
 import { sesCredentials, sesShopAddressAllowed } from "./sesEmail";
+import { gmailShopMailbox } from "./shopMailboxes";
 
 export function gmailConnection(ctx: QueryCtx, shopId: Doc<"shops">["_id"]) {
   return ctx.db
@@ -18,12 +19,13 @@ export async function shopSender(ctx: QueryCtx, shop: Doc<"shops"> | null) {
   // A disconnected or stale Gmail mailbox must never silently fall back to SES.
   if (
     direct.sender !== shop.supportEmail?.toLowerCase() ||
+    direct.mailbox !== (gmailShopMailbox(shop._id) ?? direct.sender) ||
     direct.problem ||
     !direct.lastSync ||
     Date.now() - direct.lastSync > 5 * 60_000
   )
     return null;
-  return direct.sender;
+  return direct.mailbox;
 }
 
 export function verifiedShopSender(shop: Doc<"shops"> | null) {
