@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "convex/react";
+import { useAction, useMutation, useQuery } from "convex/react";
 import { RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { api } from "../../convex/_generated/api";
@@ -19,6 +19,7 @@ import { Skeleton } from "./ui/skeleton";
 
 export function ShopifySettings({ shopId }: { shopId: Id<"shops"> }) {
   const status = useQuery(api.shopifyConnection.status, { shopId });
+  const discounts = useAction(api.shopifyGuidedActions.requestDiscounts);
   const disconnect = useMutation(api.shopifyConnection.disconnect);
   const sync = useMutation(api.shopifySync.request);
   const [error, setError] = useState("");
@@ -74,6 +75,23 @@ export function ShopifySettings({ shopId }: { shopId: Id<"shops"> }) {
               </p>
             )}
             <div className="flex flex-wrap gap-2">
+              {status.discounts ? (
+                <Badge variant="secondary">Réductions en lecture seule</Badge>
+              ) : (
+                status.canManage && (
+                  <Button
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() =>
+                      void perform(async () => {
+                        window.location.assign(await discounts({ shopId }));
+                      }, "Impossible de demander la lecture des réductions.")
+                    }
+                  >
+                    Autoriser la lecture des réductions
+                  </Button>
+                )
+              )}
               {status.canRefresh && (
                 <Button
                   variant="outline"

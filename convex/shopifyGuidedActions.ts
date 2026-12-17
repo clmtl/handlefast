@@ -163,6 +163,11 @@ export const callback = action({
   handler: async (ctx, args): Promise<Id<"shops">> => {
     const query = parseOAuthCallback(args.query),
       oauthHash = await sha256(query.state);
+    const existing = await ctx.runQuery(internal.shopifyConnection.byDomain, {
+      domain: query.shop,
+    });
+    if (existing?.discountRequest?.hash === oauthHash)
+      return finishDiscountAccess(ctx, existing, args.query, query.code, oauthHash);
     const session = await ctx.runQuery(refs.callbackSession, { oauthHash });
     if (!session.secret || query.shop !== session.domain)
       throw new ConvexError("ShopifyInvalidCallback");
@@ -233,3 +238,80 @@ export const callback = action({
     }
   },
 });
+
+import type { Doc } from "./_generated/dataModel";
+import { discountQuery } from "./lib/refundShopify";
+
+export const requestDiscounts = action({
+  args: { shopId: v.id("shops") },
+  returns: v.string(),
+  handler: async (ctx, { shopId }): Promise<string> => {
+    const state = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) =>
+      b.toString(16).padStart(2, "0"),
+    ).join("");
+    const data = await ctx.runMutation(internal.shopifyConnection.requestDiscounts, {
+      shopId,
+      hash: await sha256(state),
+    });
+    const handle = data.domain.split(".")[0];
+    const url = new URL(`https://admin.shopify.com/store/${handle}/oauth/authorize`);
+    url.search = new URLSearchParams({
+      client_id: data.clientId,
+      scope: "read_orders,read_discounts",
+      redirect_uri: `${data.origin}/auth/shopify/callback`,
+      state,
+    }).toString();
+    return url.href;
+  },
+});
+async function finishDiscountAccess(
+  ctx: ActionCtx,
+  row: Doc<"shopifyConnections">,
+  raw: string,
+  code: string,
+  hash: string,
+) {
+  const key = `shopify:${row.shopId}`;
+  const secret = await decrypt(row.secret, key);
+  if (!(await verifyOAuthCallback(raw, secret))) throw new ConvexError("ShopifyInvalidCallback");
+  const args = { id: row._id, generation: row.generation, hash };
+  await ctx.runMutation(internal.shopifyConnection.grantDiscounts, args);
+  const token = z
+    .object({
+      access_token: z.string().min(1),
+      scope: z.string(),
+      expires_in: z.number().positive().optional(),
+    })
+    .parse(
+      await providerJson(`https://${row.domain}/admin/oauth/access_token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ client_id: row.clientId, client_secret: secret, code }),
+      }),
+    );
+  const scopes = token.scope
+    .split(",")
+    .map((s) => s.trim())
+    .sort();
+  if (scopes.join(",") !== "read_discounts,read_orders")
+    throw new ConvexError("InvalidShopifyScopes");
+  const shop = z.object({
+    shop: z.object({ id: z.literal(row.shopifyShopId), myshopifyDomain: z.literal(row.domain) }),
+  });
+  shop.parse(await shopifyGraphql(row.domain, token.access_token, SHOP_QUERY));
+  await shopifyGraphql(row.domain, token.access_token, ORDERS_QUERY, {
+    query: "status:any",
+    after: null,
+  });
+  await shopifyGraphql(row.domain, token.access_token, discountQuery, {
+    code: `HF-CHECK-${crypto.randomUUID()}`,
+  });
+  await ctx.runMutation(internal.shopifyConnection.grantDiscounts, {
+    ...args,
+    credential: {
+      token: await encrypt(token.access_token, key),
+      expires: Date.now() + Math.min(token.expires_in ?? 3600, 86400) * 1000,
+    },
+  });
+  return row.shopId;
+}
