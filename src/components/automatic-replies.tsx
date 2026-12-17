@@ -96,9 +96,11 @@ export function AutomaticReplySettings({ shopId }: { shopId: Id<"shops"> }) {
               <h2 className="font-semibold">Réponses automatiques</h2>
               <p className="text-sm text-muted-foreground">
                 {active
-                  ? settings.returnsEnabled
-                    ? "Suivi de commande et retours · Envoi 15 minutes après réception. Les échanges de taille, remboursements et avoirs sont à traiter par l’équipe."
-                    : "Process 01 · Où est ma commande ? Les réponses couvertes partent 15 minutes après réception. Tu peux reprendre la main avant l’envoi."
+                  ? settings.incidentsEnabled
+                    ? "Suivi, retours et incidents de livraison · Envoi après 15 minutes. Flowpallet reçoit les demandes de vérification et une relance après 48 h ouvrées sans réponse. Remboursements et échanges restent manuels."
+                    : settings.returnsEnabled
+                      ? "Suivi de commande et retours · Envoi 15 minutes après réception. Les échanges de taille, remboursements et avoirs sont à traiter par l’équipe."
+                      : "Process 01 · Où est ma commande ? Les réponses couvertes partent 15 minutes après réception. Tu peux reprendre la main avant l’envoi."
                   : !hasRules
                     ? "Aucune règle validée. Les réponses restent manuelles. Le délai de 15 minutes s’appliquera uniquement aux demandes couvertes par une règle active."
                     : "L’équipe doit valider chaque réponse avant l’envoi."}

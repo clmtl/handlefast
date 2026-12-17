@@ -10,6 +10,7 @@ import {
 import { noticeFields, policyFields, versionFields } from "./lib/deliveryPolicy";
 import { receiptFields } from "./lib/emailReceiptValidators";
 import { translation } from "./lib/emailTranslationPolicy";
+import { supplierCaseFields } from "./lib/incidentModel";
 import { savProcedureOverride, savProfileValidator, savWorkflow } from "./lib/legacySavFields";
 import { guidedFields } from "./lib/shopifyGuidedModel";
 import { activityAction, activityActor } from "./lib/ticketActivityPolicy";
@@ -171,6 +172,10 @@ export default defineSchema({
     .index("by_number", ["number"])
     .index("by_connectionId", ["connectionId"])
     .index("by_active_and_nextAttemptAt", ["active", "nextAttemptAt"]),
+  supplierCases: defineTable(supplierCaseFields)
+    .index("by_replyId", ["replyId"])
+    .index("by_shopId_and_gid", ["shopId", "gid"])
+    .index("by_nextCheck", ["nextCheck"]),
   automaticReplies: defineTable(automaticReplyFields)
     .index("by_returnStep_orderId", ["returnStep.orderId"])
     .index("by_shopId_and_gmailThreadId", ["shopId", "gmailThreadId"])
@@ -366,6 +371,7 @@ export default defineSchema({
     autoReplyRules: v.optional(v.array(replyRule)),
     autoReplyRevision: v.optional(v.number()),
     autoReplyActivatedAt: v.optional(v.number()),
+    incidentsActivatedAt: v.optional(v.number()),
     returnsActivatedAt: v.optional(v.number()),
     autoReplyUpdatedBy: v.optional(v.id("profiles")),
     escalationEmail: v.optional(v.string()),

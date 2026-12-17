@@ -392,6 +392,7 @@ function FlowPanel({
   orderId: Id<"shopifyOrders">;
   numbers: string[];
 }) {
+  const inquiry = useQuery(api.supplierInquiries.status, { orderId });
   const read = useAction(api.flowpallet.forEmail);
   const [data, setData] = useState<FlowResult | null>();
   const [loading, setLoading] = useState(false);
@@ -411,12 +412,20 @@ function FlowPanel({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h4 className="font-semibold">Flowpallet</h4>
-          <p className="text-xs text-muted-foreground">Logistique et dossier SAV · Lecture seule</p>
+          <p className="text-xs text-muted-foreground">Logistique et dossier SAV · Consultation</p>
         </div>
         <button type="button" className={button} disabled={loading} onClick={() => void query()}>
           {loading ? "Vérification…" : data ? "Actualiser" : "Consulter"}
         </button>
       </div>
+      {inquiry && (
+        <p role="status">
+          {inquiry.note}{" "}
+          {inquiry.remindAt && (
+            <>Relance au plus tôt le {new Date(inquiry.remindAt).toLocaleString("fr-FR")}.</>
+          )}
+        </p>
+      )}
       {data === null && (
         <p role="status">
           Aucune correspondance certaine ou connexion indisponible. Vérifiez la commande dans
