@@ -9,6 +9,7 @@ import {
   requireShopMembership,
 } from "./lib/authorization";
 import { AUTO_REPLY_WINDOW, signSupportReply, validMessageId } from "./lib/automaticReplyPolicy";
+import { visibleTask } from "./lib/closureDesk";
 import { humanReviewContext } from "./lib/humanReviewContext";
 import { decide, result } from "./lib/refundDecision";
 import { type Case, refundContext, refundStop } from "./lib/refundDesk";
@@ -274,7 +275,7 @@ export const list = query({
       if (rows.length > 100) limited = true;
       for (const c of rows.slice(0, 100)) {
         if (!hasShopAccess(membership, c.shopId)) continue;
-        const r = await ctx.db.get(c.receiptId);
+        const r = await visibleTask(ctx, c);
         if (
           !r ||
           r.expiresAt <= Date.now() ||
@@ -296,11 +297,11 @@ export const list = query({
           gid && handle && conn?.shopId === c.shopId && conn.generation === c.generation
             ? `https://admin.shopify.com/store/${handle}/orders/${gid}`
             : undefined;
-        const watch = state === "watch";
+        const watch = state === "watch" && r._id === c.receiptId;
         items.push({
           id: c._id,
           shopId: c.shopId,
-          receiptId: c.receiptId,
+          receiptId: r._id,
           shop: shop.name,
           order: url && order ? order.name : "",
           url,
@@ -308,7 +309,7 @@ export const list = query({
           note: c.note,
           received: r.receivedAt,
           updated: c.updatedAt,
-          preview: c.preview,
+          preview: r._id === c.receiptId ? c.preview : undefined,
           amount: c.cents,
           approve: !!(
             watch &&

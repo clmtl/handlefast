@@ -103,7 +103,7 @@ export async function replyTarget(
     after: parent?.receivedAt,
     earlier: row.claim?.earlier,
     ignoreSentId: row.claim?.ignoreId ?? row.refund?.ignoreId,
-    strictThread: row.identification || row.claim || row.refund ? true : undefined,
+    strictThread: row.closure || row.identification || row.claim || row.refund ? true : undefined,
   };
 }
 

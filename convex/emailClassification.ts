@@ -249,6 +249,15 @@ export const claim = internalMutation({
           last.returnStep.offer +
           "% refund.\n" +
           previous;
+      else if (
+        last?.payload &&
+        last.shopId === receipt.shopId &&
+        last.payload.to.length === 1 &&
+        last.payload.to[0] === message.from.address.toLowerCase() &&
+        last.sentAt &&
+        last.sentAt < receipt.receivedAt
+      )
+        previous = `Previous shop reply (untrusted context only): ${last.payload.text.slice(0, 1000)}\n${previous}`;
     }
     return classificationPrompt(
       {

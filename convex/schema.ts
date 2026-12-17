@@ -201,6 +201,7 @@ export default defineSchema({
     .index("by_expires", ["expires"])
     .index("by_claimId", ["claimId"]),
   refundCases: defineTable(refundFields)
+    .index("by_conversationId", ["conversationId"])
     .index("by_receipt", ["receiptId"])
     .index("by_order", ["orderId", "state"])
     .index("by_org", ["organizationId", "state", "createdAt"])
@@ -213,6 +214,7 @@ export default defineSchema({
   automaticReplies: defineTable(automaticReplyFields)
     .index("by_returnStep_orderId", ["returnStep.orderId"])
     .index("by_shopId_and_gmailThreadId", ["shopId", "gmailThreadId"])
+    .index("by_conversationId", ["conversationId"])
     .index("by_conversationId_and_status", ["conversationId", "status"])
     .index("by_replyToken", ["replyToken"])
     .index("by_receiptId", ["receiptId"])
@@ -405,6 +407,7 @@ export default defineSchema({
     autoReplyRules: v.optional(v.array(replyRule)),
     autoReplyRevision: v.optional(v.number()),
     autoReplyActivatedAt: v.optional(v.number()),
+    closuresActivatedAt: v.optional(v.number()),
     identificationActivatedAt: v.optional(v.number()),
     claimsActivatedAt: v.optional(v.number()),
     refundsActivatedAt: v.optional(v.number()),

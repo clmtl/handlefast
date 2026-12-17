@@ -14,6 +14,7 @@ export const categories = {
   refund: "Remboursement, paiement ou remise",
   product_issue: "Article défectueux, incorrect ou manquant",
   order_confirmation: "Commande introuvable ou confirmation absente",
+  closure: "Remerciement / Demande résolue",
   other: "Autre",
 } as const;
 export type Category = keyof typeof categories;
@@ -77,7 +78,7 @@ product_question: product specifics, fit, size, compatibility or stock before pu
 presales: general pre-purchase questions, shipping options, general delivery times or store policies.
 return_exchange: return or exchange, withdrawal, request for a return address, or a reply accepting or declining an identified keep-the-item offer. Include short replies to a verified prior offer when unambiguous. refund: refund status (including after a return or confirmed cancellation), preference for a refund over store credit, charge, payment, goodwill request, forgotten discount or promo code problem even before purchase. Use payment_problem for promo codes. Flag mixed financial and other requests for review.
 product_issue: damaged, defective, unsafe, different from description, incorrect, extra/duplicate article or missing contents of a received parcel, including a request for refund or free replacement for these reasons. Not a missing parcel or a duplicate payment.
-other: no matching request, including thanks or acknowledgements without a new request.
+closure (reasonCode resolved): thanks or acknowledgment with no new request, positive feedback, customer confirms receipt of parcel or refund, explicitly resolved problem, or says they will get back to us or will wait without requesting anything. Classify just the latest text in context. A thank you combined with a new question, complaint or action ALWAYS belongs to the underlying category, never closure. An acceptance, refusal, evidence or decision in response to an offer or a question is NOT closure, including a short OK or emoji. If ambiguous mark needsReview. other: no matching request.
 For complaints about received goods always prioritize product_issue over the requested remedy. For multiple other issues prefer the requested action over background facts. Never infer lateness from a simple ETA question.
 Set needsReview=true for ambiguity, missing context, conflicting evidence, safety risks or suspected fraud.
 Return category, confidence (0..1), needsReview and ONE reasonCode from the schema. Use only evidence in the email.
