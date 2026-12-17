@@ -6,9 +6,9 @@ import { signSupportReply, supportSignature, validMailbox } from "./automaticRep
 import { DAY, NOTICE_WINDOW } from "./deliveryPolicy";
 import { replyAlias } from "./inboundEmailRoutes";
 import { carrierTrackingUrl, containsPrivateOrderLink } from "./savDelivery";
-import { defaultSavProfile, effectiveSavProcedures, trackingScenarioFor } from "./savPlaybook";
 import { shopSender } from "./shopSender";
 import { shipmentTrackingUrl } from "./storefrontTrackingShops";
+import { trackingScenarioFor } from "./trackingScenario";
 
 export async function observeTrackingNotice(
   ctx: MutationCtx,
@@ -20,10 +20,9 @@ export async function observeTrackingNotice(
     .query("shopSettings")
     .withIndex("by_shopId", (q) => q.eq("shopId", shipment.shopId))
     .unique();
-  const config = settings?.savProcedures?.find((item) => item.id === scenario);
+  const config = settings?.trackingNotifications?.find((item) => item.id === scenario);
   if (
-    !config?.enabled ||
-    !config.notificationActivatedAt ||
+    !config?.notificationActivatedAt ||
     config.notificationMode === "off" ||
     eventAt < config.notificationActivatedAt ||
     eventAt > Date.now() + 3600_000 ||
@@ -127,24 +126,21 @@ export async function inspectTrackingNotice(
     return null;
   const connection = await ctx.db.get(order.connectionId);
   const from = await shopSender(ctx, shop);
-  const config = settings?.savProcedures?.find((item) => item.id === notice.trackingScenario);
+  const config = settings?.trackingNotifications?.find(
+    (item) => item.id === notice.trackingScenario,
+  );
   if (
     connection?.status !== "active" ||
     connection.generation !== order.generation ||
     order.generation !== shipment.generation ||
     !from ||
-    !config?.enabled ||
-    !config.notificationMode ||
+    !config ||
     config.notificationMode === "off" ||
-    (config.notificationActivatedAt ?? Infinity) > notice.trackingEventAt
+    config.notificationActivatedAt > notice.trackingEventAt
   )
     return null;
-  const procedure = effectiveSavProcedures([config]).find(
-    (item) => item.id === notice.trackingScenario,
-  );
-  const template = procedure?.steps[0]?.template;
+  const template = config.template.trim();
   if (!template) return null;
-  const voice = settings?.savProfile?.voice ?? defaultSavProfile.voice;
   const signature = supportSignature(shop);
   const statusUrl =
     shipmentTrackingUrl(connection.domain, shipment.number) ?? carrierTrackingUrl(shipment.number);
@@ -157,7 +153,6 @@ export async function inspectTrackingNotice(
     from,
     signature,
     config.notificationMode,
-    voice,
     template,
     statusUrl ?? null,
     shipment.number,
@@ -179,7 +174,6 @@ export async function inspectTrackingNotice(
       trackingNumber: "{{TRACKING_NUMBER}}",
       statusUrl: statusUrl ? "{{ORDER_STATUS_URL}}" : null,
       template,
-      voice,
     }),
   };
 }

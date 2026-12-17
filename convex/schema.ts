@@ -10,9 +10,10 @@ import {
 import { noticeFields, policyFields, versionFields } from "./lib/deliveryPolicy";
 import { receiptFields } from "./lib/emailReceiptValidators";
 import { translation } from "./lib/emailTranslationPolicy";
-import { savProcedureOverride, savProfileValidator, savWorkflow } from "./lib/savPlaybook";
+import { savProcedureOverride, savProfileValidator, savWorkflow } from "./lib/legacySavFields";
 import { guidedFields } from "./lib/shopifyGuidedModel";
 import { activityAction, activityActor } from "./lib/ticketActivityPolicy";
+import { trackingNoticeMode, trackingScenario } from "./lib/trackingScenario";
 
 export const roleValidator = v.union(
   v.literal("owner"),
@@ -399,11 +400,23 @@ export default defineSchema({
     locale: v.string(),
     timezone: v.string(),
     autoReplyEnabled: v.boolean(),
+    autoReplyProcessVersion: v.optional(v.number()),
     autoReplyRules: v.optional(v.array(replyRule)),
     autoReplyRevision: v.optional(v.number()),
     autoReplyActivatedAt: v.optional(v.number()),
     autoReplyUpdatedBy: v.optional(v.id("profiles")),
     escalationEmail: v.optional(v.string()),
+    trackingNotifications: v.optional(
+      v.array(
+        v.object({
+          id: trackingScenario,
+          notificationMode: trackingNoticeMode,
+          notificationActivatedAt: v.number(),
+          template: v.string(),
+        }),
+      ),
+    ),
+    // Retained to read old settings. Never used as live rules or templates.
     savProfile: v.optional(savProfileValidator),
     savRevision: v.optional(v.number()),
     savProcedures: v.optional(v.array(savProcedureOverride)),

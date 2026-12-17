@@ -4,7 +4,6 @@ import {
   Bot,
   ChevronRight,
   Inbox,
-  ListChecks,
   LogOut,
   Mail,
   Plus,
@@ -22,7 +21,6 @@ import { DeliveryMonitoring } from "@/components/delivery-monitoring";
 import { EmailConversationPage } from "@/components/email-conversation-page";
 import { EmailTriageInbox, type InboxView } from "@/components/email-triage-inbox";
 import { InboundEmailSettings } from "@/components/inbound-email-settings";
-import { SavPlaybookSettings } from "@/components/sav-playbook-settings";
 import { ShopifyGuidedConnect } from "@/components/shopify-guided-connect";
 import { ShopifySettings } from "@/components/shopify-settings";
 import { TeamSettings } from "@/components/team-settings";
@@ -79,7 +77,6 @@ const groups: { label: string; items: Section[] }[] = [
 ];
 const inboxViews: InboxView[] = ["open", "waiting_customer", "resolved", "all", "review", "other"];
 const savSettings = {
-  process: { label: "Process et modèles", icon: ListChecks },
   receiving: { label: "Réception email", icon: Mail },
   sending: { label: "Réponses automatiques", icon: Bot },
 } as const;
@@ -537,7 +534,7 @@ function DashboardView({
     case "playbook":
       return (
         <Tabs
-          value={settings ?? "process"}
+          value={settings ?? "receiving"}
           onValueChange={(value) => onSettingsViewChange(value as SavSettingsView)}
           className="gap-5"
         >
@@ -552,9 +549,6 @@ function DashboardView({
               </TabsTrigger>
             ))}
           </TabsList>
-          <TabsContent value="process">
-            <SavPlaybookSettings shopId={shopId} />
-          </TabsContent>
           <TabsContent value="receiving">
             <InboundEmailSettings shopId={shopId} openEmail={openEmail} />
           </TabsContent>

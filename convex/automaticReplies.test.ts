@@ -14,7 +14,35 @@ import {
 import { orderReferences } from "./lib/commerceModel";
 import type { Classification } from "./lib/emailClassificationPolicy";
 import { deliverEmail } from "./lib/emailTransport";
+import { AUTO_REPLY_DELAY, PROCESS_VERSION, type ProcessRule } from "./lib/savProcess";
 import schema from "./schema";
+
+// Synthetic rules exist only in this test file. Production has no fallback.
+vi.mock("./lib/savProcess", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./lib/savProcess")>()),
+  approvedRules: [
+    {
+      id: "test-basic",
+      category: "order_status",
+      priority: "normal",
+      condition: "fixture",
+      render: (language, facts) =>
+        facts.missingOrder && !facts.hasReference
+          ? { en: "Hello", de: "Guten Tag", es: "Hola", fr: "Bonjour" }[language]
+          : null,
+    },
+    {
+      id: "test-status",
+      category: "order_status",
+      priority: "normal",
+      condition: "fixture with parcel",
+      render: (_language, facts) =>
+        facts.orderName && facts.statuses[0] === "InTransit"
+          ? ["En transit", ...facts.trackingUrls].join("\n")
+          : null,
+    },
+  ] satisfies ProcessRule[],
+}));
 
 const modules = import.meta.glob(["./**/*.ts", "!./**/*.test.ts"]);
 const classification: Classification = {
@@ -27,7 +55,7 @@ const classification: Classification = {
   model: "gpt-6-luna",
   version: 1,
 };
-const plan: ReplyPlan = { intent: "reference", language: "fr", confidence: 0.99 };
+const plan: ReplyPlan = { intent: "test-basic", requiresAction: false, confidence: 0.99 };
 function enableSes() {
   vi.stubEnv("SES_REGION", "eu-west-1");
   vi.stubEnv("SES_SHOP_DOMAINS", JSON.stringify(["fixture.example"]));
@@ -187,7 +215,7 @@ async function fixture(
     await shop.client.mutation(api.automaticReplySettings.save, {
       shopId: shop.shopId,
       enabled: true,
-      rules: [{ category: "order_status", priority: "normal" }],
+      version: PROCESS_VERSION,
     });
   const now = Date.now();
   const connectionId = await t.run((ctx) =>
@@ -290,7 +318,7 @@ async function requireRow(f: Fixture) {
   if (!r) throw new Error("Missing outbox");
   return r;
 }
-async function ready(f: Fixture, proposal: ReplyPlan = plan) {
+async function ready(f: Fixture, proposal: ReplyPlan = plan, advance = true) {
   const r = await requireRow(f),
     claim = await f.t.mutation(internal.automaticReplies.claimPreparation, { id: r._id });
   if (!claim) throw new Error("Missing preparation claim");
@@ -300,46 +328,62 @@ async function ready(f: Fixture, proposal: ReplyPlan = plan) {
     contextKey: claim.contextKey,
     plan: proposal,
   });
+  if (advance) {
+    vi.setSystemTime(Date.now() + AUTO_REPLY_DELAY);
+    const connection = await f.t.run((ctx) => ctx.db.query("gmailConnections").first());
+    if (connection) await f.t.run((ctx) => ctx.db.patch(connection._id, { lastSync: Date.now() }));
+  }
   return requireRow(f);
 }
 async function receipt(f: Fixture) {
   return f.t.run((ctx) => ctx.db.get(f.receiptId));
 }
 
-test("untouched shops queue new simple tracking replies and honor an explicit pause", async () => {
+test("untouched shops never use a preset even with available rules", async () => {
   const f = await fixture({ enabled: false, newlyReserved: true });
-  const { shopId } = f.shop;
-  const settings = await f.shop.client.query(api.automaticReplySettings.get, { shopId });
-  expect(settings).toMatchObject({
-    enabled: true,
-    rules: [
-      { category: "order_status", priority: "low" },
-      { category: "order_status", priority: "normal" },
-    ],
+  const settings = await f.shop.client.query(api.automaticReplySettings.get, {
+    shopId: f.shop.shopId,
   });
+  expect(settings).toMatchObject({ enabled: false, hasRules: true });
   expect(await receipt(f)).toMatchObject({
-    autoReplyEligibility: { eligible: true, revision: 0 },
+    autoReplyEligibility: { eligible: false, revision: 0 },
   });
-  expect(await row(f)).toMatchObject({ status: "queued" });
-  await f.shop.client.mutation(api.automaticReplySettings.save, {
-    shopId,
-    enabled: false,
-    rules: settings.rules,
-  });
-  expect(await f.shop.client.query(api.automaticReplySettings.get, { shopId })).toMatchObject({
-    enabled: false,
-    rules: settings.rules,
-  });
-  const paused = await f.t.mutation(internal.emailReceipts.reserve, {
-    envelopeFrom: "client@example.com",
-    envelopeTo: f.route.address,
-    sha256: `${"B".repeat(43)}=`,
-    rawSize: 100,
-  });
-  if (paused.status === "rejected") throw new Error("Fixture receipt rejected");
-  expect(await f.t.run((ctx) => ctx.db.get(paused.receiptId))).toMatchObject({
-    autoReplyEligibility: { eligible: false, revision: 1 },
-  });
+  expect(await row(f)).toBeNull();
+});
+
+test("15 minutes run from receipt, including time spent preparing the reply", async () => {
+  const f = await fixture();
+  const receivedAt = Date.now();
+  vi.setSystemTime(receivedAt + 4 * 60_000);
+  const r = await ready(f, plan, false);
+  const due = receivedAt + 15 * 60_000;
+  expect(r.nextAttemptAt).toBe(due);
+  expect(
+    await f.shop.client.query(api.automaticReplies.forEmail, { receiptId: f.receiptId }),
+  ).toMatchObject({ scheduledAt: due, canCancel: true });
+  vi.setSystemTime(due - 1);
+  await f.t.mutation(internal.automaticReplies.recover, {});
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id })).toBeNull();
+  vi.setSystemTime(due);
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id })).not.toBeNull();
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id })).toBeNull();
+});
+
+test("a human takeover during the delay cancels dispatch", async () => {
+  const f = await fixture();
+  const r = await ready(f, plan, false);
+  await f.shop.client.mutation(api.automaticReplies.cancel, { receiptId: f.receiptId });
+  vi.setSystemTime(r.nextAttemptAt);
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id })).toBeNull();
+  expect((await receipt(f))?.humanReview?.status).toBe("open");
+});
+
+test("outbox rows from the retired process cannot send", async () => {
+  const f = await fixture();
+  const r = await ready(f);
+  await f.t.run((ctx) => ctx.db.patch(r._id, { processVersion: undefined }));
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id })).toBeNull();
+  expect((await receipt(f))?.humanReview?.status).toBe("open");
 });
 
 test("new enabled matching emails queue once, show automatic status and suppress human proposals", async () => {
@@ -378,7 +422,7 @@ test("enabling rules never replies to historical emails", async () => {
   await f.shop.client.mutation(api.automaticReplySettings.save, {
     shopId: f.shop.shopId,
     enabled: true,
-    rules: [{ category: "order_status", priority: "normal" }],
+    version: PROCESS_VERSION,
   });
   await f.t.run((ctx) => routeSupportReply(ctx, f.receiptId));
   expect(await row(f)).toBeNull();
@@ -402,47 +446,31 @@ test("loop suppression uses original headers even beyond the stored forty", asyn
   expect(suppressAutoResponse([{ name: "Auto-Submitted", value: "no" }])).toBe(false);
 });
 
-test("renders only reviewed bounded templates and safe intent/category combinations", () => {
-  const context = {
-    statuses: ["InTransit"],
+test("automation rejects unknown rules, low confidence and action requests", () => {
+  const facts = {
+    missingOrder: true,
+    hasReference: false,
+    statuses: [],
+    trackingUrls: [],
     preparing: false,
-    missingOrder: false,
-    hasReference: true,
-    orderName: "#TEST1001",
-    shopName: "Shop",
   };
-  expect(
-    renderAutomaticReply({ ...plan, intent: "tracking" }, "en", "order_status", context),
-  ).toContain("In transit");
-  expect(
-    renderAutomaticReply({ ...plan, intent: "tracking" }, "fr", "order_status", {
-      ...context,
-      statuses: ["Unknown"],
-    }),
-  ).toBeNull();
-  expect(renderAutomaticReply({ ...plan, intent: "tracking" }, "fr", "refund", context)).toBeNull();
   for (const p of [
-    { ...plan, intent: "handoff" as const },
-    { ...plan, confidence: 0.94 },
+    { ...plan, intent: "retired" },
+    { ...plan, requiresAction: true },
+    { ...plan, requiresAction: undefined },
     { ...plan, confidence: NaN },
   ])
-    expect(
-      renderAutomaticReply(p, "fr", "order_status", {
-        ...context,
-        missingOrder: true,
-        hasReference: false,
-      }),
-    ).toBeNull();
-  expect(
-    renderAutomaticReply(plan, "fr", "order_status", { ...context, missingOrder: true }),
-  ).toBeNull();
+    expect(renderAutomaticReply(p, "fr", "order_status", "normal", facts, "Test")).toBeNull();
+  expect(renderAutomaticReply(plan, "fr", "refund", "normal", facts, "Test")).toBeNull();
+  expect(renderAutomaticReply(plan, "fr", "order_status", "urgent", facts, "Test")).toBeNull();
 });
 
 test("uncertain or action-required plans hand off without sending", async () => {
   for (const proposal of [
     { ...plan, intent: "handoff" as const },
     { ...plan, confidence: 0.9 },
-    { ...plan, intent: "tracking" as const },
+    { ...plan, requiresAction: true },
+    { ...plan, intent: "test-status" as const },
   ]) {
     const f = await fixture();
     const r = await ready(f, proposal);
@@ -581,7 +609,7 @@ test("freezes recipient, thread headers, subject and response; dispatch is claim
       "Auto-Submitted": "auto-replied",
     },
   });
-  expect(r.payload?.text).toContain("communiquer son numéro");
+  expect(r.payload?.text).toContain("Bonjour");
   const claim = await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id });
   expect(claim).not.toBeNull();
   expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id })).toBeNull();
@@ -605,14 +633,16 @@ test.each([
   "route",
   "newer",
   "expire",
+  "signature",
 ])("rechecks %s before provider dispatch", async (change) => {
   const f = await fixture(),
     r = await ready(f);
-  if (change === "disable" || change === "rules")
+  if (change === "rules") await f.t.run((ctx) => ctx.db.patch(r._id, { revision: r.revision + 1 }));
+  if (change === "disable")
     await f.shop.client.mutation(api.automaticReplySettings.save, {
       shopId: f.shop.shopId,
-      enabled: change !== "disable",
-      rules: [{ category: "order_status", priority: "high" }],
+      enabled: false,
+      version: PROCESS_VERSION,
     });
   if (change === "manual")
     await f.shop.client.mutation(api.emailClassification.correct, {
@@ -634,6 +664,11 @@ test.each([
         receiptId: undefined,
         receivedAt: Date.now() + 1,
       });
+    });
+  if (change === "signature")
+    await f.shop.client.mutation(api.automaticReplySettings.saveSignature, {
+      shopId: f.shop.shopId,
+      name: "Updated",
     });
   if (change === "expire") vi.setSystemTime(Date.now() + AUTO_REPLY_WINDOW + 1);
   expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id })).toBeNull();
@@ -659,7 +694,7 @@ test("owner and admin control rules; members and outsiders cannot change them", 
       f.shop.client.mutation(api.automaticReplySettings.save, {
         shopId: f.shop.shopId,
         enabled: false,
-        rules: [],
+        version: PROCESS_VERSION,
       }),
     ).rejects.toThrow("Forbidden");
   }
@@ -670,25 +705,15 @@ test("owner and admin control rules; members and outsiders cannot change them", 
   await f.shop.client.mutation(api.automaticReplySettings.save, {
     shopId: f.shop.shopId,
     enabled: false,
-    rules: [],
+    version: PROCESS_VERSION,
   });
   await expect(
     f.shop.client.mutation(api.automaticReplySettings.save, {
       shopId: f.shop.shopId,
       enabled: true,
-      rules: [],
+      version: PROCESS_VERSION - 1,
     }),
   ).rejects.toThrow("AutomaticRepliesUnavailable");
-  await expect(
-    f.shop.client.mutation(api.automaticReplySettings.save, {
-      shopId: f.shop.shopId,
-      enabled: false,
-      rules: [classification, classification].map(({ category, priority }) => ({
-        category,
-        priority,
-      })),
-    }),
-  ).rejects.toThrow("InvalidReplyRules");
 });
 
 test("human cancellation prevents generation completion from resuming automatic sending", async () => {
@@ -860,7 +885,7 @@ test.each([
       id: r._id,
       token: claim.token,
       contextKey: claim.contextKey,
-      plan: { ...plan, intent: "tracking" },
+      plan: { ...plan, intent: "test-status" },
     });
   }
   const result = await requireRow(f);
@@ -973,14 +998,9 @@ test("replies to per-response aliases stay in the same conversation and respect 
     token: review?.job?.token ?? "",
   });
   const context = JSON.parse(analysis?.prompt ?? "{}");
-  expect(context.playbook).toMatchObject({
-    selectedStep: null,
-    previousStep: { procedureId: "returned_to_sender", id: "address" },
-  });
+  expect(context).not.toHaveProperty("playbook");
+  expect(analysis?.prompt).not.toContain("returned_to_sender");
   expect(context.history).toContainEqual(expect.objectContaining({ direction: "outbound" }));
-  expect(context.playbook.candidates).toContainEqual(
-    expect.objectContaining({ id: "returned_to_sender" }),
-  );
 });
 
 test("ordinary words following commande are not mistaken for an existing reference", () => {
@@ -1100,56 +1120,8 @@ test("loss of the SES response requires review and never triggers a retry", asyn
 test("uses the language of the customer even when the Shopify storefront is in French", async () => {
   const f = await fixture({ locale: "fr" });
   const reply = await ready(f, { ...plan, customerLocale: "es-MX" });
-  expect(reply.payload?.text).toContain("¿Podrías enviarnos");
+  expect(reply.payload?.text).toContain("Hola");
   expect(reply.payload?.text).not.toContain("Bonjour");
-});
-
-test("a new guided step permits a follow-up after sending on the same ticket", async () => {
-  const f = await fixture();
-  const first = await ready(f);
-  const claimed = await f.t.mutation(internal.automaticReplies.claimSend, { id: first._id });
-  if (!claimed) throw new Error("Missing first delivery");
-  await f.t.mutation(internal.automaticReplies.sent, {
-    id: first._id,
-    token: claimed.token,
-    providerId: "initial",
-  });
-  await f.shop.client.mutation(api.savPlaybook.setStep, {
-    receiptId: f.receiptId,
-    procedureId: "stalled_parcel",
-    stepId: "reshipped",
-    confirmed: true,
-    expectedRevision: 0,
-  });
-  const review = await f.shop.client.query(api.humanReviews.get, { receiptId: f.receiptId });
-  if (!review?.sendTarget) throw new Error("Missing follow-up recipient");
-  const args = {
-    receiptId: f.receiptId,
-    ...review.sendTarget,
-    text: "Un nouvel envoi a été lancé.",
-  };
-  await expect(f.shop.client.mutation(api.automaticReplies.approveManual, args)).rejects.toThrow(
-    "SavStepChanged",
-  );
-  await f.shop.client.mutation(api.automaticReplies.approveManual, {
-    ...args,
-    workflowRevision: review.workflowRevision,
-  });
-  await expect(
-    f.shop.client.mutation(api.automaticReplies.approveManual, {
-      ...args,
-      workflowRevision: review.workflowRevision,
-    }),
-  ).rejects.toThrow("ReplyAlreadyQueued");
-  const rows = await f.t.run((ctx) =>
-    ctx.db
-      .query("automaticReplies")
-      .withIndex("by_receiptId", (q) => q.eq("receiptId", f.receiptId))
-      .take(3),
-  );
-  expect(rows.map((reply) => reply.status)).toEqual(["sent", "ready"]);
-  const followUp = await f.t.mutation(internal.automaticReplies.claimSend, { id: rows[1]._id });
-  expect(followUp?.payload.text).toBe(`${args.text}\n\nSAV automatic`);
 });
 
 test("a manual reply waits for the customer after delivery and can then be closed by an agent", async () => {
@@ -1313,6 +1285,7 @@ function enableGoogle(shopId: string) {
 }
 
 function googleMock(options: { mailbox?: string; newer?: boolean; timeout?: boolean } = {}) {
+  const receivedAt = Date.now();
   const mock = vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith("/token"))
       return Response.json({ access_token: "access", refresh_token: "fixture-refresh" });
@@ -1324,7 +1297,7 @@ function googleMock(options: { mailbox?: string; newer?: boolean; timeout?: bool
     if (url.includes("/threads/"))
       return Response.json({
         messages: [
-          { internalDate: String(Date.now() + (options.newer ? 1000 : -1000)), labelIds: ["SENT"] },
+          { internalDate: String(receivedAt + (options.newer ? 1000 : -1000)), labelIds: ["SENT"] },
         ],
       });
     if (url.endsWith("/messages/send") && init?.method === "POST") {

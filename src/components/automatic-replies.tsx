@@ -1,31 +1,13 @@
 import { useMutation, useQuery } from "convex/react";
-import { Bot, Pause, Play, Settings2 } from "lucide-react";
+import { Bot } from "lucide-react";
 import { useState } from "react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
-import {
-  autoReplyStatuses,
-  defaultReplyRules,
-  type ReplyRule,
-} from "../../convex/lib/automaticReplyPolicy";
-import {
-  type Category,
-  categories,
-  type Priority,
-  priorities,
-} from "../../convex/lib/emailClassificationPolicy";
+import { autoReplyStatuses } from "../../convex/lib/automaticReplyPolicy";
 import { AttributionBadge } from "./attribution-badge";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader } from "./ui/card";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "./ui/dialog";
 import { Skeleton } from "./ui/skeleton";
 
 const button =
@@ -33,34 +15,13 @@ const button =
 
 export function AutomaticReplySettings({ shopId }: { shopId: Id<"shops"> }) {
   const settings = useQuery(api.automaticReplySettings.get, { shopId });
-  const save = useMutation(api.automaticReplySettings.save);
   const saveSignature = useMutation(api.automaticReplySettings.saveSignature);
-  const [editing, setEditing] = useState(false);
   const [signature, setSignature] = useState<string | null>(null);
   const [signatureStatus, setSignatureStatus] = useState("");
   const [savingSignature, setSavingSignature] = useState(false);
-  const [draft, setDraft] = useState<ReplyRule[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
   if (!settings) return <Skeleton className="h-48 w-full" />;
-  const { enabled, rules, configured, canManage, approvalRequired } = settings;
-  const active = !approvalRequired && enabled && configured;
-  const categoriesWithRules = Object.entries(categories).filter(([category]) =>
-    rules.some((rule) => rule.category === category),
-  );
-  async function submit(nextEnabled: boolean, nextRules: ReplyRule[], close = false) {
-    setBusy(true);
-    setMessage("");
-    try {
-      await save({ shopId, enabled: nextEnabled, rules: nextRules });
-      if (close) setEditing(false);
-      setMessage("Modifications enregistrées.");
-    } catch {
-      setMessage("Impossible d’enregistrer. Réessaie.");
-    } finally {
-      setBusy(false);
-    }
-  }
+  const { enabled, configured, canManage, approvalRequired, hasRules } = settings;
+  const active = hasRules && !approvalRequired && enabled && configured;
   return (
     <div className="space-y-5">
       <Card>
@@ -128,175 +89,19 @@ export function AutomaticReplySettings({ shopId }: { shopId: Id<"shops"> }) {
               <Bot className="size-5" aria-hidden="true" />
             </span>
             <div>
-              <h2 className="font-semibold">Envoi automatique</h2>
+              <h2 className="font-semibold">Réponses automatiques</h2>
               <p className="text-sm text-muted-foreground">
-                {approvalRequired
-                  ? "Chaque réponse doit être validée avant son envoi."
-                  : "Les messages utilisent la langue du client. Les cas qui nécessitent une vérification sont transmis à l’équipe."}
+                {active
+                  ? "Les réponses couvertes par une règle validée partent 15 minutes après réception. Tu peux reprendre la main avant l’envoi."
+                  : !hasRules
+                    ? "Aucune règle validée. Les réponses restent manuelles. Le délai de 15 minutes s’appliquera uniquement aux demandes couvertes par une règle active."
+                    : "L’équipe doit valider chaque réponse avant l’envoi."}
               </p>
             </div>
           </div>
-          <Badge
-            variant="secondary"
-            className={active ? "bg-emerald-50 text-emerald-800" : undefined}
-          >
-            {approvalRequired
-              ? "Validation manuelle"
-              : active
-                ? "Actif"
-                : !enabled
-                  ? "En pause"
-                  : "Service indisponible"}
-          </Badge>
+          <Badge variant="secondary">{active ? "Actif" : "Envoi manuel"}</Badge>
         </CardHeader>
-        {canManage && !approvalRequired && (
-          <CardContent className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy || (!enabled && (!configured || !rules.length))}
-              onClick={() => void submit(!enabled, rules)}
-            >
-              {enabled ? (
-                <>
-                  <Pause /> Mettre en pause
-                </>
-              ) : (
-                <>
-                  <Play /> Reprendre
-                </>
-              )}
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => {
-                setDraft(rules);
-                setEditing(true);
-              }}
-            >
-              <Settings2 /> Modifier les règles
-            </Button>
-          </CardContent>
-        )}
       </Card>
-      <Card className="gap-3">
-        <CardHeader>
-          <h2 className="font-semibold">Demandes autorisées</h2>
-        </CardHeader>
-        <CardContent>
-          {categoriesWithRules.length ? (
-            <ul className="divide-y">
-              {categoriesWithRules.map(([category, label]) => (
-                <li
-                  key={category}
-                  className="flex flex-wrap items-center justify-between gap-2 py-3 first:pt-0 last:pb-0"
-                >
-                  <span className="text-sm font-medium">{label}</span>
-                  <span className="flex flex-wrap gap-1.5">
-                    {rules
-                      .filter((rule) => rule.category === category)
-                      .map((rule) => (
-                        <Badge key={rule.priority} variant="outline">
-                          {priorities[rule.priority]}
-                        </Badge>
-                      ))}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-sm text-muted-foreground">Aucune règle enregistrée.</p>
-          )}
-        </CardContent>
-      </Card>
-      {message && (
-        <p role="status" className="text-sm text-muted-foreground">
-          {message}
-        </p>
-      )}
-      <Dialog open={editing} onOpenChange={setEditing}>
-        <DialogContent className="max-h-[88dvh] overflow-y-auto sm:max-w-xl">
-          <DialogHeader>
-            <DialogTitle>Règles d’envoi</DialogTitle>
-            <DialogDescription>Les changements s’appliquent aux nouveaux emails.</DialogDescription>
-          </DialogHeader>
-          <div className="overflow-x-auto">
-            <table className="min-w-96 w-full text-sm">
-              <thead>
-                <tr>
-                  <th scope="col" className="p-2 text-left">
-                    Catégorie
-                  </th>
-                  {Object.entries(priorities).map(([priority, label]) => (
-                    <th key={priority} scope="col" className="p-2 text-center">
-                      {label}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {Object.entries(categories).map(([category, label]) => (
-                  <tr key={category} className="border-t">
-                    <th scope="row" className="p-2 text-left font-medium">
-                      {label}
-                    </th>
-                    {Object.entries(priorities).map(([priority, importance]) => {
-                      const checked = draft.some(
-                        (rule) => rule.category === category && rule.priority === priority,
-                      );
-                      return (
-                        <td key={priority} className="p-2 text-center">
-                          <input
-                            type="checkbox"
-                            className="size-4 accent-primary"
-                            aria-label={`${label} · ${importance}`}
-                            checked={checked}
-                            disabled={busy}
-                            onChange={() =>
-                              setDraft((current) =>
-                                checked
-                                  ? current.filter(
-                                      (rule) =>
-                                        rule.category !== category || rule.priority !== priority,
-                                    )
-                                  : [
-                                      ...current,
-                                      {
-                                        category: category as Category,
-                                        priority: priority as Priority,
-                                      },
-                                    ],
-                              )
-                            }
-                          />
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {message && (
-            <p role="status" className="text-sm text-muted-foreground">
-              {message}
-            </p>
-          )}
-          <DialogFooter className="gap-2">
-            <Button type="button" variant="ghost" onClick={() => setDraft(defaultReplyRules)}>
-              Règles par défaut
-            </Button>
-            <Button
-              type="button"
-              disabled={busy || (enabled && (!draft.length || !configured))}
-              onClick={() => void submit(enabled, draft, true)}
-            >
-              Enregistrer
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }
@@ -332,6 +137,15 @@ export function AutomaticReplyPanel({
       <h3 className="font-semibold">{reply.manual ? "Réponse validée" : "Réponse automatique"}</h3>
       <p role="status" className="mt-2 text-sm">
         {autoReplyStatuses[reply.status]}
+        {reply.scheduledAt ? (
+          <>
+            {" "}
+            · Envoi prévu à{" "}
+            <time dateTime={new Date(reply.scheduledAt).toISOString()}>
+              {new Date(reply.scheduledAt).toLocaleTimeString("fr-FR")}
+            </time>
+          </>
+        ) : null}
         {reply.sentAt ? ` · ${new Date(reply.sentAt).toLocaleString("fr-FR")}` : ""}
       </p>
       {reply.status === "sent" && <AttributionBadge actor={reply.actor} kind="reply" />}

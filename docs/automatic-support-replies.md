@@ -1,16 +1,13 @@
 # Automatic support replies (feature 7)
 
-Owners and administrators configure **Réponses automatiques** in the dashboard. Shops without a saved policy automatically handle low- and normal-priority order status requests. A saved policy or explicit pause is respected. Owners and administrators can pause automation or customize the category and importance rules. Agents and viewers can read the rules. The default applies to newly reserved receipts only.
+The Process SAV document is the editorial source. A document edit does not send mail or change production. Only validated rules transcribed into `convex/lib/savProcess.ts` can produce outgoing mail. The initial list is empty. The old settings, procedure selections and drafts do not authorize any automatic sends.
 
-Rules apply only to newly received SAV emails after activation. Historical emails and manual moves into SAV cannot trigger retrospective sends. Saving a changed policy increments its revision: pending work from the previous revision cannot send. The reader displays the response text, recipient, time and sending status; staff can cancel pending work and take over.
+## Activation and timing
 
-## Response scope
-
-- Every planner request uses `gpt-6-luna`, through the existing Convex Agent and Responses API, with strict structured output, low reasoning, 1,024 output tokens, a 30-second timeout and zero SDK retries. No tools/history/search or Agent message storage; `store: false`.
-- The planner selects only an intent and confidence. The server renders a reviewed French, English, Spanish or German template in the primary language supplied by Shopify, including regional variants. If the language is unknown or unsupported, or confidence is below 0.95, the request goes to human handling. Classification must itself be AI-generated, confident (at least 0.90), complete and free of a review flag.
-- Supported responses communicate known shipping/preparation status, ask for a missing order reference/email, request missing item/problem details, or acknowledge an explicitly resolved issue. Refunds, replacements, cancellations and other commercial decisions are never executed by this pipeline. An authorization rule does not override these limits.
-- Tracking replies require a same-sender identified order, a cache snapshot less than 24 hours old and usable active parcel statuses. Stale/incomplete tracking, identity mismatch, unknown statuses, cancellations, truncation, unread attachments, contradictory or action-required requests fall back to the human queue. No ETA or policy is invented. A missing order can produce a request for a reference only when the customer has not already supplied one.
-- The shared order-reference parser excludes ordinary prose such as “commande” followed by “Bonjour”; explicit `#` references, numeric references and uppercase identifiers remain supported.
+- Increment `PROCESS_VERSION` when rules change. Only a shop owner or administrator can activate a matching version. An empty set, global approval mode, an old version or a missing provider prevents activation.
+- Each new receipt records eligibility and shop revision. Never enable old mail retroactively. A rule must match category and priority. The planner selects its identifier and flags required action. Only a server renderer can supply customer text. Unknown rules, uncertainty, financial or other decisions, and incomplete context require human handling.
+- Prepare the reply after classification. Schedule dispatch for the receipt timestamp plus 15 minutes. A slow preparation can delay dispatch but cannot make it earlier. The send claim checks the same deadline independently. A staff-approved manual reply bypasses this timer.
+- Staff can cancel before dispatch. A newer message, changed context or loss of eligibility prevents sending. Unmatched requests stay with the team. Test-only rules and simulated clocks exercise the send path without authorizing live responses.
 
 ## Dispatch and conversation guarantees
 
@@ -18,13 +15,13 @@ The transactional outbox has one record per receipt. Claims and lease tokens pre
 
 Automatic/bulk/list messages, bounce/no-reply senders, mismatched Reply-To recipients, invalid message IDs and replies from the support address are excluded. Anti-loop headers are evaluated before the stored forty-header limit. Outgoing mail carries `Auto-Submitted: auto-replied`, `X-Auto-Response-Suppress: All`, threading references and an automatic-reply marker.
 
-SES receives a frozen body and envelope with a stable delivery tag per outbox record. Explicit throttling can be retried at most three send attempts in total within two hours of receipt, subject to current policy and context. The recovery cron sends interrupted jobs with unknown acceptance to staff, who can check the mailbox before replying.
+Connected shops send through Gmail using the mailbox as the reply address. The Gmail thread is checked again for later messages when a thread ID is available. For other shops, SES receives a frozen body and envelope with a stable delivery tag per outbox record. Explicit throttling can be retried at most three send attempts in total within two hours of receipt, subject to current policy and context. The recovery cron sends interrupted jobs with unknown acceptance to staff, who can check the mailbox before replying.
 
 SES assigns its own Message-ID. Outgoing replies use a per-response Reply-To alias so replies can rejoin the conversation even if the client omits References. Migrated shops use the SES intake domain `inbound.handlefast.io`. Older aliases on `handlefast.io` remain routable. The alias requires the original recipient, active reception and an unexpired parent receipt. In-Reply-To and References group the outgoing response in mail clients.
 
 “Acceptée par le service d’envoi” means API acceptance, not guaranteed inbox delivery. No delivery/bounce webhook is claimed. Once the provider request has started, a rule change cannot recall it. The UI prevents cancellation of an active request or an accepted send. Expiration deletes the outbox together with the original receipt and disables its reply alias.
 
-## Validation — 29 October 2026
+## Historical validation of the retired preset — 29 October 2026
 
 **181 tests pass**, covering existing email/commerce functionality plus rule authorization and tenant boundaries, new-versus-historical receipt eligibility, confidence/category checks, loop headers beyond forty, template coherence, fresh/stale/wrong-identity cached orders, changed context/newer messages, cancellation and late completion, fixed payload/idempotency, definitive and ambiguous provider failures, bounded recovery, alias validation/threading/cooldown, retention and the exact GPT-6 Luna request contract. TypeScript, Biome lint/check and the staging build pass.
 

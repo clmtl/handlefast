@@ -951,21 +951,22 @@ test("accepted history retains the actual recipient when the order email later c
 
 test("a newly observed pickup is drafted in the checkout language, deduplicated and owner-approved", async () => {
   const f = await fixture();
-  const settings = await f.shop.client.query(api.savPlaybook.settings, { shopId: f.shop.shopId });
-  const procedure = settings.procedures.find((item) => item.id === "notify_pickup");
-  if (!procedure) throw new Error("Missing notification");
-  await f.shop.client.mutation(api.savPlaybook.saveProcedure, {
-    shopId: f.shop.shopId,
-    procedure: {
-      id: procedure.id,
-      enabled: true,
-      notificationMode: "review",
-      steps: procedure.steps.map(({ id, instructions, template }) => ({
-        id,
-        instructions,
-        template,
-      })),
-    },
+  await f.t.run(async (ctx) => {
+    const settings = await ctx.db
+      .query("shopSettings")
+      .withIndex("by_shopId", (q) => q.eq("shopId", f.shop.shopId))
+      .unique();
+    if (!settings) throw new Error("Missing settings");
+    await ctx.db.patch(settings._id, {
+      trackingNotifications: [
+        {
+          id: "notify_pickup",
+          notificationMode: "review",
+          notificationActivatedAt: Date.now(),
+          template: "Synthetic pickup notice",
+        },
+      ],
+    });
   });
   const now = Date.now();
   await f.t.run(async (ctx) => {

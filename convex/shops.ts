@@ -6,7 +6,6 @@ import {
   requireMembership,
   requireShopMembership,
 } from "./lib/authorization";
-import { effectiveReplyPolicy } from "./lib/automaticReplyPolicy";
 import { createShop } from "./onboarding";
 
 export const listForOrganization = query({
@@ -68,17 +67,17 @@ export const updateSettings = mutation({
       });
     }
 
-    const policy = effectiveReplyPolicy(settings);
     const settingsPatch = {
       locale: args.locale?.trim() || settings.locale,
       timezone: args.timezone?.trim() || settings.timezone,
       autoReplyEnabled: args.autoReplyEnabled ?? settings.autoReplyEnabled,
-      ...(args.autoReplyEnabled !== undefined &&
-      (policy.preset || args.autoReplyEnabled !== policy.enabled)
+      ...(args.autoReplyEnabled !== undefined && args.autoReplyEnabled !== settings.autoReplyEnabled
         ? {
-            autoReplyRules: policy.rules,
+            // Only automaticReplySettings.save can activate a validated version.
+            autoReplyProcessVersion: undefined,
             autoReplyRevision: (settings.autoReplyRevision ?? 0) + 1,
-            autoReplyActivatedAt: args.autoReplyEnabled ? now : undefined,
+            autoReplyActivatedAt: undefined,
+            autoReplyRules: undefined,
           }
         : {}),
       updatedAt: now,

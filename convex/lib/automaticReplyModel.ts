@@ -22,7 +22,8 @@ export async function planAutomaticReply(
     {
       prompt,
       schema: z.object({
-        intent: z.enum(["tracking", "reference", "details", "resolved", "handoff"]),
+        intent: z.string().max(80),
+        requiresAction: z.boolean(),
         confidence: z.number().min(0).max(1),
         customerLocale: z.string().max(64).nullable(),
       }),
