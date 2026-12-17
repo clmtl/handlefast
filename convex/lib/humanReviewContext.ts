@@ -1,11 +1,13 @@
 import type { Doc } from "../_generated/dataModel";
-import { env, type MutationCtx, type QueryCtx } from "../_generated/server";
+import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { cachedOrderContext } from "../orderContext";
 import { effectiveReplyPolicy, matchesRule } from "./automaticReplyPolicy";
 import { emailOrderReferences } from "./commerceModel";
+import { deliveryDeadline } from "./deliveryPolicy";
 import { currentClassification } from "./emailReceiptValidators";
 import { REVIEW_VERSION, type ReviewWarning, replyBlockReason } from "./humanReviewPolicy";
-import { carrierTrackingUrl, redactPrivateOrderLinks, reportedTrackingNumber } from "./savDelivery";
+import { redactPrivateOrderLinks, reportedTrackingNumber } from "./savDelivery";
+import { requiresSavApproval } from "./savGate";
 import { shopifyContactAddress } from "./shopifyContact";
 import { shopLocale } from "./shopLanguage";
 import { shipmentTrackingUrl, trackingUpdateShop } from "./storefrontTrackingShops";
@@ -27,10 +29,12 @@ export async function humanReviewContext(
   const selected = cached?.identityMatches ? cached.selected : null;
   const usable = selected && selected.placedAt > Date.now() - 365 * 86_400_000 ? selected : null;
   const activeShipments = cached?.shipments.filter((shipment) => shipment.active) ?? [];
+  // Shopify sync is incremental. Unchanged orders are still covered by the last successful sync.
+  const orderSyncedAt = usable ? Math.max(usable.syncedAt, cached?.lastSuccessfulSync ?? 0) : null;
   const preparingOrder =
     usable &&
     !usable.cancelled &&
-    usable.syncedAt >= Date.now() - 24 * 3600_000 &&
+    (orderSyncedAt ?? 0) >= Date.now() - 24 * 3600_000 &&
     ["PAID", "PARTIALLY_PAID", "AUTHORIZED"].includes(usable.financialStatus) &&
     usable.fulfillmentStatus === "UNFULFILLED" &&
     !activeShipments.length
@@ -51,33 +55,28 @@ export async function humanReviewContext(
   const reportedTrackingUrl = reportedNumber
     ? shipmentTrackingUrl(cached?.domain ?? "", reportedNumber)
     : null;
-  const promisedDelivery =
-    isDeliveryRequest && usable
-      ? await ctx.db
-          .query("delayNotices")
-          .withIndex("by_shopId_and_orderGid_and_trackingScenario_and_deliveryStage", (q) =>
-            q
-              .eq("shopId", receipt.shopId)
-              .eq("orderGid", usable.gid)
-              .eq("trackingScenario", undefined)
-              .eq("deliveryStage", undefined),
-          )
-          .unique()
-      : null;
-  const deadlineExceeded =
-    promisedDelivery?.promise && !promisedDelivery.estimated
-      ? Date.now() > promisedDelivery.deadlineAt
-      : null;
+  const calendar = usable
+    ? await ctx.db
+        .query("deliveryPolicies")
+        .withIndex("by_shopId", (q) => q.eq("shopId", receipt.shopId))
+        .unique()
+    : null;
+  const timezone = calendar?.timezone ?? "Europe/Paris";
+  const deadlineExceeded = usable
+    ? Date.now() >
+      deliveryDeadline(usable.placedAt, {
+        calendar: "business",
+        maxDays: 15,
+        holidays: calendar?.holidays ?? [],
+        timezone,
+      })
+    : null;
   const verifiedTrackingLinks = trackingUrls.filter((url): url is string => Boolean(url));
-  const carrierLinks = reportedNumber
-    ? [carrierTrackingUrl(reportedNumber)]
-    : shipments.map((shipment) => carrierTrackingUrl(shipment.number));
   const deliveryLinks = preparingOrder
     ? []
     : ([
         reportedTrackingUrl ? [reportedTrackingUrl] : [],
         verifiedTrackingLinks,
-        carrierLinks,
         storefront ? [new URL(storefront.trackingUpdatePage, storefront.origins[0]).href] : [],
       ].find((links) => links.length) ?? []);
   const body = message?.text?.trim() || message?.html?.replace(/<[^>]*>/g, " ").trim() || "";
@@ -165,7 +164,7 @@ export async function humanReviewContext(
     automatic && ["failed", "uncertain", "cancelled"].includes(automatic.status)
       ? ("automatic_unavailable" as const)
       : replyBlockReason(
-          env.REQUIRE_EMAIL_APPROVAL !== "true" &&
+          !requiresSavApproval() &&
             policy.enabled &&
             Boolean(receipt.autoReplyEligibility?.eligible),
           classification,
@@ -286,15 +285,25 @@ export async function humanReviewContext(
   const prompt = JSON.stringify(input);
   const contextKey = JSON.stringify({
     reviewVersion: REVIEW_VERSION,
-    signature: shop?.supportSignatureName ?? input.shopName,
+    signature: [shop?.supportSignatureName ?? null, input.shopName],
     replyLocale,
     customerLocale,
     history: history.map(({ id, at }) => [id, at]),
     classification: classification ?? null,
     classificationUpdatedAt: receipt.classificationUpdatedAt ?? null,
     reason,
-    delivery: [deadlineExceeded, reportedNumber ?? null, preparingOrder, deliveryLinks],
-    order: usable ? [usable._id, usable.sourceUpdatedAt, usable.generation] : null,
+    delivery: [timezone, deadlineExceeded, reportedNumber ?? null, preparingOrder, deliveryLinks],
+    order: usable
+      ? [
+          usable._id,
+          usable.sourceUpdatedAt,
+          usable.generation,
+          usable.financialStatus,
+          usable.fulfillmentStatus,
+          usable.refunded,
+          usable.cancelled,
+        ]
+      : null,
     // A changed/suppressed/manual association invalidates even an otherwise identical order.
     selected: cached?.selected?._id ?? null,
     mode: cached?.mode ?? null,
@@ -306,7 +315,9 @@ export async function humanReviewContext(
       s.status,
       s.eventAt ?? null,
       s.error ?? null,
+      s.milestones ?? null,
       s.events[0]?.description ?? null,
+      confirmedChinaDispatch(s),
     ]),
     warnings,
   });
@@ -321,6 +332,8 @@ export async function humanReviewContext(
       hasOrder: Boolean(usable),
       hasReference: Boolean(message && emailOrderReferences(message).length),
       shipmentStatuses: shipments.map((shipment) => shipment.status),
+      preparing: Boolean(preparingOrder),
+      deadlineExceeded,
     }),
     contextKey,
     replyLocale,
@@ -334,6 +347,26 @@ export async function humanReviewContext(
     warnings,
     empty: !body,
     tooLarge: new TextEncoder().encode(prompt).length > 96_000,
-    orderSyncedAt: usable?.syncedAt ?? null,
+    orderSyncedAt,
+    deadlineExceeded,
+    timezone,
+    firstContact: history.length === 0,
+    cached,
   };
+}
+
+// Only an observed physical scan in the origin country can support the dispatch answer.
+// Text supplied by the customer, the tracking number and the merchant's language are never evidence.
+export function confirmedChinaDispatch(shipment: {
+  status: string;
+  events: { location: string; time: number | null; description: string }[];
+}) {
+  if (!["InTransit", "OutForDelivery", "Delivered"].includes(shipment.status)) return false;
+  const first = shipment.events
+    .filter(
+      (e) =>
+        e.time && e.location.trim() && !/information received|label created/i.test(e.description),
+    )
+    .sort((a, b) => (a.time ?? 0) - (b.time ?? 0))[0];
+  return Boolean(first && /\b(?:CN|China)\b/i.test(first.location));
 }

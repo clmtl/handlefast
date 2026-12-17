@@ -24,6 +24,9 @@ test("automatic reply planning always requests gpt-6-luna, strict bounded output
               type: "output_text",
               text: JSON.stringify({
                 intent: "example",
+                mentionPolicy: false,
+                originQuestion: "none",
+                suppliedEmail: false,
                 requiresAction: false,
                 customerLocale: "es-MX",
                 confidence: 0.95,

@@ -202,7 +202,7 @@ test("an unconfigured shop cannot activate automatic replies or reuse legacy rul
     });
   });
   const result = await f.shop.client.query(api.automaticReplySettings.get, { shopId });
-  expect(result).toMatchObject({ enabled: false, hasRules: false });
+  expect(result).toMatchObject({ enabled: false, hasRules: true });
   await expect(
     f.shop.client.mutation(api.automaticReplySettings.save, { shopId, enabled: true, version: 1 }),
   ).rejects.toThrow("AutomaticRepliesUnavailable");
@@ -356,7 +356,7 @@ test("a contact form tracking number identifies the order and only uses the dire
     cachedOrder: { name: "#SYNTHETIC1001" },
     delivery: {
       reportedNumber: "YT1234567890",
-      deadlineExceeded: null,
+      deadlineExceeded: false,
     },
   });
   expect(

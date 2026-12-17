@@ -18,6 +18,7 @@ const app = defineApp({
     INBOUND_SES_FORWARDING_DOMAIN: v.optional(v.string()),
     INBOUND_SES_SHOP_IDS: v.optional(v.string()),
     INBOUND_SES_WEBHOOK_SECRET: v.optional(v.string()),
+    SAV_GMAIL_PROCESS_VERSION: v.optional(v.string()),
     REQUIRE_EMAIL_APPROVAL: v.optional(v.string()),
     RESEND_AUTH_API_KEY: v.optional(v.string()),
     SES_REGION: v.optional(v.string()),
