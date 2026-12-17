@@ -237,6 +237,21 @@ export function checkAnswer(
   return photos;
 }
 
+export function supplierFallback(kind: string, text: string) {
+  if (
+    /\b(poids|grammes?|weight|grams?|peso|gramos?|gewicht|gramm|grammi|gramas|gram)\b/i.test(text)
+  )
+    return "Could you confirm the weight of the product itself in grams, excluding packaging?";
+  if (kind === "dimensions" && /intérieur|interior|inside|innen|interne|binnen/i.test(text))
+    return "Could you confirm the usable internal dimensions of this model?";
+  if (kind === "photo") return "Could you provide a photo of this exact variant?";
+  if (kind === "size") return "Could you confirm the size chart for this model?";
+  if (kind === "origin")
+    return "Could you confirm separately the country of manufacture and the shipping location for this model?";
+  if (kind === "stock") return "Is this variant available, and is there a confirmed restock date?";
+  return "À préciser avant transmission selon la question du client. Ne joindre aucune donnée personnelle.";
+}
+
 export async function planProduct(input: Input): Promise<Result> {
   const { ctx, shopId, domain } = input;
   const text = input.prompt.replace(/[\w.+-]+@[\w.-]+\.\w+/g, "[email]");
@@ -293,6 +308,14 @@ export async function planProduct(input: Input): Promise<Result> {
           sources: [{ variant: items[0].variant, quotes: [] }],
         }
       : await ask(input, compose, data, answer);
+  if (a.action === "human" && r.kind === "origin" && items.length === 1) {
+    a = {
+      action: "supplier",
+      body: "",
+      question: supplierFallback(r.kind, ""),
+      sources: [{ variant: items[0].variant, quotes: [] }],
+    };
+  }
   if (!a.sources.length && (a.action === "clarify" || a.action === "supplier"))
     a.sources = items.map((x) => ({ variant: x.variant, quotes: [] }));
   if (a.action === "human" || a.sources.length !== items.length)
@@ -350,19 +373,7 @@ export async function planProduct(input: Input): Promise<Result> {
   };
   const valid = await ask(input, verify, proof, z.object({ approved: z.boolean() }));
   if (!valid.approved && a.action !== "supplier") throw Error("Review");
-  if (!valid.approved)
-    a.question =
-      (
-        {
-          dimensions: "Could you confirm the exact internal and external dimensions of this model?",
-          photo: "Could you provide a photo of this exact variant?",
-          size: "Could you confirm the size chart for this model?",
-          origin:
-            "Could you confirm separately the country of manufacture and the shipping location for this model?",
-          stock: "Is this variant available, and is there a confirmed restock date?",
-        } as Record<string, string>
-      )[r.kind] ??
-      "Please check the product specifications for this model. [À préciser avant transmission]";
+  if (!valid.approved) a.question = supplierFallback(r.kind, text);
   const team = a.action === "supplier";
   const c = copy[lang];
   const body = team
