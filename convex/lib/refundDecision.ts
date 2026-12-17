@@ -134,6 +134,10 @@ export function decide(c: Case, x: Context, a: Result): Decision {
         "Remboursement détecté. Attendre la confirmation de l’annulation par Flowpallet. Ne pas rembourser de nouveau.",
         c.cents,
       );
+    if (x.parent?.claim && (!c.cents || (!c.approvedBy && e.state !== "paid")))
+      return review(
+        "Paiement détecté sans validation préalable dans HandleFast. Vérifier la transaction avant de répondre.",
+      );
     if (exactPayment(e, c.cents, c.parent || c.approvedAt ? x.r.receivedAt : undefined)) {
       if (((cancelled || k === "returned") && e.state !== "full") || (k === "accept" && !c.cents))
         return manual;

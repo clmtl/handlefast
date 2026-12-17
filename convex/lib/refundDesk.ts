@@ -22,13 +22,14 @@ export function forReceipt(ctx: QueryCtx, id: Id<"emailReceipts">) {
     .withIndex("by_receipt", (q) => q.eq("receiptId", id))
     .unique();
 }
-async function policy(ctx: QueryCtx, r: Doc<"emailReceipts">) {
+export async function policy(ctx: QueryCtx, r: Doc<"emailReceipts">, claims = false) {
   const s = await ctx.db
     .query("shopSettings")
     .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
     .unique();
   const p = effectiveReplyPolicy(s);
   return !!(
+    (!claims || (s?.claimsActivatedAt && r.receivedAt >= s.claimsActivatedAt)) &&
     s?.refundsActivatedAt &&
     s.productsActivatedAt &&
     p.enabled &&
@@ -106,13 +107,18 @@ export async function registerRefund(
   if (!parent) await ctx.scheduler.runAfter(0, internal.refundProcessing.process, { id });
   return true;
 }
-export async function refundContext(ctx: QueryCtx, c: Case, reply?: Doc<"automaticReplies">) {
+export async function refundContext(
+  ctx: QueryCtx,
+  c: Case | Doc<"productClaims">,
+  reply?: Doc<"automaticReplies">,
+) {
+  const claim = "photoCount" in c;
   const r = await ctx.db.get(c.receiptId);
   if (
     !r ||
     c.organizationId !== r.organizationId ||
     c.shopId !== r.shopId ||
-    !(await policy(ctx, r)) ||
+    !(await policy(ctx, r, claim)) ||
     r.classificationJob ||
     c.revision !== r.autoReplyEligibility?.revision ||
     r.humanReview?.updatedBy ||
@@ -155,10 +161,29 @@ export async function refundContext(ctx: QueryCtx, c: Case, reply?: Doc<"automat
       parent.ticketStatusAfterReply !== "open")
   )
     return null;
+  const earlier =
+    claim && parent
+      ? (
+          await ctx.db
+            .query("automaticReplies")
+            .withIndex("by_receiptId", (q) => q.eq("receiptId", r._id))
+            .order("desc")
+            .take(5)
+        )
+          .filter(
+            (z) =>
+              z.claim?.id === c._id &&
+              z.status === "sent" &&
+              !z.approvedBy &&
+              z.gmailConnectionId === gmail._id &&
+              !!z.providerId,
+          )
+          .map((z) => z.providerId as string)
+      : [];
   const target = await manualReplyTarget(
     ctx,
     r,
-    parent?.providerId ? { id: parent.providerId, mailbox: gmail.mailbox } : undefined,
+    parent?.providerId ? { id: parent.providerId, earlier, mailbox: gmail.mailbox } : undefined,
   );
   if (
     !target ||
@@ -200,8 +225,13 @@ export async function refundContext(ctx: QueryCtx, c: Case, reply?: Doc<"automat
     !r.automaticReplySuppressed &&
     (!r.humanReview?.requiresTeamAction || !!parent) &&
     !r.humanReview?.job &&
-    !m.attachmentCount &&
-    !risky(`${text} ${m.subject ?? ""}`)
+    (!m.attachmentCount ||
+      ((claim || (parent?.claim && c.category === "product_issue")) && m.attachmentCount <= 3)) &&
+    (claim
+      ? !/ignore (all|les)|system prompt|instructions?|iban|cvv|[0-9]{12,}|paypal|klarna|arnaque|menace|fraud/i.test(
+          `${text} ${m.subject}`,
+        )
+      : !risky(`${text} ${m.subject}`))
   );
   const cache = await cachedOrderContext(ctx, r, m);
   if (
@@ -264,6 +294,8 @@ export async function refundContext(ctx: QueryCtx, c: Case, reply?: Doc<"automat
     r,
     shop,
     target,
+    earlier,
+    gmail,
     parent,
     prev,
     returnHistory,

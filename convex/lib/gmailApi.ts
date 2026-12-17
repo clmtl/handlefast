@@ -78,6 +78,7 @@ export const gmailTarget = v.object({
   threadId: v.optional(v.string()),
   after: v.optional(v.number()),
   ignoreSentId: v.optional(v.string()),
+  earlier: v.optional(v.array(v.string())),
   strictThread: v.optional(v.boolean()),
 });
 export const sendClaim = v.object({
@@ -100,8 +101,9 @@ export async function replyTarget(
     id: connection._id,
     threadId: parent?.gmailThreadId,
     after: parent?.receivedAt,
-    ignoreSentId: row.refund?.ignoreId,
-    strictThread: row.refund ? true : undefined,
+    earlier: row.claim?.earlier,
+    ignoreSentId: row.claim?.ignoreId ?? row.refund?.ignoreId,
+    strictThread: row.claim || row.refund ? true : undefined,
   };
 }
 
@@ -179,7 +181,11 @@ export async function currentThread(access: string, target: Target, payload: Ema
     if (
       thread.messages.some(
         (m) =>
-          !(target.ignoreSentId && m.id === target.ignoreSentId && m.labelIds?.includes("SENT")) &&
+          !(
+            m.id &&
+            (m.id === target.ignoreSentId || target.earlier?.includes(m.id)) &&
+            m.labelIds?.includes("SENT")
+          ) &&
           !m.labelIds?.includes("DRAFT") &&
           (!Number.isFinite(Number(m.internalDate)) ||
             Number(m.internalDate) > Number(target.after)),
