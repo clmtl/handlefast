@@ -1690,7 +1690,7 @@ async function sendReturn(data: Awaited<ReturnType<typeof returnFixture>>) {
     providerId: `synthetic${Date.now()}`,
   });
 }
-async function followReturn(data: Awaited<ReturnType<typeof returnFixture>>, text: string) {
+async function followReturn(data: { f: Fixture }, text: string) {
   const { f } = data;
 
   const now = Date.now() + 1000;
@@ -1702,6 +1702,7 @@ async function followReturn(data: Awaited<ReturnType<typeof returnFixture>>, tex
     ctx.db.insert("emailReceipts", {
       ...fields,
       key: `followup-${now}`,
+      closure: undefined,
       classification: undefined,
       humanReview: undefined,
       autoReplyEligibility: undefined,
@@ -3437,4 +3438,354 @@ test.each([
   const r = await requireRow(f);
   const send = await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id });
   expect(send?.payload.text).toContain("désormais");
+});
+
+import { type Assessment as Closing, closingText, eligible } from "./lib/closurePolicy";
+
+const ack: Closing = {
+  intent: "thanks",
+  confidence: 0.99,
+  requiresDecision: false,
+  pending: false,
+  unsafe: false,
+  locale: "fr",
+  amountCents: 0,
+};
+async function closingFixture(text = "Merci beaucoup !", variant = "normal") {
+  const { f, id, now, o } = await refundFixture(text);
+  const base = await f.t.run(async (ctx) => {
+    const s = await ctx.db.query("shopSettings").first(),
+      m = await ctx.db.query("supportMessages").first(),
+      r = await ctx.db.get(f.receiptId);
+    if (!s || !m?.conversationId || !r) throw Error();
+    const conversationId = m.conversationId;
+    if (variant !== "pending") await ctx.db.delete(id);
+    await ctx.db.patch(s._id, {
+      claimsActivatedAt: now - 1,
+      identificationActivatedAt: now - 1,
+      closuresActivatedAt: variant === "before" ? now + 1 : now - 1,
+    });
+    const prior = await ctx.db.insert("emailReceipts", {
+      organizationId: r.organizationId,
+      shopId: r.shopId,
+      routeId: r.routeId,
+      key: "prior",
+      triage: r.triage,
+      envelopeFrom: r.envelopeFrom,
+      envelopeTo: r.envelopeTo,
+      sha256: r.sha256,
+      rawSize: 10,
+      receivedAt: now - 10000,
+      expiresAt: r.expiresAt,
+      attempts: 1,
+      nextAttemptAt: now,
+      status: "processed",
+      updatedAt: now - 10000,
+      humanReview: {
+        reason: "auto_reply_disabled",
+        status: variant === "case" ? "open" : "waiting_customer",
+        requiresTeamAction: variant === "case",
+        createdAt: now - 9000,
+        updatedAt: now - 9000,
+      },
+    });
+    const gmail = await ctx.db.query("gmailConnections").first();
+    if (!gmail) throw Error();
+    const input = {
+      domain: "8vvazz-uj.myshopify.com",
+      shopId: r.shopId,
+      gid: "gid://shopify/Order/1",
+      name: "#SYNTHETIC1001",
+    };
+    const replyId = await ctx.db.insert("automaticReplies", {
+      revision: 1,
+      conversationId,
+      shopId: r.shopId,
+      receiptId: prior,
+      status: "sent",
+      createdAt: now - 10000,
+      attempts: 1,
+      nextAttemptAt: now,
+      expiresAt: r.expiresAt,
+      providerId: "SYNTHETIC",
+      gmailConnectionId: gmail._id,
+      sentAt: now - 5000,
+      ticketStatusAfterReply: variant === "case" ? "open" : "waiting_customer",
+      incident:
+        variant === "case"
+          ? { input, reason: 5, fingerprint: "mock", number: "SYNTHETIC-NEVER-REGISTER" }
+          : undefined,
+      payload: {
+        text:
+          variant === "offer"
+            ? "Nous vous proposons 40 % du prix. Acceptez-vous ?"
+            : "Voici les informations demandées.",
+        from: gmail.mailbox,
+        to: ["client@example.com"],
+        reply_to: gmail.mailbox,
+        subject: "Re: Suivi",
+        headers: {},
+      },
+    });
+    if (variant === "case")
+      await ctx.db.insert("supplierCases", {
+        replyId,
+        shopId: r.shopId,
+        gid: input.gid,
+        input,
+        reason: 5,
+        fingerprint: "mock",
+        state: "open",
+        ticketId: "1234",
+        note: "open",
+        openedAt: now - 2000,
+        nextCheck: now + 1200000,
+      });
+    if (variant === "payment")
+      await ctx.db.patch(o.orderId, { financialStatus: "REFUNDED", refunded: "25.00" });
+    if (variant === "attachment") await ctx.db.patch(m._id, { attachmentCount: 1 });
+    await ctx.db.patch(r._id, {
+      classification: {
+        ...classification,
+        category: "closure",
+        confidence: variant === "low" ? 0.979 : 0.99,
+      },
+      humanReview:
+        variant === "case"
+          ? {
+              reason: "auto_reply_disabled",
+              status: "open",
+              requiresTeamAction: true,
+              createdAt: now,
+              updatedAt: now,
+            }
+          : undefined,
+    });
+    await routeSupportReply(ctx, f.receiptId);
+    await routeSupportReply(ctx, f.receiptId);
+    return {
+      conversationId,
+      receiptId: f.receiptId,
+      token: (await ctx.db.get(f.receiptId))?.closure?.token ?? "",
+    };
+  });
+  const { conversationId, ...args } = base;
+  const claim = async (ms = 900000) => {
+    vi.setSystemTime(now + ms);
+    await f.t.run(async (ctx) => {
+      const g = await ctx.db.query("gmailConnections").first();
+      if (g) await ctx.db.patch(g._id, { lastSync: Date.now() });
+    });
+    return f.t.mutation(internal.closures.claim, args);
+  };
+  const finish = (a: Closing = ack, payment?: number, notified?: boolean) =>
+    f.t.mutation(internal.closures.finish, { ...args, a, payment, notified });
+  const status = () => f.t.run(async (ctx) => (await ctx.db.get(conversationId))?.status);
+  return { f, args, claim, finish, status, o, now, conversationId };
+}
+test.each([
+  "thanks",
+  "short",
+  "satisfied",
+] as const)("10 silent %s after 15 min and no earlier", async (intent) => {
+  const { f, claim, finish, status } = await closingFixture(
+    intent === "short" ? "👍" : "Merci, parfait !",
+  );
+  expect(await claim(899999)).toBeNull();
+  expect(await claim()).not.toBeNull();
+  expect(await claim()).toBeNull();
+  await finish({ ...ack, intent });
+  expect(await status()).toBe("closed");
+  expect((await receipt(f))?.humanReview?.status).toBe("resolved");
+  expect(await row(f)).toBeNull();
+});
+test.each([
+  "received",
+  "solved",
+  "praise",
+  "found",
+] as const)("10 %s in original thread, close after success only", async (intent) => {
+  const { f, claim, finish, status } = await closingFixture(
+    "Quelle bonne nouvelle, il est arrivé !",
+  );
+  expect(await claim()).not.toBeNull();
+  await finish({ ...ack, intent });
+  await finish({ ...ack, intent });
+  const r = await requireRow(f);
+  expect(await status()).toBe("open");
+  const send = await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id });
+  expect(send?.gmail?.strictThread).toBe(true);
+  expect(send?.payload.text).not.toMatch(/\bavis\b|review|https:|SYNTHETIC|Flowpallet/i);
+  if (!send) throw Error();
+  await f.t.mutation(internal.automaticReplies.sent, {
+    id: r._id,
+    providerId: "sent",
+    token: send.token,
+  });
+  expect(await status()).toBe("closed");
+  expect((await receipt(f))?.humanReview?.status).toBe("resolved");
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id })).toBeNull();
+});
+test.each([
+  "before",
+  "low",
+  "attachment",
+  "offer",
+  "cancel",
+  "new",
+  "settings",
+  "pending",
+  "team",
+  "customer",
+  "risk",
+  "mixed",
+  "edited",
+  "low2",
+])("10 safeguards %s", async (v) => {
+  const { f, claim, finish, status, args, now } = await closingFixture(
+    v === "mixed" ? "Merci, mais il manque un article." : "Merci !",
+    v,
+  );
+  if (v === "before" || v === "low") {
+    expect(args.token).toBe("");
+    return;
+  }
+  if (v === "cancel")
+    await f.shop.client.mutation(api.automaticReplies.cancel, { receiptId: f.receiptId });
+  const j = await claim();
+  if (v === "cancel" || v === "attachment") {
+    expect(j).toBeNull();
+    return;
+  }
+  expect(j).not.toBeNull();
+  await f.t.run(async (ctx) => {
+    const s = await ctx.db.query("shopSettings").first(),
+      m = await ctx.db.query("supportMessages").first();
+    if (!s || !m) throw Error();
+    if (v === "settings") await ctx.db.patch(s._id, { closuresActivatedAt: undefined });
+    if (v === "edited") await ctx.db.patch(m._id, { updatedAt: now + 1 });
+    if (v === "new") {
+      const { _id, _creationTime, ...base } = m;
+      await ctx.db.insert("supportMessages", {
+        ...base,
+        receiptId: undefined,
+        messageId: "<new@example.com>",
+        receivedAt: now + 8,
+      });
+    }
+  });
+  await finish({
+    ...ack,
+    confidence: v === "low2" ? 0.97 : 1,
+    unsafe: v === "risk",
+    intent: v === "team" || v === "customer" ? v : "thanks",
+  });
+  expect(await row(f)).toBeNull();
+  expect(await status()).toBe(v === "customer" ? "pending" : "open");
+  if (v === "customer") expect((await receipt(f))?.humanReview?.status).toBe("waiting_customer");
+});
+test.each([
+  undefined,
+  1000,
+  2500,
+])("10 refund requires full coherent evidence %s", async (cents) => {
+  const { claim, finish, status } = await closingFixture(
+    "Mon remboursement est bien arrivé, merci.",
+    "payment",
+  );
+  expect(await claim()).not.toBeNull();
+  await finish({ ...ack, intent: "refunded" }, cents);
+  expect(await status()).toBe(cents === 2500 ? "closed" : "open");
+});
+test("10 one supplier reservation and no client reply before verified receipt notification", async () => {
+  const { claim, finish, status, f } = await closingFixture("J’ai retrouvé mon colis !", "case");
+  expect((await claim())?.supplier?.ticketId).toBe("1234");
+  const a = { ...ack, intent: "found" as const };
+  expect(await finish(a)).toBe("notify");
+  expect(await finish(a)).toBeNull();
+  expect(await status()).toBe("open");
+  expect(await row(f)).toBeNull();
+  await finish(a, undefined, true);
+  const c = await f.t.run((ctx) => ctx.db.query("supplierCases").first());
+  expect(c?.state).toBe("closed");
+  expect(c?.nextCheck).toBeUndefined();
+  const r = await requireRow(f);
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id })).not.toBeNull();
+});
+test("10 no solicitation or data in localized copy, no silent acceptance", () => {
+  for (const lang of ["fr", "es", "de", "en", "it", "nl", "pt"] as const)
+    for (const intent of ["praise", "received", "solved", "found"] as const) {
+      expect(closingText(intent, lang)).not.toMatch(/\bavis\b|review|https?:|@/);
+    }
+  for (const body of [
+    "Merci mais mon colis manque",
+    "Thanks, but I still need help",
+    "OK pour 40 %",
+    "Merci de me rembourser",
+    "Vielen Dank, aber wie geht es weiter?",
+    "Gracias, quiero cambiarlo?",
+  ])
+    expect(eligible(ack, body)).toBe(false);
+});
+
+test("10 an actual new inbound reopens a silently resolved conversation and keeps its history", async () => {
+  const data = await closingFixture();
+  await data.claim();
+  await data.finish();
+  expect(await data.status()).toBe("closed");
+  const original = data.f;
+  await followReturn(data, "Je souhaite effectuer un retour.");
+  expect(await data.status()).toBe("open");
+  expect((await receipt(original))?.ticketVisible).toBe(false);
+  expect((await receipt(data.f))?.ticketVisible).toBe(true);
+  expect((await receipt(data.f))?.closure).toBeUndefined();
+  expect((await receipt(data.f))?.classification?.category).toBe("return_exchange");
+});
+test("10 outstanding payments stay visible for the team on a followup", async () => {
+  const { claim, finish, f } = await closingFixture("Merci, j’attends votre retour.", "pending");
+  await f.t.run(async (ctx) => {
+    const c = await ctx.db.query("refundCases").first(),
+      older = await ctx.db.query("automaticReplies").first();
+    if (!c || !older) throw Error();
+    await ctx.db.patch(older.receiptId, { ticketVisible: false });
+    await ctx.db.patch(c._id, { receiptId: older.receiptId, state: "review" });
+  });
+  await claim();
+  await finish({ ...ack, intent: "team", pending: true });
+  const list = await f.shop.client.query(api.refundCases.list, {
+    organizationId: f.shop.organizationId,
+  });
+  expect(list.items[0]?.receiptId).toBe(f.receiptId);
+  expect(list.items[0]?.approve).toBe(false);
+  expect((await receipt(f))?.humanReview?.requiresTeamAction).toBe(true);
+});
+test.each([
+  "thanks",
+  "found",
+] as const)("10 pending inquiry on %s and no retry on ambiguous write", async (intent) => {
+  const { claim, finish, status, f, args } = await closingFixture(
+    intent === "thanks" ? "Merci." : "Colis retrouvé",
+    "case",
+  );
+  await claim();
+  await finish({ ...ack, intent });
+  if (intent === "found") await f.t.mutation(internal.closures.expire, args);
+  expect(await claim()).toBeNull();
+  expect(await status()).toBe("open");
+  expect((await f.t.run((ctx) => ctx.db.query("supplierCases").first()))?.state).toBe("open");
+  expect(await row(f)).toBeNull();
+});
+test("10 a changed thread before dispatch vetoes the warm reply", async () => {
+  const { claim, finish, f, status } = await closingFixture("Je suis ravie, il est magnifique !");
+  await claim();
+  await finish({ ...ack, intent: "praise" });
+  const r = await requireRow(f);
+  await f.t.run(async (ctx) => {
+    const m = await ctx.db.query("supportMessages").first();
+    if (!m) throw Error();
+    await ctx.db.patch(m._id, { updatedAt: Date.now() });
+  });
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id })).toBeNull();
+  expect(await status()).toBe("open");
+  expect((await receipt(f))?.closure?.state).toBe("review");
 });

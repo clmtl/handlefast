@@ -96,23 +96,25 @@ export function AutomaticReplySettings({ shopId }: { shopId: Id<"shops"> }) {
               <h2 className="font-semibold">Réponses automatiques</h2>
               <p className="text-sm text-muted-foreground">
                 {active
-                  ? settings.identificationEnabled
-                    ? "Process 01 à 09 · Réponse après 15 min. Recherche de commande et récapitulatif par Gmail. L’équipe vérifie les changements d’adresse e-mail et les remboursements."
-                    : settings.claimsEnabled
-                      ? "Process 01 à 08 · Réponse après 15 min. Réclamations produits, relances à 6 h et 24 h et remplacements gratuits confirmés. Remboursements manuels."
-                      : settings.refundsEnabled
-                        ? "Process 01 à 07 · Réponse après 15 min. Les remboursements restent à valider et à effectuer par l’équipe. HandleFast confirme les opérations vérifiées dans Shopify."
-                        : settings.productsEnabled
-                          ? "Process 01 à 06 · Envoi après 15 min. Suivi, retours, incidents, modifications, dates de livraison et conseils avant achat. L’équipe vérifie les questions sensibles et les informations produit manquantes. Remboursements manuels."
-                          : settings.deadlinesEnabled
-                            ? "Process 01 à 05 · Réponse après 15 min. Livraison avant une date précise, suivi, retours, incidents et modifications. Relance Flowpallet après 6 h pour les urgences et modifications, 48 h ouvrées pour les enquêtes ordinaires. Annulation conditionnelle sur confirmation. Remboursements manuels."
-                            : settings.changesEnabled
-                              ? "Suivi, retours, incidents et demandes de modification ou d’annulation. Flowpallet reçoit les demandes vérifiées sans attendre. Une relance après 6 h pour les modifications et annulations, 48 h ouvrées pour les enquêtes. Réponse au client après 15 min. Remboursements manuels."
-                              : settings.incidentsEnabled
-                                ? "Suivi, retours et incidents de livraison · Envoi après 15 minutes. Flowpallet reçoit les demandes de vérification et une relance après 48 h ouvrées sans réponse. Remboursements et échanges restent manuels."
-                                : settings.returnsEnabled
-                                  ? "Suivi de commande et retours · Envoi 15 minutes après réception. Les échanges de taille, remboursements et avoirs sont à traiter par l’équipe."
-                                  : "Process 01 · Où est ma commande ? Les réponses couvertes partent 15 minutes après réception. Tu peux reprendre la main avant l’envoi."
+                  ? settings.closuresEnabled
+                    ? "Process 01 à 10 · Après 15 min, les remerciements simples sont clôturés sans réponse. Les actions en cours restent à traiter. Les changements d’adresse e-mail et les remboursements restent manuels."
+                    : settings.identificationEnabled
+                      ? "Process 01 à 09 · Réponse après 15 min. Recherche de commande et récapitulatif par Gmail. L’équipe vérifie les changements d’adresse e-mail et les remboursements."
+                      : settings.claimsEnabled
+                        ? "Process 01 à 08 · Réponse après 15 min. Réclamations produits, relances à 6 h et 24 h et remplacements gratuits confirmés. Remboursements manuels."
+                        : settings.refundsEnabled
+                          ? "Process 01 à 07 · Réponse après 15 min. Les remboursements restent à valider et à effectuer par l’équipe. HandleFast confirme les opérations vérifiées dans Shopify."
+                          : settings.productsEnabled
+                            ? "Process 01 à 06 · Envoi après 15 min. Suivi, retours, incidents, modifications, dates de livraison et conseils avant achat. L’équipe vérifie les questions sensibles et les informations produit manquantes. Remboursements manuels."
+                            : settings.deadlinesEnabled
+                              ? "Process 01 à 05 · Réponse après 15 min. Livraison avant une date précise, suivi, retours, incidents et modifications. Relance Flowpallet après 6 h pour les urgences et modifications, 48 h ouvrées pour les enquêtes ordinaires. Annulation conditionnelle sur confirmation. Remboursements manuels."
+                              : settings.changesEnabled
+                                ? "Suivi, retours, incidents et demandes de modification ou d’annulation. Flowpallet reçoit les demandes vérifiées sans attendre. Une relance après 6 h pour les modifications et annulations, 48 h ouvrées pour les enquêtes. Réponse au client après 15 min. Remboursements manuels."
+                                : settings.incidentsEnabled
+                                  ? "Suivi, retours et incidents de livraison · Envoi après 15 minutes. Flowpallet reçoit les demandes de vérification et une relance après 48 h ouvrées sans réponse. Remboursements et échanges restent manuels."
+                                  : settings.returnsEnabled
+                                    ? "Suivi de commande et retours · Envoi 15 minutes après réception. Les échanges de taille, remboursements et avoirs sont à traiter par l’équipe."
+                                    : "Process 01 · Où est ma commande ? Les réponses couvertes partent 15 minutes après réception. Tu peux reprendre la main avant l’envoi."
                   : !hasRules
                     ? "Aucune règle validée. Les réponses restent manuelles. Le délai de 15 minutes s’appliquera uniquement aux demandes couvertes par une règle active."
                     : "L’équipe doit valider chaque réponse avant l’envoi."}
@@ -179,13 +181,21 @@ export function AutomaticReplyPanel({
       className="mt-4 rounded-lg border border-blue-600 bg-blue-50/30 p-4"
       aria-label="Réponse automatique"
     >
-      <h3 className="font-semibold">{reply.manual ? "Réponse validée" : "Réponse automatique"}</h3>
+      <h3 className="font-semibold">
+        {reply.reason === "closure_check"
+          ? "Vérification de fin de conversation"
+          : reply.manual
+            ? "Réponse validée"
+            : "Réponse automatique"}
+      </h3>
       <p role="status" className="mt-2 text-sm">
-        {autoReplyStatuses[reply.status]}
+        {reply.reason === "closure_check"
+          ? "Clôture uniquement si tout est réglé"
+          : autoReplyStatuses[reply.status]}
         {reply.scheduledAt ? (
           <>
             {" "}
-            · Envoi prévu à{" "}
+            · {reply.reason === "closure_check" ? "Vérification prévue à" : "Envoi prévu à"}{" "}
             <time dateTime={new Date(reply.scheduledAt).toISOString()}>
               {new Date(reply.scheduledAt).toLocaleTimeString("fr-FR")}
             </time>

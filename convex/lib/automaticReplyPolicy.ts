@@ -93,6 +93,7 @@ export const emailPayload = v.object({
 export type EmailPayload = Infer<typeof emailPayload>;
 export const emailSendProvider = v.union(v.literal("resend"), v.literal("ses"), v.literal("gmail"));
 export const automaticReplyFields = {
+  closure: v.optional(v.boolean()),
   identification: v.optional(inquiryMarker),
   claim: v.optional(marker),
   refund: v.optional(refundMarker),

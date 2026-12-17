@@ -75,6 +75,25 @@ export const receiptFields = {
       sentMessageId: v.optional(v.string()),
     }),
   ),
+  closure: v.optional(
+    v.object({
+      state: v.union(
+        v.literal("scheduled"),
+        v.literal("checking"),
+        v.literal("notifying"),
+        v.literal("review"),
+        v.literal("ready"),
+        v.literal("done"),
+        v.literal("waiting"),
+        v.literal("pending"),
+      ),
+      token: v.string(),
+      due: v.number(),
+      key: v.optional(v.string()),
+      supplier: v.optional(v.id("supplierCases")),
+      checkedAt: v.optional(v.number()),
+    }),
+  ),
   classificationJob: v.optional(
     v.object({
       token: v.string(),

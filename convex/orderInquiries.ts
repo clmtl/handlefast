@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 import { internalMutation, mutation, query } from "./_generated/server";
 import { hasShopAccess, requireInboxScope, requireShopMembership } from "./lib/authorization";
 import { AUTO_REPLY_WINDOW, signSupportReply, validMessageId } from "./lib/automaticReplyPolicy";
+import { visibleTask } from "./lib/closureDesk";
 import { renderLookup } from "./lib/identificationCopy";
 import { decide } from "./lib/identificationDecision";
 import { lookupContext, snapshot, stopInquiry } from "./lib/identificationDesk";
@@ -214,7 +215,7 @@ export const list = query({
         .take(50);
       for (const c of inquiries) {
         if (!hasShopAccess(membership, c.shopId)) continue;
-        const r = await ctx.db.get(c.receiptId);
+        const r = await visibleTask(ctx, c);
         if (
           !r ||
           r.expiresAt <= Date.now() ||
@@ -242,12 +243,13 @@ export const list = query({
           id: c._id,
           shop: shop.name,
           shopId: c.shopId,
-          receiptId: c.receiptId,
+          receiptId: r._id,
           at: c.updatedAt,
           state,
           note: c.note,
           url,
           canConfirm: !!(
+            r._id === c.receiptId &&
             membership.role !== "viewer" &&
             url &&
             c.correction &&
@@ -256,7 +258,10 @@ export const list = query({
             !c.approvedBy &&
             !r.humanReview?.updatedBy
           ),
-          canStop: membership.role !== "viewer" && ["new", "scheduled", "ready"].includes(state),
+          canStop:
+            r._id === c.receiptId &&
+            membership.role !== "viewer" &&
+            ["new", "scheduled", "ready"].includes(state),
         });
       }
     }
