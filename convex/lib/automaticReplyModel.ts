@@ -23,6 +23,9 @@ export async function planAutomaticReply(
       prompt,
       schema: z.object({
         intent: z.string().max(80),
+        originQuestion: z.enum(["none", "shipping", "quality"]),
+        mentionPolicy: z.boolean(),
+        suppliedEmail: z.boolean(),
         requiresAction: z.boolean(),
         confidence: z.number().min(0).max(1),
         customerLocale: z.string().max(64).nullable(),

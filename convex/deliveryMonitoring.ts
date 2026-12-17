@@ -343,7 +343,7 @@ export const list = query({
             ? deliveryUpdateEmail(
                 rowLanguage,
                 row.orderName,
-                supportSignature(shop),
+                supportSignature(shop, rowLanguage),
                 row.deliveryStage === "midpoint",
                 update.trackingLinks,
                 update.outForDelivery,
@@ -351,7 +351,11 @@ export const list = query({
             : policy?.trackingUpdates
               ? ""
               : rowLanguage
-                ? delayEmail(rowLanguage, row.orderName, shop ? supportSignature(shop) : "").text
+                ? delayEmail(
+                    rowLanguage,
+                    row.orderName,
+                    shop ? supportSignature(shop, rowLanguage) : "",
+                  ).text
                 : ""),
         canApprove:
           canSend &&
@@ -500,12 +504,12 @@ async function evaluateNotice(
       ? deliveryUpdateEmail(
           language,
           order.name,
-          supportSignature(shop),
+          supportSignature(shop, language),
           row.deliveryStage === "midpoint",
           info.trackingLinks,
           info.outForDelivery,
         )
-      : delayEmail(language, order.name, supportSignature(shop));
+      : delayEmail(language, order.name, supportSignature(shop, language));
     await queueNotice(ctx, row, policy, order, route, shop, info.contextKey, from, mail);
   }
 }
@@ -640,7 +644,8 @@ export const approve = mutation({
       !from ||
       !info.language ||
       info.order.email !== to ||
-      delayEmail(info.language, info.order.name, supportSignature(info.shop)).text !== text
+      delayEmail(info.language, info.order.name, supportSignature(info.shop, info.language))
+        .text !== text
     )
       throw new ConvexError("NotificationChanged");
     await queueNotice(
@@ -652,7 +657,7 @@ export const approve = mutation({
       info.shop,
       info.contextKey,
       from,
-      delayEmail(info.language, info.order.name, supportSignature(info.shop)),
+      delayEmail(info.language, info.order.name, supportSignature(info.shop, info.language)),
       profile._id,
     );
     return null;

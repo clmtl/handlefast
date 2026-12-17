@@ -5,7 +5,7 @@ import { env, type MutationCtx, type QueryCtx } from "../_generated/server";
 import { signSupportReply, supportSignature, validMailbox } from "./automaticReplyPolicy";
 import { DAY, NOTICE_WINDOW } from "./deliveryPolicy";
 import { replyAlias } from "./inboundEmailRoutes";
-import { carrierTrackingUrl, containsPrivateOrderLink } from "./savDelivery";
+import { containsPrivateOrderLink, hasDirectTrackingLink } from "./savDelivery";
 import { shopSender } from "./shopSender";
 import { shipmentTrackingUrl } from "./storefrontTrackingShops";
 import { trackingScenarioFor } from "./trackingScenario";
@@ -141,9 +141,9 @@ export async function inspectTrackingNotice(
     return null;
   const template = config.template.trim();
   if (!template) return null;
-  const signature = supportSignature(shop);
-  const statusUrl =
-    shipmentTrackingUrl(connection.domain, shipment.number) ?? carrierTrackingUrl(shipment.number);
+  const signature = supportSignature(shop, order.customerLocale);
+  const statusUrl = shipmentTrackingUrl(connection.domain, shipment.number);
+  if (!statusUrl) return null;
   const contextKey = JSON.stringify([
     order.name,
     order.email,
@@ -200,6 +200,7 @@ export async function saveTrackingNoticeDraft(
     !info.order.email ||
     subject.length > 160 ||
     text.length > 4500 ||
+    hasDirectTrackingLink(`${subject} ${text}`) ||
     containsPrivateOrderLink(subject) ||
     containsPrivateOrderLink(text)
   )

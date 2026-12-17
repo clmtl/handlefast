@@ -23,15 +23,17 @@ import {
 import { emailOrderReferences } from "./lib/commerceModel";
 import { currentClassification } from "./lib/emailReceiptValidators";
 import { replyTarget, sendClaim } from "./lib/gmailApi";
-import { humanReviewContext } from "./lib/humanReviewContext";
+import { confirmedChinaDispatch, humanReviewContext } from "./lib/humanReviewContext";
 import { storedReviewStatus } from "./lib/humanReviewPolicy";
 import { replyAlias } from "./lib/inboundEmailRoutes";
 import { manualReplyTarget } from "./lib/manualReply";
-import { carrierTrackingUrl, containsPrivateOrderLink } from "./lib/savDelivery";
+import { savLanguage, serviceSignature } from "./lib/savCopy";
+import { containsPrivateOrderLink, hasDirectTrackingLink } from "./lib/savDelivery";
+import { requiresSavApproval } from "./lib/savGate";
 import { AUTO_REPLY_DELAY, PROCESS_VERSION } from "./lib/savProcess";
-import { normalizeCustomerLocale, supportedEmailLanguage } from "./lib/shopLanguage";
+import { shopifyContactAddress } from "./lib/shopifyContact";
+import { normalizeCustomerLocale } from "./lib/shopLanguage";
 import { gmailConnection, shopSender } from "./lib/shopSender";
-import { shipmentTrackingUrl } from "./lib/storefrontTrackingShops";
 import {
   attribute,
   attribution,
@@ -39,11 +41,10 @@ import {
   recordTicketActivity,
   replyActor,
 } from "./lib/ticketActivity";
-import { cachedOrderContext } from "./orderContext";
 import { markTicketAnswered } from "./savTickets";
 
 async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision: number) {
-  if (env.REQUIRE_EMAIL_APPROVAL === "true") return { blocked: "approval_required" } as const;
+  if (requiresSavApproval()) return { blocked: "approval_required" } as const;
   if (
     receipt.source !== undefined ||
     receipt.proactiveNoticeId ||
@@ -77,6 +78,11 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     return { blocked: "reception_disabled" } as const;
   const from = await shopSender(ctx, shop);
   if (!env.OPENAI_API_KEY || !from) return { blocked: "provider_unavailable" } as const;
+  if (env.REQUIRE_EMAIL_APPROVAL === "true" || env.SAV_GMAIL_PROCESS_VERSION) {
+    const gmail = await gmailConnection(ctx, receipt.shopId);
+    if (!gmail || gmail.sendProblem || from !== gmail.mailbox || !from.endsWith("@gmail.com"))
+      return { blocked: "provider_unavailable" } as const;
+  }
   const classification = currentClassification(receipt.classification);
   if (
     classification?.source !== "ai" ||
@@ -109,7 +115,18 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     suppressAutoResponse(message.headers)
   )
     return { blocked: "automatic_or_invalid_message" } as const;
-  const sender = message.from.address.toLowerCase();
+  const contact = shopifyContactAddress(message);
+  const authentication =
+    message.headers.find((h) => h.name === "authentication-results")?.value.trim() ?? "";
+  if (
+    contact &&
+    (!/^(?:mx\.google\.com|amazonses\.com);/i.test(authentication) ||
+      !/\bdkim=pass\b[^;]*header\.i=@(?:[\w-]+\.)*shopify\.com(?=[;\s]|$)/i.test(authentication))
+  )
+    return { blocked: "unsafe_recipient" } as const;
+  if (!contact && message.from.address.toLowerCase() === "mailer@shopify.com")
+    return { blocked: "unsafe_recipient" } as const;
+  const sender = contact ?? message.from.address.toLowerCase();
   if (
     sender === route.address ||
     sender === from ||
@@ -127,6 +144,19 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     .first();
   if (latest?._id !== message._id) return { blocked: "newer_message" } as const;
   const context = await humanReviewContext(ctx, receipt);
+  if (context.deadlineExceeded) {
+    if (["order_status", "order_confirmation"].includes(classification.category))
+      await ctx.db.patch(receipt._id, {
+        classification: {
+          ...classification,
+          category: "delivery_issue",
+          reason: "Délai de 15 jours ouvrés dépassé.",
+          needsReview: true,
+        },
+        classificationUpdatedAt: Date.now(),
+      });
+    return { blocked: "delivery_overdue" } as const;
+  }
   if (context.orderSyncedAt !== null && context.orderSyncedAt < Date.now() - 24 * 3600_000)
     return { blocked: "stale_order" } as const;
   if (
@@ -142,7 +172,7 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     )
   )
     return { blocked: "incomplete_context" } as const;
-  return { blocked: null, from, shop, route, message, classification, context };
+  return { blocked: null, from, shop, route, message, sender, classification, context };
 }
 
 export async function routeSupportReply(
@@ -281,9 +311,10 @@ export const approveManual = mutation({
       .order("desc")
       .first();
     const target = await manualReplyTarget(ctx, receipt);
-    const signature = supportSignature(shop);
+    const signature = supportSignature(shop, receipt.humanReview?.draftLocale);
     const body = signSupportReply(text, signature);
-    if (containsPrivateOrderLink(body)) throw new ConvexError("PrivateOrderLink");
+    if (containsPrivateOrderLink(body) || hasDirectTrackingLink(body))
+      throw new ConvexError("PrivateOrderLink");
     if (!target || !body || body.length > 6000 || target.to !== to || target.from !== from)
       throw new ConvexError("ManualReplyUnavailable");
     if (shop.supportSignatureName && body !== text.trim())
@@ -479,13 +510,14 @@ export const prepared = internalMutation({
       await stop(ctx, row, "context_changed");
       return null;
     }
-    const cached = await cachedOrderContext(ctx, receipt, info.message),
+    const cached = info.context.cached,
       order = cached?.identityMatches ? cached.selected : null;
     const preparing = Boolean(order && info.context.preparingOrder);
     if (
       order &&
       ((info.context.warnings.includes("stale_tracking") && !preparing) ||
-        order.syncedAt < Date.now() - 24 * 3600_000 ||
+        order.financialStatus !== "PAID" ||
+        Number(order.refunded) !== 0 ||
         order.cancelled)
     ) {
       await stop(ctx, row, "tracking_unavailable");
@@ -497,20 +529,46 @@ export const prepared = internalMutation({
         : plan.customerLocale === null
           ? info.context.customerLocale
           : normalizeCustomerLocale(plan.customerLocale);
-    const language = supportedEmailLanguage(locale);
+    const language = savLanguage(locale);
     if (!language) {
       await stop(ctx, row, "human_required");
       return null;
     }
     const shipments = cached?.shipments.filter((shipment) => shipment.active) ?? [];
-    const trackingUrls =
-      order && cached
-        ? shipments.map(
-            (shipment) =>
-              shipmentTrackingUrl(cached.domain, shipment.number) ??
-              carrierTrackingUrl(shipment.number),
-          )
-        : [];
+    const shipment = shipments[0];
+    const trackingUrls = info.context.trackingUrls.filter((url): url is string => Boolean(url));
+    const reported = info.context.reportedNumber;
+    const refs = emailOrderReferences(info.message);
+    if (
+      !cached ||
+      (shopifyContactAddress(info.message) &&
+        order &&
+        !["tracking", "reference"].includes(cached.matchedBy ?? "")) ||
+      cached.mode === "manual" ||
+      refs.length > 1 ||
+      (!order && (cached.limited || cached.candidates.length > 1)) ||
+      (reported && reported !== shipment?.number.toUpperCase()) ||
+      (order &&
+        !preparing &&
+        (shipments.length !== 1 ||
+          trackingUrls.length !== 1 ||
+          order.fulfillmentStatus !== "FULFILLED"))
+    ) {
+      await stop(ctx, row, "tracking_unavailable");
+      return null;
+    }
+    const contact = shopifyContactAddress(info.message)
+      ? info.message.replyTo[0]
+      : info.message.from;
+    const firstName = contact.name?.trim().split(/\s+/)[0];
+    const original = (info.message.text ?? info.message.snippet ?? "").split(
+      /(?:\n>|-----|On .+ wrote:|Le .+ écrit\s?:)/i,
+    )[0];
+    const explicitChina =
+      /\b(chine|china|cina|chinezen|chines[ae]?|chinois[e]?|chinesisch\w*)\b/i.test(
+        `${original} ${info.message.subject ?? ""}`,
+      );
+    const confirmedOrigin = Boolean(shipment && confirmedChinaDispatch(shipment));
     const text = renderAutomaticReply(
       plan,
       language,
@@ -521,11 +579,25 @@ export const prepared = internalMutation({
         statuses: shipments.map((shipment) => shipment.status),
         preparing,
         missingOrder: !order,
-        hasReference: emailOrderReferences(info.message).length > 0,
+        hasReference: refs.length > 0,
+        hasEmail: /\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/i.test(original),
+        firstContact: info.context.firstContact,
+        firstName:
+          firstName &&
+          order?.recipientName?.toLowerCase().split(" ").includes(firstName.toLowerCase())
+            ? firstName
+            : undefined,
+        explicitChina,
+        confirmedOrigin,
+        domain: cached.domain,
+        number: shipment?.number,
+        local: Boolean(shipment?.milestones?.localCourier),
+        deliveredAt: shipment?.milestones?.delivered ?? shipment?.eventAt,
+        timezone: info.context.timezone,
       },
-      supportSignature(info.shop),
+      serviceSignature(info.shop, language),
     );
-    if (!text) {
+    if (!text || hasDirectTrackingLink(text)) {
       await stop(ctx, row, "human_required");
       return null;
     }
@@ -540,7 +612,7 @@ export const prepared = internalMutation({
     const replyAddress = replyAlias(info.route, "reply", row.replyToken);
     const payload = {
       from: info.from,
-      to: [info.message.from.address],
+      to: [info.sender],
       reply_to: replyAddress,
       subject: `Re: ${(info.message.subject ?? "Votre demande")
         .replace(/[\r\n]/g, " ")
@@ -624,6 +696,10 @@ export const claimSend = internalMutation({
       await stop(ctx, row, "delivery_unknown");
       return null;
     }
+    if (hasDirectTrackingLink(row.payload.text) || hasDirectTrackingLink(row.payload.subject)) {
+      await stop(ctx, row, "unsafe_link");
+      return null;
+    }
     if (row.approvedBy) {
       const target = await manualReplyTarget(ctx, receipt);
       if (
@@ -641,7 +717,7 @@ export const claimSend = internalMutation({
         info.blocked !== null ||
         info.context.contextKey !== row.contextKey ||
         info.from !== row.payload.from ||
-        info.message.from.address !== row.payload.to[0] ||
+        info.sender !== row.payload.to[0] ||
         info.message.conversationId !== row.conversationId
       ) {
         await stop(ctx, row, info.blocked ?? "context_or_deadline_changed");
