@@ -1,7 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { cleanDescription, type Product, productLinks, readProduct } from "./productCatalog";
 import { productCopy } from "./productCopy";
-import { checkAnswer } from "./productPlanner";
+import { checkAnswer, supplierFallback } from "./productPlanner";
 import { sensitiveProduct } from "./productPolicy";
 
 const domain = "8vvazz-uj.myshopify.com";
@@ -131,3 +131,9 @@ test.each([
   "certificazione",
   "allergies",
 ])("06 sensitive %s", (text) => expect(sensitiveProduct(text)).toBe(true));
+
+test("06 internal supplier question respects mass vs dimensions", () => {
+  expect(supplierFallback("dimensions", "Quel est le poids en grammes ?")).toContain("weight");
+  expect(supplierFallback("dimensions", "Dimensions intérieures ?")).toContain("internal");
+  expect(supplierFallback("origin", "made in China?")).toContain("manufacture");
+});
