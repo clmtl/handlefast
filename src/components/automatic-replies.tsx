@@ -96,7 +96,9 @@ export function AutomaticReplySettings({ shopId }: { shopId: Id<"shops"> }) {
               <h2 className="font-semibold">Réponses automatiques</h2>
               <p className="text-sm text-muted-foreground">
                 {active
-                  ? "Process 01 · Où est ma commande ? Les réponses couvertes partent 15 minutes après réception. Tu peux reprendre la main avant l’envoi."
+                  ? settings.returnsEnabled
+                    ? "Suivi de commande et retours · Envoi 15 minutes après réception. Les échanges de taille, remboursements et avoirs sont à traiter par l’équipe."
+                    : "Process 01 · Où est ma commande ? Les réponses couvertes partent 15 minutes après réception. Tu peux reprendre la main avant l’envoi."
                   : !hasRules
                     ? "Aucune règle validée. Les réponses restent manuelles. Le délai de 15 minutes s’appliquera uniquement aux demandes couvertes par une règle active."
                     : "L’équipe doit valider chaque réponse avant l’envoi."}
@@ -121,7 +123,11 @@ export function AutomaticReplySettings({ shopId }: { shopId: Id<"shops"> }) {
                 }
               }}
             >
-              {enabled ? "Mettre en pause" : "Activer le process de suivi"}
+              {enabled
+                ? "Mettre en pause"
+                : settings.returnsEnabled
+                  ? "Activer le suivi et les retours"
+                  : "Activer le process de suivi"}
             </Button>
           )}
           {failed && <p role="alert">Impossible de modifier le mode d’envoi.</p>}

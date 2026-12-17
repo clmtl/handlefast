@@ -1,0 +1,268 @@
+import { type Infer, v } from "convex/values";
+import type { Doc } from "../_generated/dataModel";
+import { trackingUpdateShop } from "./storefrontTrackingShops";
+
+export const returnQuote = v.object({
+  cents: v.number(),
+  grams: v.number(),
+  updatedAt: v.number(),
+});
+export const returnStep = v.object({
+  orderId: v.id("shopifyOrders"),
+  firstAt: v.number(),
+  notifiedAt: v.optional(v.number()),
+  offer: v.optional(v.number()),
+  cents: v.number(),
+  action: v.union(
+    v.literal("offer"),
+    v.literal("instructions"),
+    v.literal("credit"),
+    v.literal("accepted"),
+  ),
+});
+export type ReturnStep = Infer<typeof returnStep>;
+export type ReturnQuote = Infer<typeof returnQuote>;
+
+export const returnRules = [
+  [
+    "return_options",
+    "Première question sur les possibilités de retour d’un article conforme, sans décision de se rétracter.",
+  ],
+  [
+    "return_request",
+    "Première décision claire de renvoyer un article conforme par convenance. Fournir les instructions avec une alternative facultative.",
+  ],
+  [
+    "return_address",
+    "Demande d’adresse ou procédure, rétractation formelle, refus de toute offre ou volonté ferme de renvoyer. Instructions seules.",
+  ],
+  [
+    "return_decline",
+    "Refus clair de la dernière offre seule, sans acceptation ni demande de procédure. Le serveur fixe le palier.",
+  ],
+  [
+    "return_accept",
+    "Accord sans condition pour garder le produit au dernier pourcentage effectivement proposé. Accuser réception uniquement, traitement par l’équipe.",
+  ],
+] as const;
+export const returnInstructions = `Pour return_exchange uniquement, utilise les intentions return_* ci-dessous. Un retour simple par convenance, la notification de rétractation, le refus d'une offre et la confirmation de son acceptation ne demandent aucune action du modèle (requiresAction=false). Ne choisis jamais le pourcentage. Le champ lastReturnOffer est la seule preuve d'offre. "Non merci" après une offre signifie return_decline. Si le client exige le renvoi, l'adresse, le remboursement intégral contre retour ou refuse toutes les offres, choisir return_address. Si la demande initiale est claire (je veux renvoyer le produit), choisir return_request, même sans mot juridique. Pour une simple question de conditions, choisir return_options. Toute demande d’échange, de nouvelle taille, de défaut, de mauvaise référence, de litige, de frais contestés, de remboursement à effectuer, de retour déjà envoyé, d’exception, de réception contestée, de produit personnalisé, tout doute ou demande mixte impose handoff et requiresAction=true. Ne jamais interpréter une citation comme une nouvelle demande.`;
+
+// Secondary veto independent of either model. Use the customer-authored part, never the quoted offer.
+export function returnRisk(input: string) {
+  const s = input
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replaceAll("ß", "ss")
+    .replace(/cambio de opinion/g, "");
+  return /\b(echang\w*|exchange\w*|swap|umtausch\w*|tausch\w*|wechsel\w*|cambi(?:o|ar|arlo|arla|en)|cambios?|sustituir|reemplaz\w*|sostitu\w*|cambiare|cambiarlo|vervang\w*|otra talla|taille|tallas?|sizes?|grosse\w*|groesse\w*|too (?:big|small)|zu (?:klein|gross)|troppo|taglia|troca\w*|ruilen|maat|def\w*(?:ect|aut|ekt)\w*|abim\w*|cass\w*|endommag\w*|danad\w*|rot[oa]|beschadigt\w*|kaputt|broken|damaged|wrong|incorrect\w*|manquant\w*|falsch\w*|personaliz\w*|personnalis\w*|dgccrf|consumo|signalconso|chargeback|paypal|litig\w*|plainte|avocat|abogado|anwalt|arnaque|scam|fraud\w*|estafa|betrug|unacceptable|inacceptable|inaceptable|inakzeptabel|reclamation|denuncia\w*|verbraucherschutz|injur\w*|dangereux)\b/i.test(
+    s,
+  );
+}
+
+const DAY = 86400000;
+function calendarDay(at: number, timezone: string) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: timezone,
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  }).formatToParts(at);
+  const get = (part: string) => Number(parts.find((p) => p.type === part)?.value);
+  return Date.UTC(get("year"), get("month") - 1, get("day")) / DAY;
+}
+
+// Carrier public retail rates, EUR cents. Show conditional bands, never a guaranteed charge.
+// https://www.laposte.fr/tarifs-postaux-colis (zone C)
+// https://www.correos.es/es/es/tarifas (Paq Standard Internacional, AS-OC 1)
+// https://www.dhl.de/de/privatkunden/pakete-versenden/weltweit-versenden/land/china-volksrepublik.html
+export function postage(country: string, zip: string, grams: number, at: number) {
+  if (!Number.isSafeInteger(grams) || grams < 0 || grams > 5000) return null;
+  const year = new Date(at).getUTCFullYear();
+  if (year < 2026 || year > 2027) return null;
+  if (!/^\d{5}$/.test(zip)) return null;
+  if (country === "ES" && !/^(35|38|51|52)/.test(zip))
+    return bands("Correos Paq Standard (2026)", grams, [
+      [1, 4491],
+      [2, 5567],
+      [3, 6643],
+      [4, 7719],
+      [5, 8795],
+    ]);
+  if (country === "FR" && !/^9[78]/.test(zip))
+    return bands(
+      "Colissimo",
+      grams,
+      year === 2027
+        ? [
+            [0.5, 3709],
+            [1, 4129],
+            [2, 5689],
+            [5, 8299],
+          ]
+        : [
+            [0.5, 3519],
+            [1, 3919],
+            [2, 5399],
+            [5, 7869],
+          ],
+    );
+  if (country === "DE")
+    return bands("DHL Paket Online (2026)", grams, [
+      [2, 2549],
+      [5, 4599],
+    ]);
+  return null;
+}
+function bands(carrier: string, grams: number, prices: number[][]) {
+  const i = prices.findIndex(([kg]) => grams <= kg * 1000);
+  // Where Shopify has no weight give the actual tariff ladder rather than guessing a weight.
+  return { carrier, prices: grams ? prices.slice(i, i + 2) : prices };
+}
+type ReturnInput = {
+  intent: string;
+  at: number;
+  delivered: number;
+  now: number;
+  domain: string;
+  timezone: string;
+  holidays?: string[];
+  previous?: ReturnStep;
+  order: Doc<"shopifyOrders">;
+  quote: ReturnQuote;
+  body: string;
+};
+export function decideReturn({
+  intent,
+  at,
+  delivered,
+  now,
+  domain,
+  timezone,
+  holidays = [],
+  previous,
+  order,
+  quote,
+  body,
+}: ReturnInput) {
+  const store = trackingUpdateShop(domain);
+  if (
+    !store ||
+    !returnRules.some(([id]) => id === intent) ||
+    returnRisk(body) ||
+    !order.destination ||
+    !delivered ||
+    delivered < order.placedAt ||
+    delivered > at ||
+    at > now ||
+    order.currency !== "EUR" ||
+    order.items.length !== 1 ||
+    order.items[0].quantity !== 1 ||
+    order.detailsTruncated ||
+    /personnalis|personaliz|personalisiert|custom[ -]?made|sur mesure|gravure|gravado/i.test(
+      `${order.items[0].title} ${order.items[0].variant}`,
+    ) ||
+    quote.updatedAt !== order.sourceUpdatedAt ||
+    !Number.isSafeInteger(quote.cents) ||
+    quote.cents < 5 ||
+    quote.cents > Math.round(Number(order.total) * 100) ||
+    (previous &&
+      (previous.orderId !== order._id ||
+        previous.cents !== quote.cents ||
+        previous.action !== "offer" ||
+        previous.firstAt > at))
+  )
+    return null;
+  const firstAt = previous?.firstAt ?? at;
+  const notifiedAt =
+    previous?.notifiedAt ??
+    (["return_request", "return_address"].includes(intent) ? at : undefined);
+  const age = calendarDay(notifiedAt ?? at, timezone) - calendarDay(delivered, timezone);
+  if (age < 0 || age > 30 || firstAt < delivered) return null;
+  // Preserve older Spanish returns and more favourable commercial terms. Never reject a late claim.
+  const old = order.placedAt < Date.UTC(2026, 11, 17, 15, 30);
+  if (
+    old &&
+    (!["8vvazz-uj", "1k6cdz-v0", "r6nfea-iv"].includes(domain.split(".")[0]) ||
+      (age > 14 && store.locale !== "fr"))
+  )
+    return null;
+  if (previous && calendarDay(at, timezone) - calendarDay(firstAt, timezone) > 14) return null;
+  const base = { orderId: order._id, firstAt, notifiedAt, cents: quote.cents };
+  let step: ReturnStep;
+  if (intent === "return_accept") {
+    if (!previous?.offer || !agrees(body, previous.offer)) return null;
+    step = { ...base, action: "accepted", offer: previous.offer };
+  } else if (age > 14) {
+    // Extended legal deadlines (weekends, local holidays, previous enquiries) need review.
+    let end = calendarDay(delivered, timezone) + 14;
+    while (end <= calendarDay(at, timezone)) {
+      const d = new Date(end * DAY);
+      if (d.getUTCDay() % 6 !== 0 && !holidays.includes(d.toISOString().slice(0, 10))) break;
+      end++;
+    }
+    if (
+      calendarDay(at, timezone) <= end ||
+      previous ||
+      !["return_options", "return_request", "return_address"].includes(intent)
+    )
+      return null;
+    step = { ...base, action: "credit" };
+  } else if (intent === "return_address" || (previous && intent === "return_request")) {
+    step = { ...base, action: "instructions" };
+  } else if (intent === "return_decline") {
+    if (
+      !previous?.offer ||
+      ![20, 40, 60].includes(previous.offer) ||
+      !declines(body, previous.offer)
+    )
+      return null;
+    step =
+      previous.offer === 60
+        ? { ...base, action: "instructions", notifiedAt: notifiedAt ?? at }
+        : { ...base, action: "offer", offer: previous.offer + 20 };
+  } else {
+    if (previous) return null;
+    step = { ...base, action: "offer", offer: 20 };
+  }
+  const rate = postage(order.destination.country, order.destination.zip, quote.grams, now);
+  if (!rate && step.action !== "accepted") return null;
+  return {
+    step,
+    rate,
+    instructions:
+      step.action === "instructions" || step.action === "credit" || intent === "return_request",
+    country: order.destination.country,
+  };
+}
+function declines(body: string, offer: number) {
+  const clean = body
+    .toLowerCase()
+    .replace(/[’]/g, "'")
+    .replace(
+      /n'accepte pas|no (?:lo )?acepto|do not accept|don't accept|nicht (?:akzeptieren|einverstanden)/g,
+      "non",
+    );
+  return (
+    [...body.matchAll(/(\d+(?:[.,]\d+)?)\s*%/g)].every((m) => Number(m[1]) === offer) &&
+    /\b(non|refus\w*|no|nein|lehne|nicht|rechazo|insuficiente|insuffisant|decline|reject|trop peu|zu wenig|too low|wenig|peu|poco|faible|niedrig|accepterai pas|pas assez|pas d'accord|bajo|insufficient)\b/iu.test(
+      clean,
+    ) &&
+    !/\b(accepte|acepto|accept|akzeptiere|einverstanden|oui|ja|yes|adresse|direcci[oó]n|anschrift|address|int[eé]gral|completo|full)\b|\bsí(?!\p{L})|[?€]/iu.test(
+      clean,
+    )
+  );
+}
+function agrees(body: string, offer: number) {
+  const percents = [...body.matchAll(/(\d+(?:[.,]\d+)?)\s*%/g)];
+  return (
+    percents.every((m) => Number(m[1]) === offer) &&
+    /\b(accepte|accord|acepto|aceptamos|acuerdo|akzeptiere|einverstanden|nehme.+an|accept|yes|oui|ja|ok)\b|\bsí(?!\p{L})/iu.test(
+      body,
+    ) &&
+    !/\b(pas|refuse|jamais|si|mais|wenn|aber|nicht|nein|no|never|not|but|if|pero|salvo|seulement|uniquement)\b|\?/iu.test(
+      body,
+    )
+  );
+}
+export type ReturnDecision = NonNullable<ReturnType<typeof decideReturn>>;
