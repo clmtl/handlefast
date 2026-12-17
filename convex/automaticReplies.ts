@@ -647,6 +647,8 @@ export async function routeSupportReply(
         return;
       }
     }
+    // Keep the routing decision for reporting even if an agent later answers.
+    await ctx.db.patch(receiptId, { automationBlock: info.blocked ?? "cooldown_or_deadline" });
   }
   await ensureHumanReview(ctx, receiptId);
 }
