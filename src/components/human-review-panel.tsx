@@ -9,6 +9,7 @@ import { signSupportReply } from "../../convex/lib/automaticReplyPolicy";
 import { REVIEW_VERSION, reviewWarnings } from "../../convex/lib/humanReviewPolicy";
 import { containsPrivateOrderLink } from "../../convex/lib/savDelivery";
 import { AttributionBadge } from "./attribution-badge";
+import { ProductKnowledge } from "./product-knowledge";
 import { Button } from "./ui/button";
 
 export function HumanReviewPanel({
@@ -89,6 +90,7 @@ export function HumanReviewPanel({
 
   return (
     <div className="space-y-3">
+      <ProductKnowledge key={receiptId} receiptId={receiptId} />
       {(!settled || (canManage && sendTarget)) && (
         <section
           aria-labelledby={titleId}

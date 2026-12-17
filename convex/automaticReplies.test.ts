@@ -2441,3 +2441,147 @@ test("05: uncertainty after a conditional write never causes a retry", async () 
   expect((await f.t.run((ctx) => ctx.db.get(caseId)))?.state).toBe("review");
   expect((await requireRow(f)).change).toBeUndefined();
 });
+
+async function productFixture(
+  mode: "ready" | "old" | "safety" | "supplier" | "changed" | "manual",
+) {
+  const f = await fixture({
+    text:
+      mode === "safety"
+        ? "Cette gigoteuse est-elle certifiée ?"
+        : "La doublure est-elle en flanelle ?",
+  });
+  googleMock();
+  const gmail = await link(f);
+  vi.stubEnv("REQUIRE_EMAIL_APPROVAL", "true");
+  vi.stubEnv("SAV_GMAIL_PROCESS_VERSION", String(PROCESS_VERSION));
+  vi.stubEnv("FLOWPALLET_SAV", "test");
+  const now = Date.now(),
+    domain = "8vvazz-uj.myshopify.com";
+  await f.t.run(async (ctx) => {
+    const settings = await ctx.db.query("shopSettings").first();
+    if (!settings) throw Error("Settings");
+    await ctx.db.patch(settings._id, {
+      incidentsActivatedAt: now - 1,
+      changesActivatedAt: now - 1,
+      deadlinesActivatedAt: now - 1,
+      productsActivatedAt: mode === "old" ? now + 1 : now - 1,
+    });
+    await ctx.db.patch(gmail._id, { lastSync: now, scanSince: undefined });
+    await ctx.db.patch(f.connectionId, { domain, syncedAt: now });
+    await ctx.db.patch(f.receiptId, {
+      triage: { bucket: "sav", reason: "presales", source: "ai", version: 1 },
+      classification: { ...classification, category: "product_question", version: 2 },
+    });
+  });
+  const id = (await requireRow(f))._id;
+  const claim = await f.t.mutation(internal.automaticReplies.claimPreparation, { id });
+  if (mode === "old" || mode === "safety") {
+    expect(claim).toBeNull();
+    return { f, id };
+  }
+  if (!claim?.product) throw Error(`No 06: ${(await requireRow(f)).reason}`);
+  expect(claim.product.domain).toBe(domain);
+  const team = mode === "supplier";
+  await f.t.mutation(internal.automaticReplies.prepared, {
+    id,
+    token: claim.token,
+    contextKey: claim.contextKey,
+    plan: {
+      intent: "product_features",
+      confidence: 0.99,
+      requiresAction: team,
+      customerLocale: "es",
+    },
+    product: {
+      body: team ? "" : "Hola, el forro es de franela.",
+      step: {
+        kind: "features",
+        clarification: false,
+        question: team ? "Please confirm the lining material." : undefined,
+        refs: [
+          {
+            domain,
+            handle: "test",
+            product: "123",
+            variant: "456",
+            title: "Test",
+            url: "https://la-combi-bebe.fr/products/test",
+            hash: "v1",
+            noteAt: 0,
+            flow: "null",
+            label: "S",
+            evidence: ["flanelle"],
+          },
+        ],
+      },
+    },
+  });
+  return { f, id };
+}
+test.each(["old", "safety"] as const)("06 excludes %s before generation", async (mode) => {
+  const { f } = await productFixture(mode);
+  expect((await requireRow(f)).status).toBe("cancelled");
+});
+test.each([
+  "ready",
+  "changed",
+  "manual",
+] as const)("06 rechecks the catalog and Gmail at intake +15min (%s)", async (mode) => {
+  const { f, id } = await productFixture(mode);
+  const r = await requireRow(f);
+  expect(r.status).toBe("ready");
+  expect(r.payload?.text).toContain("Atención");
+  expect(r.nextAttemptAt).toBe(Date.now() + 900000);
+  vi.setSystemTime(Date.now() + 899999);
+  expect(await f.t.query(internal.automaticReplies.dueProduct, { id })).toBeNull();
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id })).toBeNull();
+  vi.setSystemTime(Date.now() + 1);
+  await f.t.run(async (ctx) => {
+    const gmail = await ctx.db.query("gmailConnections").first();
+    if (gmail) await ctx.db.patch(gmail._id, { lastSync: Date.now() });
+  });
+  expect(await f.t.query(internal.automaticReplies.dueProduct, { id })).toBeTruthy();
+  await f.t.mutation(internal.automaticReplies.checkedProduct, { id, valid: mode !== "changed" });
+  if (mode === "manual")
+    await f.t.run(async (ctx) => {
+      const k = await ctx.db.query("productKnowledge").first();
+      if (k) await ctx.db.patch(k._id, { note: "Autre matière", noteAt: Date.now() });
+    });
+  const out = await f.t.mutation(internal.automaticReplies.claimSend, { id });
+  if (mode === "ready") expect(out?.gmail).toBeDefined();
+  else {
+    expect(out).toBeNull();
+    expect((await requireRow(f)).status).toBe("cancelled");
+  }
+});
+test("06 supplier review, single internal reminder and scoped knowledge", async () => {
+  const { f, id } = await productFixture("supplier");
+  const r = await requireRow(f);
+  expect(r.payload).toBeUndefined();
+  expect(r.status).toBe("cancelled");
+  const args = { receiptId: f.receiptId };
+  const review = await f.shop.client.query(api.productKnowledge.panel, args);
+  expect(review?.question).toContain("lining");
+  const item = review?.items[0];
+  if (!item) throw Error("Missing");
+  await f.shop.client.mutation(api.productKnowledge.contacted, args);
+  await expect(f.shop.client.mutation(api.productKnowledge.contacted, args)).rejects.toThrow();
+  vi.setSystemTime(Date.now() + 6 * 3600000);
+  await f.t.mutation(internal.productKnowledge.remind, { id });
+  expect((await requireRow(f)).product?.remindedAt).toBe(Date.now());
+  // The synthetic auth session lasts one hour. Rewind to test recording an earlier answer.
+  vi.setSystemTime(Date.now() - 6 * 3600000 + 1000);
+  await f.shop.client.mutation(api.productKnowledge.confirm, {
+    ...args,
+    id: item.id,
+    note: "Doublure en flanelle",
+    expected: 0,
+  });
+  const key = { shopId: f.shop.shopId, product: "123", variant: "456", hash: "v1" };
+  expect((await f.t.query(internal.productKnowledge.lookup, key)).note).toContain("flanelle");
+  for (const other of [{ variant: "789" }, { hash: "v2" }, { product: "321" }])
+    expect((await f.t.query(internal.productKnowledge.lookup, { ...key, ...other })).note).toBe("");
+  vi.setSystemTime(Date.now() + 91 * day);
+  expect((await f.t.query(internal.productKnowledge.lookup, key)).note).toBe("");
+});

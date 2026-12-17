@@ -513,3 +513,36 @@ test("05: carrier ETA is accepted only for the same shipment", async () => {
   number = "REPLACED";
   expect(await v?.bound.expected()).toBeUndefined();
 });
+
+import { catalogCheck } from "./lib/flowReader";
+
+test("06 uses only GET on the correct shop, product and variant", async () => {
+  const get = vi.fn(async (url: RequestInfo | URL, options?: RequestInit) => {
+    expect(options?.method).toBe("GET");
+    expect(new Headers(options?.headers).get("X-API-KEY")).toBe("b");
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith("product/list"))
+      return page([
+        { id: 121, storeId: "123", thirdProductId: "23" },
+        { id: 23, storeId: "345", thirdProductId: "23" },
+      ]);
+    expect(path.endsWith("product/121")).toBe(true);
+    return respond({
+      storeId: "123",
+      thirdProductId: "23",
+      skuList: [
+        { thirdSkuId: 41, statusName: "Connected" },
+        { thirdSkuId: 42, statusName: "Disconnected" },
+        { thirdSkuId: 99, statusName: "Connected" },
+      ],
+    });
+  });
+  const args = { ...input, product: "23", variants: ["41", "42"], title: "Test item" };
+  expect(await catalogCheck(config, args, get)).toEqual({
+    matched: true,
+    connected: ["41"],
+    blocked: ["42"],
+  });
+  await expect(catalogCheck(config, { ...args, domain: "other" }, get)).rejects.toThrow();
+  expect(get).toHaveBeenCalledTimes(2);
+});

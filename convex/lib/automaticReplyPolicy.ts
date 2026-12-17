@@ -4,6 +4,7 @@ import { type Category, categoryValidator, requiresDecision } from "./emailClass
 import { translation } from "./emailTranslationPolicy";
 import { storedReviewStatus } from "./humanReviewPolicy";
 import { incidentStep } from "./incidentModel";
+import { productStep } from "./productPolicy";
 import { savLanguage, serviceSignature } from "./savCopy";
 import { containsPrivateOrderLink } from "./savDelivery";
 import { approvedRules, PROCESS_VERSION, type ProcessRule } from "./savProcess";
@@ -89,6 +90,7 @@ export const emailPayload = v.object({
 export type EmailPayload = Infer<typeof emailPayload>;
 export const emailSendProvider = v.union(v.literal("resend"), v.literal("ses"), v.literal("gmail"));
 export const automaticReplyFields = {
+  product: v.optional(productStep),
   change: v.optional(changeStep),
   incident: v.optional(incidentStep),
   returnStep: v.optional(returnStep),
