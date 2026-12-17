@@ -970,6 +970,7 @@ test("a newly observed pickup is drafted in the checkout language, deduplicated 
   });
   const now = Date.now();
   await f.t.run(async (ctx) => {
+    await ctx.db.patch(f.connectionId, { domain: "8vvazz-uj.myshopify.com" });
     await ctx.db.patch(f.orderId, {
       customerLocale: "it-IT",
       customerStatusUrl: "https://example.com/order/status",
@@ -1027,7 +1028,9 @@ test("a newly observed pickup is drafted in the checkout language, deduplicated 
   });
   expect(
     (await f.t.mutation(internal.deliveryMonitoring.claimSend, { id }))?.payload.text,
-  ).toContain("Ritiri il pacco con TEST-TRACKING. https://t.17track.net/en#nums=TEST-TRACKING");
+  ).toContain(
+    "Ritiri il pacco con TEST-TRACKING. https://la-combi-bebe.fr/pages/suivi-colis?nums=TEST-TRACKING",
+  );
 });
 
 async function trackingFixture() {

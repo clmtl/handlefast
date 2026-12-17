@@ -31,7 +31,7 @@ import {
   warningValidator,
 } from "./lib/humanReviewPolicy";
 import { manualReplyTarget } from "./lib/manualReply";
-import { containsPrivateOrderLink } from "./lib/savDelivery";
+import { containsPrivateOrderLink, hasDirectTrackingLink } from "./lib/savDelivery";
 import { aiActor, humanActor, recordTicketActivity } from "./lib/ticketActivity";
 
 function blocksReview(reply: Doc<"automaticReplies"> | null) {
@@ -247,7 +247,8 @@ export const hasDraftToApprove = query({
     return Boolean(
       receipt.humanReview?.contextKey === context.contextKey &&
         draft &&
-        signSupportReply(draft, supportSignature(shop)).length <= 6000 &&
+        signSupportReply(draft, supportSignature(shop, receipt.humanReview?.draftLocale)).length <=
+          6000 &&
         (await reviewSendTarget(ctx, receipt, context)),
     );
   },
@@ -279,7 +280,7 @@ export const get = query({
         ? null
         : await reviewSendTarget(ctx, receipt, context);
     return {
-      signatureName: supportSignature(shop),
+      signatureName: supportSignature(shop, receipt.humanReview?.draftLocale),
       sendTarget: target ? { to: target.to, from: target.from } : null,
       review: receipt.humanReview
         ? { ...receipt.humanReview, status: normalizeReviewStatus(receipt.humanReview.status) }
@@ -486,7 +487,7 @@ function renderReviewDraft(
     "deliveryLinks" | "preparingOrder" | "trackingNumbers" | "trackingUrls"
   >,
 ) {
-  if (!draft.trim() || containsPrivateOrderLink(draft)) return "";
+  if (!draft.trim() || containsPrivateOrderLink(draft) || hasDirectTrackingLink(draft)) return "";
   const links = new Set<string>();
   const text = draft
     .replaceAll("{{DELIVERY_LINKS}}", context.deliveryLinks.join("\n"))

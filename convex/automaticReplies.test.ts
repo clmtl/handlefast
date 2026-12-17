@@ -21,13 +21,22 @@ import schema from "./schema";
 vi.mock("./lib/savProcess", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./lib/savProcess")>()),
   approvedRules: [
+    ...(await importOriginal<typeof import("./lib/savProcess")>()).approvedRules,
     {
       id: "test-basic",
       category: "order_status",
       condition: "fixture",
       render: (language, facts) =>
         facts.missingOrder && !facts.hasReference
-          ? { en: "Hello", de: "Guten Tag", es: "Hola", fr: "Bonjour" }[language]
+          ? {
+              en: "Hello",
+              de: "Guten Tag",
+              es: "Hola",
+              fr: "Bonjour",
+              it: "Buongiorno",
+              pt: "Olá",
+              nl: "Hallo",
+            }[language]
           : null,
     },
     {
@@ -491,7 +500,7 @@ test.each([
 
 test.each([
   null,
-  "it",
+  "ja",
 ])("hands off when the customer language %s is unusable for automatic copy", async (customerLocale) => {
   const f = await fixture({ locale: "fr" });
   expect(await ready(f, { ...plan, customerLocale })).toMatchObject({ status: "cancelled" });
@@ -532,7 +541,7 @@ test("owner approval is required even for queued automatic replies in test mode"
   expect(claim?.payload).toMatchObject({
     from: target.from,
     to: [target.to],
-    text: `${args.text}\n\nSAV automatic`,
+    text: `${args.text}\n\nautomatic`,
   });
   expect(claim?.payload.from).toBe("sav@fixture.example");
   expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: queued._id })).toBeNull();
@@ -885,20 +894,14 @@ test.each([
     });
   }
   const result = await requireRow(f);
-  if (kind === "fresh" || kind === "storefront") {
+  if (kind === "storefront") {
     expect(result.status).toBe("ready");
     expect(result.payload?.text).toContain("En transit");
-    expect(result.payload?.text).toMatch(/SAV automatic$/);
-    if (kind === "storefront") {
-      expect(result.payload?.text).toContain(
-        "https://la-combi-bebe.fr/pages/suivi-colis?nums=FIXTURE+123",
-      );
-      expect(result.payload?.text).not.toContain("https://example.com/status");
-    } else {
-      expect(result.payload?.text).toContain(
-        "https://t.17track.net/en#nums=SYNTHETIC-NEVER-REGISTER",
-      );
-    }
+    expect(result.payload?.text).toMatch(/Service client \| automatic$/);
+    expect(result.payload?.text).toContain(
+      "https://la-combi-bebe.fr/pages/suivi-colis?nums=FIXTURE+123",
+    );
+    expect(result.payload?.text).not.toContain("17track.net");
   } else {
     expect(result.status).toBe("cancelled");
     expect((await receipt(f))?.humanReview?.status).toBe("open");
@@ -1133,7 +1136,7 @@ test("a manual reply waits for the customer after delivery and can then be close
   });
   const queued = await requireRow(f);
   expect((await receipt(f))?.humanReview).toBeUndefined();
-  expect(queued.payload?.text).toBe("Pouvez-vous préciser votre demande ?\n\nSAV automatic");
+  expect(queued.payload?.text).toBe("Pouvez-vous préciser votre demande ?\n\nautomatic");
   const input = await f.t.mutation(internal.automaticReplies.claimSend, { id: queued._id });
   if (!input) throw new Error("Missing manual send claim");
   const markResolved = () =>
@@ -1525,4 +1528,60 @@ test("a second workspace cannot link or disconnect another shop's Gmail account"
   );
   expect(mock).not.toHaveBeenCalled();
   expect(await f.t.run((ctx) => ctx.db.get(row._id))).not.toBeNull();
+});
+
+test("live Process 01 uses Gmail after 15 min, including an unchanged order in a fresh Shopify sync", async () => {
+  const f = await fixture({ text: "Bonjour, où en est ma commande #SYNTHETIC1001 ?" });
+  const mock = googleMock();
+  const gmail = await link(f);
+  const order = await seedOrder(f);
+  vi.stubEnv("REQUIRE_EMAIL_APPROVAL", "true");
+  vi.stubEnv("SAV_GMAIL_PROCESS_VERSION", String(PROCESS_VERSION));
+  await f.t.run(async (ctx) => {
+    await ctx.db.patch(gmail._id, { lastSync: Date.now(), scanSince: undefined });
+    await ctx.db.patch(order.connectionId, {
+      domain: "8vvazz-uj.myshopify.com",
+      syncedAt: Date.now(),
+    });
+    await ctx.db.patch(order.orderId, {
+      placedAt: Date.now() - 7 * 86400000,
+      syncedAt: Date.now() - 5 * 86400000,
+    });
+    await ctx.db.patch(f.shop.shopId, { supportSignatureName: "Claire" });
+  });
+  mock.mockClear();
+  const reply = await ready(
+    f,
+    { ...plan, customerLocale: "fr", intent: "status", mentionPolicy: true },
+    false,
+  );
+  expect(reply.status).toBe("ready");
+  expect(reply.payload?.text).toContain("Claire\nService client | automatic");
+  expect(reply.payload?.text).toContain(
+    "https://la-combi-bebe.fr/pages/suivi-colis?nums=SYNTHETIC-NEVER-REGISTER",
+  );
+  expect(reply.payload?.text).toContain("toutes nos fiches produits");
+  const received = await receipt(f);
+  if (!received) throw new Error("Missing receipt");
+  expect(reply.nextAttemptAt).toBe(received.receivedAt + 900000);
+  vi.setSystemTime(reply.nextAttemptAt - 1);
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: reply._id })).toBeNull();
+  vi.setSystemTime(reply.nextAttemptAt);
+  await f.t.run((ctx) => ctx.db.patch(gmail._id, { lastSync: Date.now() }));
+  const claim = await f.t.mutation(internal.automaticReplies.claimSend, { id: reply._id });
+  expect(claim?.payload.from).toBe("fixture@gmail.com");
+  expect(claim?.gmail?.id).toBe(gmail._id);
+  expect(mock).not.toHaveBeenCalled();
+});
+test("Process 01 reclassifies overdue orders for the team", async () => {
+  const f = await fixture();
+  const o = await seedOrder(f);
+  await f.t.run((ctx) => ctx.db.patch(o.orderId, { placedAt: Date.now() - 30 * 86400000 }));
+  const r = await requireRow(f);
+  expect(await f.t.mutation(internal.automaticReplies.claimPreparation, { id: r._id })).toBeNull();
+  expect(await receipt(f)).toMatchObject({
+    classification: { category: "delivery_issue" },
+    humanReview: { status: "open" },
+  });
+  expect(await row(f)).toMatchObject({ status: "cancelled" });
 });

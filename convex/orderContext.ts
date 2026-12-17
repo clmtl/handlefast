@@ -398,6 +398,7 @@ export async function cachedOrderContext(
     : [];
   return {
     domain: connection.domain,
+    lastSuccessfulSync: connection.error ? undefined : connection.syncedAt,
     selected,
     matchedBy,
     unmatchedReference: !link && !selected && references.length === 1 ? references[0] : null,
