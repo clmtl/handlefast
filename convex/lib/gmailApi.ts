@@ -97,7 +97,7 @@ export async function replyTarget(
   return {
     id: connection._id,
     threadId: parent?.gmailThreadId,
-    after: row.workflowRevision ? row.createdAt : parent?.receivedAt,
+    after: parent?.receivedAt,
   };
 }
 
