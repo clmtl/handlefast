@@ -5,6 +5,7 @@ import { translation } from "./emailTranslationPolicy";
 import { storedReviewStatus } from "./humanReviewPolicy";
 import { incidentStep } from "./incidentModel";
 import { productStep } from "./productPolicy";
+import { refundMarker } from "./refundPolicy";
 import { savLanguage, serviceSignature } from "./savCopy";
 import { containsPrivateOrderLink } from "./savDelivery";
 import { approvedRules, PROCESS_VERSION, type ProcessRule } from "./savProcess";
@@ -90,6 +91,7 @@ export const emailPayload = v.object({
 export type EmailPayload = Infer<typeof emailPayload>;
 export const emailSendProvider = v.union(v.literal("resend"), v.literal("ses"), v.literal("gmail"));
 export const automaticReplyFields = {
+  refund: v.optional(refundMarker),
   product: v.optional(productStep),
   change: v.optional(changeStep),
   incident: v.optional(incidentStep),

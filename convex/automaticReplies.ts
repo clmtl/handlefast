@@ -51,6 +51,13 @@ import { replyAlias } from "./lib/inboundEmailRoutes";
 import { incidentStep } from "./lib/incidentModel";
 import { manualReplyTarget } from "./lib/manualReply";
 import { productDecision, productStep, sensitiveProduct } from "./lib/productPolicy";
+import {
+  forReceipt,
+  refundSent,
+  refundStop,
+  registerRefund,
+  validRefundSend,
+} from "./lib/refundDesk";
 import { savLanguage, serviceSignature } from "./lib/savCopy";
 import { containsPrivateOrderLink, hasDirectTrackingLink } from "./lib/savDelivery";
 import { requiresSavApproval } from "./lib/savGate";
@@ -63,6 +70,7 @@ import { normalizeCustomerLocale } from "./lib/shopLanguage";
 import { gmailConnection, shopSender } from "./lib/shopSender";
 import { trackingUpdateShop } from "./lib/storefrontTrackingShops";
 import {
+  aiActor,
   attribute,
   attribution,
   humanActor,
@@ -577,6 +585,7 @@ export async function routeSupportReply(
     return;
   }
   if (receipt.autoReplyEligibility?.eligible && !receipt.classificationJob) {
+    if (await registerRefund(ctx, receipt)) return;
     const info = await inspect(ctx, receipt, receipt.autoReplyEligibility.revision);
     if (info.blocked === null) {
       const conversation = info.message.conversationId
@@ -628,6 +637,7 @@ export async function routeSupportReply(
 
 async function stop(ctx: MutationCtx, row: Doc<"automaticReplies">, reason: string) {
   if (row.status === "sent") return;
+  if (row.refund) await refundStop(ctx, row.refund.id);
   await ctx.db.patch(row._id, {
     status: row.attempts > 0 ? "uncertain" : "cancelled",
     reason,
@@ -642,6 +652,9 @@ export async function cancelAutomaticReply(ctx: MutationCtx, receiptId: Id<"emai
     .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
     .order("desc")
     .first();
+  const c = await forReceipt(ctx, receiptId);
+  if (c && ["new", "ready", "watch"].includes(c.state) && row?.status !== "sending")
+    await refundStop(ctx, c._id, "Ticket repris par l’équipe.");
   if (row && activeAutoReply.has(row.status) && row.status !== "sent")
     await stop(ctx, row, "human_takeover");
 }
@@ -659,6 +672,14 @@ export const cancel = mutation({
       .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
       .order("desc")
       .first();
+    if (!row) {
+      const c = await forReceipt(ctx, receiptId);
+      if (c && ["new", "ready"].includes(c.state)) {
+        await refundStop(ctx, c._id, "Réponse annulée par l’équipe.");
+        await ensureHumanReview(ctx, receiptId);
+        await recordTicketActivity(ctx, receipt, "reply_cancelled", humanActor(profile._id));
+      }
+    }
     if (row?.status === "sending" || row?.status === "sent")
       throw new ConvexError("SendAlreadyStarted");
     if (row && activeAutoReply.has(row.status)) {
@@ -718,7 +739,10 @@ export const approveManual = mutation({
 
     const followUp =
       existing?.status === "sent" &&
-      ((existing.change && isRequest(existing.change.kind)) || existing.incident?.urgent) &&
+      ((existing.change && isRequest(existing.change.kind)) ||
+        existing.incident?.urgent ||
+        existing.refund?.wait ||
+        existing.returnStep?.action === "accepted") &&
       existing.ticketStatusAfterReply === "open" &&
       review?.status === "open" &&
       existing.payload?.text !== body;
@@ -768,6 +792,15 @@ export const approveManual = mutation({
         headers,
       },
     };
+    const refund = await forReceipt(ctx, receiptId);
+    if (refund && ["new", "ready", "watch", "review"].includes(refund.state))
+      await ctx.db.patch(refund._id, {
+        state: "dismissed",
+        token: undefined,
+        nextCheck: undefined,
+        closedBy: profile._id,
+        updatedAt: now,
+      });
     if (replaceId) await ctx.db.replace(replaceId, values);
     const id = replaceId ?? (await ctx.db.insert("automaticReplies", values));
     await recordTicketActivity(
@@ -808,7 +841,23 @@ export const forEmail = query({
       .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
       .order("desc")
       .first();
-    if (!row) return null;
+    if (!row) {
+      const c = await forReceipt(ctx, receiptId);
+      if (c?.state !== "ready" || !c.preview) return null;
+      const target = await manualReplyTarget(ctx, receipt);
+      if (!target) return null;
+      return {
+        status: "ready" as const,
+        manual: false,
+        actor: await attribute(ctx, receipt.organizationId, aiActor),
+        text: c.preview,
+        to: target.to,
+        sentAt: null,
+        scheduledAt: receipt.receivedAt + AUTO_REPLY_DELAY,
+        reason: null,
+        canCancel: membership.role !== "viewer",
+      };
+    }
     return {
       status: row.status,
       manual: Boolean(row.approvedBy),
@@ -1374,7 +1423,12 @@ export const claimSend = internalMutation({
       await stop(ctx, row, "unsafe_link");
       return null;
     }
-    if (row.approvedBy) {
+    if (row.refund) {
+      if (!connection || !(await validRefundSend(ctx, row))) {
+        await stop(ctx, row, "context_or_deadline_changed");
+        return null;
+      }
+    } else if (row.approvedBy) {
       const target = await manualReplyTarget(ctx, receipt);
       if (
         !target ||
@@ -1456,7 +1510,9 @@ export const sent = internalMutation({
     if (row.token !== token) return null;
     if (row.gmailConnectionId && (await ctx.db.get(row.gmailConnectionId)))
       await ctx.db.patch(row.gmailConnectionId, { sendProblem: undefined });
-    const inquiry = Boolean(row.incident?.reason || (row.change && isRequest(row.change.kind)));
+    const inquiry = Boolean(
+      row.refund?.wait || row.incident?.reason || (row.change && isRequest(row.change.kind)),
+    );
     const accepted = row.returnStep?.action === "accepted" ? row.returnStep : null;
     await ctx.db.patch(id, {
       gmailThreadId,
@@ -1502,6 +1558,13 @@ export const sent = internalMutation({
             },
           },
         });
+      } else if (row.refund?.wait) {
+        await flagInquiry(
+          ctx,
+          receipt,
+          "Annulation vérifiée. Remboursement à valider dans Shopify.",
+          "Vérifier et effectuer le remboursement manuellement. HandleFast surveille la transaction.",
+        );
       } else if (row.change && inquiry) {
         await flagInquiry(
           ctx,
@@ -1521,15 +1584,34 @@ export const sent = internalMutation({
                   : "")
             : "Demande de vérification envoyée à l’équipe logistique. Relance automatique prévue en l’absence de réponse ou de mouvement.",
         );
-      } else await markTicketAnswered(ctx, receipt, row.approvedBy);
+      } else if (!row.refund || !receipt.humanReview?.updatedBy)
+        await markTicketAnswered(ctx, receipt, row.approvedBy);
+      if (row.refund) await refundSent(ctx, row);
+      else if (accepted || row.change?.kind === "cancel") {
+        const saved = await ctx.db.get(id);
+        if (saved) await registerRefund(ctx, receipt, saved);
+      }
     }
     const conversation = await ctx.db.get(row.conversationId);
     if (
       conversation &&
       (!conversation.ticketReceiptId || conversation.ticketReceiptId === row.receiptId)
     ) {
+      const close =
+        row.refund?.close &&
+        receipt &&
+        !receipt.humanReview?.updatedBy &&
+        receipt.ticketVisible !== false;
+      if (close) {
+        const updated = await ctx.db.get(receipt._id);
+        if (updated?.humanReview)
+          await ctx.db.patch(receipt._id, {
+            humanReview: { ...updated.humanReview, status: "resolved" },
+          });
+        await ctx.db.patch(id, { ticketStatusAfterReply: "resolved" });
+      }
       await ctx.db.patch(conversation._id, {
-        status: accepted || inquiry ? "open" : "pending",
+        status: close ? "closed" : accepted || inquiry ? "open" : "pending",
         updatedAt: Date.now(),
       });
     }
@@ -1556,7 +1638,9 @@ export const sendFailed = internalMutation({
       (await ctx.db.get(row.gmailConnectionId))
     )
       await ctx.db.patch(row.gmailConnectionId, { sendProblem: problem });
-    const retry = retryable && row.attempts < 3 && Date.now() + 60_000 < row.expiresAt;
+    if (row.refund) await refundStop(ctx, row.refund.id);
+    const retry =
+      !row.refund && retryable && row.attempts < 3 && Date.now() + 60_000 < row.expiresAt;
     const uncertain = Boolean(row.acceptanceUncertain || !definite);
     const status = retry ? "retrying" : uncertain ? "uncertain" : "failed";
     await ctx.db.patch(id, {
@@ -2073,6 +2157,23 @@ export const claimConfirmation = internalMutation({
       row.ticketStatusAfterReply !== "open"
     )
       return null;
+    if (row.change?.kind === "cancel") {
+      const refund = await forReceipt(ctx, row.receiptId);
+      if (refund) {
+        if (refund.parent === replyId && refund.state === "watch") {
+          await ctx.db.patch(refund._id, {
+            supplierConfirmed: true,
+            nextCheck: refund.token ? refund.nextCheck : now,
+          });
+          await ctx.db.patch(caseId, {
+            state: "closed",
+            nextCheck: undefined,
+            note: "Annulation confirmée. Suivi de la transaction par le process 07.",
+          });
+        }
+        return null;
+      }
+    }
     const r = await ctx.db.get(row.receiptId);
     const chat = await ctx.db.get(row.conversationId);
     const review = r?.humanReview;

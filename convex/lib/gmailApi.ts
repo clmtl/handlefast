@@ -77,6 +77,8 @@ export const gmailTarget = v.object({
   id: v.id("gmailConnections"),
   threadId: v.optional(v.string()),
   after: v.optional(v.number()),
+  ignoreSentId: v.optional(v.string()),
+  strictThread: v.optional(v.boolean()),
 });
 export const sendClaim = v.object({
   token: v.string(),
@@ -98,6 +100,8 @@ export async function replyTarget(
     id: connection._id,
     threadId: parent?.gmailThreadId,
     after: parent?.receivedAt,
+    ignoreSentId: row.refund?.ignoreId,
+    strictThread: row.refund ? true : undefined,
   };
 }
 
@@ -162,16 +166,20 @@ export async function currentThread(access: string, target: Target, payload: Ema
     );
     if (found.messages?.length === 1) threadId = found.messages[0].threadId;
   }
+  if (target.strictThread && !threadId) throw new GmailError("thread_changed");
   if (threadId && target.after) {
-    const thread = await gmailGet<{ messages: { internalDate: string; labelIds?: string[] }[] }>(
+    const thread = await gmailGet<{
+      messages: { id?: string; internalDate: string; labelIds?: string[] }[];
+    }>(
       access,
       "threads/" +
         encodeURIComponent(threadId) +
-        "?format=full&fields=messages(internalDate,labelIds)",
+        "?format=full&fields=messages(id,internalDate,labelIds)",
     );
     if (
       thread.messages.some(
         (m) =>
+          !(target.ignoreSentId && m.id === target.ignoreSentId && m.labelIds?.includes("SENT")) &&
           !m.labelIds?.includes("DRAFT") &&
           (!Number.isFinite(Number(m.internalDate)) ||
             Number(m.internalDate) > Number(target.after)),
