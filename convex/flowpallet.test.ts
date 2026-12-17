@@ -548,3 +548,70 @@ test("06 uses only GET on the correct shop, product and variant", async () => {
   await expect(catalogCheck(config, { ...args, domain: "other" }, get)).rejects.toThrow();
   expect(get).toHaveBeenCalledTimes(2);
 });
+
+import { assessThread, phrases } from "./lib/claimSupplier";
+
+const claimSpec = {
+  item: "gid://shopify/LineItem/789",
+  quantity: 1,
+  kind: "wrong",
+  key: "abcdef1234567890",
+} as const;
+test("08: exact line and investigation only, scoped photos, no charge or duplicate", async () => {
+  const writes: string[] = [];
+  const flow = await verifiedFlow(config, input, async (url, init) => {
+    if (init?.body) {
+      writes.push(String(init.body));
+      return respond("901");
+    }
+    const path = String(url).split("?")[0];
+    if (path.endsWith("order/list")) return page([order]);
+    if (path.endsWith("/refund")) return respond(null);
+    if (path.endsWith("/tracking")) return respond({ orderId: order.orderId, items: [] });
+    return respond({ ...before, ...order, orderLines: [{ ...before.orderLines[0], id: "123" }] });
+  });
+  if (!flow) throw Error("Unavailable");
+  await expect(
+    flow.bound.productClaim({ ...claimSpec, item: "gid://shopify/LineItem/987" }),
+  ).rejects.toThrow();
+  const claim = await flow.bound.productClaim(claimSpec);
+  await expect(claim.open(["https://example.com/private.jpg"])).rejects.toThrow();
+  const photos = [`https://test.convex.site/claim-photo/${"a".repeat(64)}.jpg`];
+  expect(await claim.open(photos)).toBe("901");
+  await expect(claim.open(photos)).rejects.toThrow();
+  expect(writes.length).toBe(1);
+  expect(JSON.parse(writes[0])).toMatchObject({
+    applyReason: 2,
+    refundMode: 2,
+    refundLines: [{ orderLineId: "123", refundQuantity: 1 }],
+    initialMessage: { imgUrls: photos },
+  });
+});
+test("08: no free replacement from ambiguous terms, same role, edited thread or wrong item", () => {
+  const t = { spec: claimSpec, fingerprint: "test", reminders: 0, authorized: false, photos: 1 };
+  const p = phrases(t.spec);
+  const first = {
+    refundId: "11",
+    replyRole: 1,
+    replyUserId: "7",
+    textContent: p.initial,
+    imgList: [{}],
+  };
+  const offer = { refundId: "11", replyRole: 2, replyUserId: "8", textContent: p.offer };
+  const accepted = { ...first, textContent: p.authorize, imgList: [] };
+  const booked = { ...offer, textContent: p.confirmed };
+  expect(assessThread([first], "11", t)).toBe("quiet");
+  expect(assessThread([first, offer], "11", t)).toBe("free");
+  for (const bad of [
+    { replyRole: 1 },
+    { replyUserId: "7" },
+    { textContent: "free" },
+    { textContent: `${p.offer} but shipping is $5` },
+    { refundId: "12" },
+  ])
+    expect(assessThread([first, { ...offer, ...bad }], "11", t)).toBe("manual");
+  expect(assessThread([first, offer, booked], "11", t)).toBe("manual");
+  expect(assessThread([first, offer, accepted, booked], "11", { ...t, authorized: true })).toBe(
+    "booked",
+  );
+});

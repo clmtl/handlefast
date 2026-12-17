@@ -10,6 +10,15 @@ import {
   stateHash,
   supplierInstruction,
 } from "./changeSupplier";
+import {
+  assessThread,
+  type ClaimSpec,
+  type ClaimStatus,
+  claimDetail,
+  phrases,
+  reasons,
+  type Thread,
+} from "./claimSupplier";
 import type { FlowInput, FlowResult } from "./flowLogistics";
 import {
   cancelText,
@@ -111,6 +120,15 @@ type Operation = { urgent?: UrgentInquiry; before?: string } & (
   | { type: "remind"; ticketId: string; reason: IncidentReason }
 );
 type BoundCase = {
+  productClaim: (
+    s: ClaimSpec,
+  ) => Promise<{ fingerprint: string; open: (photos: string[]) => Promise<string> }>;
+  claimThread: (
+    t: Thread,
+    ticketId: string,
+    op?: "six" | "day" | "authorize",
+  ) => Promise<ClaimStatus>;
+  replacementTracking: (original: string, since: number) => Promise<string | null>;
   orderId: string;
   activeId: string | null;
   matchesDetail: () => Promise<boolean>;
@@ -381,6 +399,140 @@ export async function readFlow(
       return (await conditionalState(u)) === before;
     };
     capture({
+      productClaim: async (spec) => {
+        if (stage !== "Shipped" || activeId) throw Error("Unavailable");
+        const check = async () => claimDetail(await detailForWrite(), spec);
+        const initial = await check();
+        let used = false;
+        return {
+          fingerprint: initial.fingerprint,
+          open: async (photos) => {
+            if (
+              used ||
+              photos.length > 3 ||
+              !photos.length ||
+              photos.some(
+                (url) =>
+                  !/^https:\/\/[a-z0-9-]+\.convex\.site\/claim-photo\/[a-f0-9]{64}\.jpg$/.test(url),
+              )
+            )
+              throw Error("InvalidEvidence");
+            used = true;
+            const latest = await check();
+            if (initial.fingerprint !== latest.fingerprint || initial.line !== latest.line)
+              throw Error("OrderChanged");
+            return id.parse(
+              await request(
+                "refund",
+                undefined,
+                JSON.stringify({
+                  orderId,
+                  applyReason: reasons[spec.kind],
+                  refundMode: 2,
+                  refundLines: [{ orderLineId: initial.line, refundQuantity: 1 }],
+                  initialMessage: { textContent: phrases(spec).initial, imgUrls: photos },
+                }),
+              ),
+            );
+          },
+        };
+      },
+      claimThread: async (t, ticketId, op) => {
+        if (
+          stage !== "Shipped" ||
+          !activeId ||
+          ticketId !== activeId ||
+          !caseData.value ||
+          !/^(pending|in ?process)$/i.test(caseData.value.status)
+        )
+          return "manual";
+        const detail = claimDetail(await detailForWrite(), t.spec);
+        if (detail.fingerprint !== t.fingerprint) return "manual";
+        const current = z
+          .object({
+            id,
+            orderId: id,
+            storeId: id,
+            refundLines: z
+              .array(z.object({ orderLineId: id, refundQuantity: z.literal(1) }))
+              .length(1),
+          })
+          .parse(await get(`order/${orderId}/refund` as Route));
+        if (
+          current.id !== activeId ||
+          current.storeId !== shop.storeId ||
+          current.orderId !== orderId ||
+          current.refundLines[0].orderLineId !== detail.line
+        )
+          return "manual";
+        const status = assessThread(await request(`refund/${activeId}/reply/list`), ticketId, t);
+        if (!op) return status;
+        if (
+          op === "authorize"
+            ? status !== "free" || t.authorized
+            : !["quiet", "pending"].includes(status) ||
+              caseData.value.unread ||
+              t.reminders !== (op === "six" ? 0 : 1)
+        )
+          throw Error("Changed");
+        if (
+          (await request(
+            `refund/${activeId}/reply`,
+            undefined,
+            JSON.stringify({ textContent: phrases(t.spec)[op] }),
+          )) !== true
+        )
+          throw Error("Unknown");
+        return status;
+      },
+      replacementTracking: async (original, since) => {
+        const res = z
+          .object({
+            nextCursor: z.string().nullish(),
+            items: z.array(
+              z.object({
+                storeUrl: z.string(),
+                order: z.object({
+                  flowpalletOrderId: id.nullish(),
+                  thirdOrderId: id,
+                  thirdOrderNo: z.string(),
+                }),
+                shipment: z.object({
+                  isReshipment: z.boolean().nullish(),
+                  originalTrackingNumbers: z.array(z.string()).nullish(),
+                  shippedAt: z.string().nullish(),
+                  trackingNumbers: z.array(
+                    z.object({ number: z.string(), active: z.boolean().nullish() }),
+                  ),
+                }),
+              }),
+            ),
+          })
+          .parse(
+            await get("shipments", {
+              thirdPlatform: "shopify",
+              storeUrl: shop.domain,
+              thirdOrderId: input.gid.split("/").pop() ?? "",
+              limit: "20",
+            }),
+          );
+        const rows = res.items.filter(
+          (r) =>
+            r.storeUrl === shop.domain &&
+            r.order.flowpalletOrderId === orderId &&
+            r.order.thirdOrderNo === input.name &&
+            `gid://shopify/Order/${r.order.thirdOrderId}` === input.gid &&
+            r.shipment.isReshipment &&
+            r.shipment.originalTrackingNumbers?.includes(original) &&
+            Date.parse(r.shipment.shippedAt ?? "") >= since &&
+            Date.parse(r.shipment.shippedAt ?? "") <= Date.now(),
+        );
+        if (res.nextCursor || rows.length !== 1) return null;
+        const numbers = rows[0].shipment.trackingNumbers.filter(
+          (n) => n.active !== false && n.number !== original,
+        );
+        return numbers.length === 1 ? numbers[0].number : null;
+      },
       conditionalState,
       impossible,
       cancelVerified: async (reason, u, reminded, before) => {
