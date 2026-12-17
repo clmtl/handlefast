@@ -177,6 +177,7 @@ export function decideIncident(opts: {
       flow.parcels.length !== 1 ||
       !p ||
       p.degraded ||
+      (p.confirmLocally && (!s.eventAt || s.eventAt < order.placedAt)) ||
       !p.lastScan ||
       p.lastScan < order.placedAt ||
       p.lastScan > now ||
@@ -218,8 +219,10 @@ export function decideIncident(opts: {
       s.status !== "AvailableForPickup" &&
       (intent === "incident_repeat" || opts.previousScan !== undefined) &&
       (!opts.previousScan || last <= opts.previousScan)
-    )
+    ) {
       reason = s.status === "InfoReceived" ? 8 : 3;
+      detail = "";
+    }
     if (!reason)
       detail += `\n${t[6]} · ${new Intl.DateTimeFormat(language, { timeZone: calendar.timezone, dateStyle: "long" }).format(last)}`;
   }
@@ -228,11 +231,13 @@ export function decideIncident(opts: {
     opts.firstName && /^\p{L}[\p{L}\p{M}'’-]{0,34}$/u.test(opts.firstName)
       ? ` ${opts.firstName}`
       : "";
-  const parts = [`${c.hello}${name},`, t[0]];
+  const parts = [`${c.hello}${name},`, c.thanks, t[0]];
   if (late && reason !== 5) parts.push(t[3]);
   if (detail) parts.push(detail);
-  if (reason) parts.push(t[2]);
-  else if (s?.status !== "AvailableForPickup") {
+  if (reason) {
+    if (opts.policy) parts.push(`${c.delay} ${c.where}`);
+    parts.push(t[2]);
+  } else if (s?.status !== "AvailableForPickup") {
     if (intent === "incident_map") parts.push(t[4]);
     if (s && s.status !== "OutForDelivery") parts.push(t[1]);
     let days = 0;
@@ -252,6 +257,8 @@ export function decideIncident(opts: {
   const step: IncidentStep = {
     input: { shopId: order.shopId, domain, gid: order.gid, name: order.name },
     fingerprint: flowFingerprint(flow),
+    number: s?.number,
+    status: s?.status,
     lastScan: p?.lastScan ? Math.max(s?.eventAt ?? 0, p.lastScan) : undefined,
     reason,
   };

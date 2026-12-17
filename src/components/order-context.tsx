@@ -453,7 +453,7 @@ function FlowPanel({
               {p.lastScan && (
                 <p>Dernier événement le {new Date(p.lastScan).toLocaleString("fr-FR")}</p>
               )}
-              {p.degraded && (
+              {(p.degraded || p.confirmLocally) && (
                 <p className="text-amber-700">Suivi en cache ou incomplet, à confirmer.</p>
               )}
               {p.number && numbers.length > 0 && !numbers.includes(p.number) && (

@@ -169,6 +169,10 @@ export async function readFlow(
         : NaN;
       const lastScan = Number.isFinite(at) && at > 0 && at <= Date.now() ? at : null;
       const snapshot = /(Z|[+-]\d\d:\d\d)$/i.test(item.cachedAt) ? Date.parse(item.cachedAt) : NaN;
+      // Flowpallet sometimes sends a cache wall clock with no offset. Never guess its zone.
+      // Permit only corroboration with an independently refreshed carrier record.
+      const confirmLocally =
+        !!item.cached && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(item.cachedAt);
       const recent =
         !!lastScan &&
         snapshot >= lastScan &&
@@ -185,7 +189,13 @@ export async function readFlow(
         localCarrier: item.localCarrier,
         status: item.status,
         lastScan,
-        degraded: !!((item.cached && !recent) || item.warning || !lastScan || !item.status),
+        confirmLocally,
+        degraded: !!(
+          (item.cached && !recent && !confirmLocally) ||
+          item.warning ||
+          !lastScan ||
+          !item.status
+        ),
       };
     });
   }

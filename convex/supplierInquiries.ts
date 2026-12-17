@@ -172,6 +172,12 @@ export const checked = internalMutation({
         (t) =>
           t.active &&
           (t.error ||
+            t.number !== reply?.incident?.number ||
+            t.status !== reply.incident?.status ||
+            !t.eventAt ||
+            t.eventAt > (reply.incident?.lastScan ?? 0) ||
+            !t.syncedAt ||
+            (c.reason !== 5 && now - t.syncedAt > 12 * 3600000) ||
             ["Returned", "Returning"].includes(t.status) ||
             (t.status === "Delivered" && c.reason !== 5) ||
             (t.eventAt ?? 0) > (c.openedAt ?? 0)),
