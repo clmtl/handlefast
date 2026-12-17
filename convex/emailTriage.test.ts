@@ -129,6 +129,35 @@ async function fixture(bucket: "sav" | "review" | "other" = "review") {
 }
 
 describe("SAV triage", () => {
+  test("team assignment preserves the original routing reason and rule gaps", async () => {
+    const f = await fixture("sav");
+    const { client, organizationId } = f.workspace;
+    for (const reason of [
+      "no_authorized_rule",
+      "sensitive_request",
+      "classification_review",
+    ] as const) {
+      await f.t.run(async (ctx) => {
+        const receipt = await ctx.db.get(f.receiptId);
+        if (!receipt?.humanReview) throw new Error("Missing review");
+        await ctx.db.patch(f.receiptId, {
+          classificationJob: undefined,
+          humanReview: { ...receipt.humanReview, requiresTeamAction: true, reason },
+          autoReplyEligibility: { eligible: true, revision: 1 },
+          automationBlock:
+            reason === "classification_review" ? "classification_or_rule" : undefined,
+        });
+      });
+      const { page } = await client.query(api.automationMetrics.list, {
+        organizationId,
+        from: Date.now() - 60000,
+        paginationOpts: { cursor: null, numItems: 10 },
+      });
+      expect(page).toMatchObject([
+        { outcome: "blocked", reason, gap: reason === "no_authorized_rule" },
+      ]);
+    }
+  });
   test("automation counts live mail once, separates reviews from ticket actions and checks access", async () => {
     const f = await fixture("sav");
     const { client, organizationId, shopId, profileId } = f.workspace;
