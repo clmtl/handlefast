@@ -54,4 +54,5 @@ crons.interval("check logistics investigations", { minutes: 5 }, internal.suppli
 crons.interval("check Shopify refunds", { minutes: 1 }, internal.refundCases.scan);
 crons.interval("product complaints", { minutes: 1 }, internal.claimCases.scan);
 crons.interval("recover order identification", { minutes: 1 }, internal.orderInquiries.scan);
+crons.interval("follow customer returns", { minutes: 5 }, internal.returnParcels.scan);
 export default crons;

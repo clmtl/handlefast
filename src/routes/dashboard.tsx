@@ -8,6 +8,7 @@ import {
   Inbox,
   LogOut,
   Mail,
+  PackageOpen,
   PackageSearch,
   Plus,
   Settings2,
@@ -27,6 +28,7 @@ import { EmailTriageInbox, type InboxView } from "@/components/email-triage-inbo
 import { InboundEmailSettings } from "@/components/inbound-email-settings";
 import { OrderInquiries } from "@/components/order-inquiries";
 import { Refunds } from "@/components/refunds";
+import { ReturnParcels } from "@/components/return-parcels";
 import { ShopifyGuidedConnect } from "@/components/shopify-guided-connect";
 import { ShopifySettings } from "@/components/shopify-settings";
 import { TeamSettings } from "@/components/team-settings";
@@ -70,6 +72,7 @@ import type { Id } from "../../convex/_generated/dataModel";
 const sections = {
   identification: { label: "Commandes à identifier", icon: FileSearch },
   claims: { label: "Réclamations produits", icon: PackageSearch },
+  returns: { label: "Retours en cours", icon: PackageOpen },
   refunds: { label: "Remboursements à effectuer", icon: Banknote },
   inbox: { label: "Tickets SAV", icon: Inbox },
   team: { label: "Équipe", icon: UsersRound },
@@ -79,7 +82,10 @@ const sections = {
 } as const;
 type Section = keyof typeof sections;
 const groups: { label: string; items: Section[] }[] = [
-  { label: "Espace de travail", items: ["inbox", "identification", "claims", "refunds"] },
+  {
+    label: "Espace de travail",
+    items: ["inbox", "identification", "claims", "returns", "refunds"],
+  },
   { label: "Automatisations", items: ["deliveries"] },
   { label: "Paramètres", items: ["playbook", "team"] },
   { label: "Connexions", items: ["shopify"] },
@@ -267,6 +273,7 @@ function Dashboard() {
               section !== "inbox" &&
               section !== "identification" &&
               section !== "claims" &&
+              section !== "returns" &&
               section !== "refunds" &&
               (viewer.shops.length > 1 ? (
                 <NativeSelect
@@ -358,6 +365,12 @@ function Dashboard() {
               />
             ) : section === "claims" && organizationId ? (
               <Claims key={organizationId} organizationId={organizationId} openEmail={openEmail} />
+            ) : section === "returns" && organizationId ? (
+              <ReturnParcels
+                key={organizationId}
+                organizationId={organizationId}
+                openEmail={openEmail}
+              />
             ) : section === "refunds" && organizationId ? (
               <Refunds key={organizationId} organizationId={organizationId} openEmail={openEmail} />
             ) : section === "inbox" && organizationId && shop ? (
@@ -379,6 +392,7 @@ function Dashboard() {
             ) : shop &&
               section !== "identification" &&
               section !== "claims" &&
+              section !== "returns" &&
               section !== "refunds" &&
               section !== "inbox" &&
               section !== "team" ? (
@@ -551,7 +565,7 @@ function DashboardView({
   onSettingsViewChange,
   openEmail,
 }: {
-  section: Exclude<Section, "inbox" | "team" | "identification" | "claims" | "refunds">;
+  section: Exclude<Section, "inbox" | "team" | "identification" | "claims" | "refunds" | "returns">;
   shopId: Id<"shops">;
   settings?: SavSettingsView;
   onSettingsViewChange: (settings: SavSettingsView) => void;

@@ -11,6 +11,8 @@ import {
 import { AUTO_REPLY_WINDOW, signSupportReply, validMessageId } from "./lib/automaticReplyPolicy";
 import { visibleTask } from "./lib/closureDesk";
 import { humanReviewContext } from "./lib/humanReviewContext";
+import { currentParcel, manualParcel, matches, parcelDecision } from "./lib/parcelDesk";
+import { assessment } from "./lib/parcelPolicy";
 import { decide, result } from "./lib/refundDecision";
 import { type Case, refundContext, refundStop } from "./lib/refundDesk";
 import { reasons } from "./lib/refundPolicy";
@@ -18,6 +20,7 @@ import { savLanguage, serviceSignature } from "./lib/savCopy";
 import { AUTO_REPLY_DELAY, PROCESS_VERSION } from "./lib/savProcess";
 
 async function handoff(ctx: MutationCtx, c: Case, note?: string) {
+  if (c.parcelJob) await manualParcel(ctx, c, note ?? "Vérification humaine nécessaire.");
   await refundStop(ctx, c._id, note);
   await ensureHumanReview(ctx, c.receiptId);
   return null;
@@ -32,6 +35,16 @@ export const claim = internalMutation({
       shopId: v.id("shops"),
       prompt: v.string(),
       body: v.string(),
+      parcel: v.optional(
+        v.object({
+          raw: v.optional(v.id("_storage")),
+          count: v.number(),
+          assessment: v.optional(assessment),
+          number: v.optional(v.string()),
+          carrier: v.optional(v.number()),
+          registered: v.optional(v.boolean()),
+        }),
+      ),
       saved: v.optional(result),
       watching: v.boolean(),
       order: v.optional(
@@ -66,6 +79,15 @@ export const claim = internalMutation({
       return handoff(ctx, c);
     const o = x.order,
       token = crypto.randomUUID();
+    const p = c.parcelJob ? await currentParcel(ctx, c) : null;
+    if (
+      c.parcelJob &&
+      (!x.safe ||
+        !x.verified ||
+        !x.target.message.gmailThreadId ||
+        (p && (!matches(p, c) || p.closedBy)))
+    )
+      return handoff(ctx, c);
     await ctx.db.patch(id, { token, nextCheck: now + 120000 });
     return {
       token,
@@ -73,6 +95,16 @@ export const claim = internalMutation({
       shopId: c.shopId,
       body: x.body,
       watching: c.state === "watch",
+      parcel: c.parcelJob
+        ? {
+            raw: x.r.rawStorageId,
+            count: x.target.message.attachmentCount,
+            assessment: c.assessment,
+            number: p?.number,
+            carrier: p?.carrier,
+            registered: p?.registered,
+          }
+        : undefined,
       prompt: c.state === "new" ? (await humanReviewContext(ctx, x.r)).automaticPrompt : "",
       saved:
         c.state !== "new"
@@ -109,7 +141,7 @@ export const finish = internalMutation({
     const x = await refundContext(ctx, c);
     if (!a || !x || !c.until || c.until <= now || now > (c.nextCheck ?? 0) - 60000)
       return handoff(ctx, c);
-    const d = decide(c, x, a),
+    const d = c.parcelJob ? await parcelDecision(ctx, c, x, a) : decide(c, x, a),
       lang = savLanguage(a.locale);
     const body =
       lang && d.body ? signSupportReply(d.body, serviceSignature(x.shop, lang)) : undefined;
@@ -117,6 +149,7 @@ export const finish = internalMutation({
       token: undefined,
       updatedAt: now,
       checkedAt: now,
+      assessment: c.parcelJob ? a.assessment : undefined,
       kind: a.kind,
       lang: lang ?? undefined,
       note: d.note,
@@ -274,7 +307,7 @@ export const list = query({
         .take(101);
       if (rows.length > 100) limited = true;
       for (const c of rows.slice(0, 100)) {
-        if (!hasShopAccess(membership, c.shopId)) continue;
+        if (c.parcelJob || !hasShopAccess(membership, c.shopId)) continue;
         const r = await visibleTask(ctx, c);
         if (
           !r ||

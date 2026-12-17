@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalAction } from "./_generated/server";
 import { shopifyGraphql } from "./lib/commerceProviders";
+import { readTracking } from "./lib/parcelTracking";
 import type { Result } from "./lib/refundDecision";
 import { planRefund } from "./lib/refundPlanner";
 import { discountQuery, evidence, promotion, refundQuery } from "./lib/refundShopify";
@@ -16,7 +17,27 @@ export const process = internalAction({
     if (!job) return null;
     const { token, domain, shopId, order } = job;
     try {
-      const a: Result = job.saved ?? (await planRefund(ctx, job.prompt, id));
+      const p = job.parcel;
+      const b = p
+        ? (p.assessment ??
+          (await ctx.runAction(internal.parcelEvidence.read, {
+            prompt: job.prompt,
+            raw: p.raw,
+            count: p.count,
+          })))
+        : undefined;
+      const a: Result = b
+        ? {
+            kind: "returned",
+            locale: b.locale,
+            confidence: b.confidence,
+            assessment: b,
+            codeText: "",
+            missingProof: false,
+            missingError: false,
+            alreadyChased: false,
+          }
+        : (job.saved ?? (await planRefund(ctx, job.prompt, id)));
       if (
         a.codeText &&
         (!/^[a-zA-Z0-9_-]{3,48}$/.test(a.codeText) || !job.body.includes(a.codeText))
@@ -56,6 +77,17 @@ export const process = internalAction({
             a.promo = { reason: "review", amount: 0 };
           }
         }
+      }
+      if (
+        p &&
+        b &&
+        order &&
+        p.number &&
+        (!b.number || p.number === b.number.toUpperCase()) &&
+        !b.unsafe &&
+        a.payment?.state === "paid"
+      ) {
+        a.scan = await readTracking(p.number, p.registered, p.carrier);
       }
       await ctx.runMutation(internal.refundCases.finish, { id, token, a });
     } catch {

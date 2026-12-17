@@ -11,6 +11,7 @@ export const get = query({
   args: { shopId: v.id("shops") },
   returns: v.object({
     enabled: v.boolean(),
+    parcelsEnabled: v.boolean(),
     closuresEnabled: v.boolean(),
     identificationEnabled: v.boolean(),
     claimsEnabled: v.boolean(),
@@ -35,6 +36,7 @@ export const get = query({
     const policy = effectiveReplyPolicy(settings);
     return {
       enabled: policy.enabled,
+      parcelsEnabled: Boolean(settings?.parcelsActivatedAt && settings.closuresActivatedAt),
       closuresEnabled: Boolean(settings?.closuresActivatedAt && settings.identificationActivatedAt),
       identificationEnabled: Boolean(
         settings?.identificationActivatedAt && settings.claimsActivatedAt,
@@ -202,6 +204,7 @@ export const activateGmailProcess = internalMutation({
 export const activateReturns = internalMutation({
   args: {
     shops: v.array(v.object({ shopId: v.id("shops"), domain: v.string(), revision: v.number() })),
+    parcels: v.optional(v.boolean()),
     closures: v.optional(v.boolean()),
     identification: v.optional(v.boolean()),
     claims: v.optional(v.boolean()),
@@ -225,6 +228,7 @@ export const activateReturns = internalMutation({
       refunds,
       claims,
       identification,
+      parcels,
       closures,
     },
   ) => {
@@ -252,29 +256,39 @@ export const activateReturns = internalMutation({
         .query("inboundEmailRoutes")
         .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
         .first();
-      const enabledAt = closures
-        ? settings?.closuresActivatedAt
-        : identification
-          ? settings?.identificationActivatedAt
-          : claims
-            ? settings?.claimsActivatedAt
-            : refunds
-              ? settings?.refundsActivatedAt
-              : products
-                ? settings?.productsActivatedAt
-                : deadlines
-                  ? settings?.deadlinesActivatedAt
-                  : changes
-                    ? settings?.changesActivatedAt
-                    : incidents
-                      ? settings?.incidentsActivatedAt
-                      : settings?.returnsActivatedAt;
+      const enabledAt = parcels
+        ? settings?.parcelsActivatedAt
+        : closures
+          ? settings?.closuresActivatedAt
+          : identification
+            ? settings?.identificationActivatedAt
+            : claims
+              ? settings?.claimsActivatedAt
+              : refunds
+                ? settings?.refundsActivatedAt
+                : products
+                  ? settings?.productsActivatedAt
+                  : deadlines
+                    ? settings?.deadlinesActivatedAt
+                    : changes
+                      ? settings?.changesActivatedAt
+                      : incidents
+                        ? settings?.incidentsActivatedAt
+                        : settings?.returnsActivatedAt;
       const ready = Boolean(
-        (!closures ||
-          (settings?.identificationActivatedAt &&
-            settings.claimsActivatedAt &&
+        (!parcels ||
+          (settings?.closuresActivatedAt &&
+            settings.returnsActivatedAt &&
             settings.refundsActivatedAt &&
-            conn?.scopes.includes("read_orders"))) &&
+            conn?.scopes.includes("read_orders") &&
+            env.SAV_RETURN_FR?.trim() &&
+            env.SAV_RETURN_ES?.trim() &&
+            env.TRACK17_API_KEY)) &&
+          (!closures ||
+            (settings?.identificationActivatedAt &&
+              settings.claimsActivatedAt &&
+              settings.refundsActivatedAt &&
+              conn?.scopes.includes("read_orders"))) &&
           (!identification ||
             (settings?.claimsActivatedAt &&
               settings.refundsActivatedAt &&
@@ -318,23 +332,25 @@ export const activateReturns = internalMutation({
         if (!enabledAt)
           await ctx.db.patch(
             settings._id,
-            closures
-              ? { closuresActivatedAt: now, updatedAt: now }
-              : identification
-                ? { identificationActivatedAt: now, updatedAt: now }
-                : claims
-                  ? { claimsActivatedAt: now, updatedAt: now }
-                  : refunds
-                    ? { refundsActivatedAt: now, updatedAt: now }
-                    : products
-                      ? { productsActivatedAt: now, updatedAt: now }
-                      : deadlines
-                        ? { deadlinesActivatedAt: now, updatedAt: now }
-                        : changes
-                          ? { changesActivatedAt: now, updatedAt: now }
-                          : incidents
-                            ? { incidentsActivatedAt: now, updatedAt: now }
-                            : { returnsActivatedAt: now, updatedAt: now },
+            parcels
+              ? { parcelsActivatedAt: now, updatedAt: now }
+              : closures
+                ? { closuresActivatedAt: now, updatedAt: now }
+                : identification
+                  ? { identificationActivatedAt: now, updatedAt: now }
+                  : claims
+                    ? { claimsActivatedAt: now, updatedAt: now }
+                    : refunds
+                      ? { refundsActivatedAt: now, updatedAt: now }
+                      : products
+                        ? { productsActivatedAt: now, updatedAt: now }
+                        : deadlines
+                          ? { deadlinesActivatedAt: now, updatedAt: now }
+                          : changes
+                            ? { changesActivatedAt: now, updatedAt: now }
+                            : incidents
+                              ? { incidentsActivatedAt: now, updatedAt: now }
+                              : { returnsActivatedAt: now, updatedAt: now },
           );
       }
       result.push({ domain, ready, active: !!enabledAt || !dryRun });
