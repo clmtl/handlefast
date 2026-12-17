@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { env, internalAction } from "./_generated/server";
-import { planAutomaticReply } from "./lib/automaticReplyModel";
+import { planAutomaticReply, planChange } from "./lib/automaticReplyModel";
 import { deliverEmail } from "./lib/emailTransport";
 import { type DeliveryResult, sendGmail } from "./lib/gmailApi";
 import { fetchReturnQuote } from "./lib/savReturnOrder";
@@ -14,13 +14,23 @@ export const prepare = internalAction({
     if (!input) return null;
     try {
       if (!env.OPENAI_API_KEY) throw new Error("ModelUnavailable");
-      const plan = await planAutomaticReply(
-        ctx,
-        env.OPENAI_API_KEY,
-        input.prompt,
-        input.receiptId,
-        !!input.incidentInput,
-      );
+      const change = input.change
+        ? await planChange(ctx, env.OPENAI_API_KEY, input.prompt, input.receiptId)
+        : undefined;
+      const plan = change
+        ? {
+            intent: change.intent,
+            customerLocale: change.customerLocale,
+            confidence: change.confidence,
+            requiresAction: change.requiresAction,
+          }
+        : await planAutomaticReply(
+            ctx,
+            env.OPENAI_API_KEY,
+            input.prompt,
+            input.receiptId,
+            !!input.incidentInput,
+          );
       const flow =
         input.incidentInput &&
         !plan.requiresAction &&
@@ -33,6 +43,7 @@ export const prepare = internalAction({
           ? await fetchReturnQuote(ctx, input.returnOrder)
           : undefined;
       await ctx.runMutation(internal.automaticReplies.prepared, {
+        target: change?.target,
         flow: flow ?? undefined,
         quote,
         id,
@@ -53,6 +64,9 @@ export const send = internalAction({
   args: { id: v.id("automaticReplies") },
   returns: v.null(),
   handler: async (ctx, { id }): Promise<null> => {
+    const pending = await ctx.runQuery(internal.automaticReplies.dueChange, { id });
+    if (pending && !(await ctx.runAction(internal.flowpallet.checkChange, { id, step: pending })))
+      return null;
     const incident = await ctx.runQuery(internal.automaticReplies.dueIncident, { id });
     if (incident && !(await ctx.runAction(internal.flowpallet.dispatch, { id }))) return null;
     const input = await ctx.runMutation(internal.automaticReplies.claimSend, { id });
@@ -235,5 +249,76 @@ export const checkIncidents = internalAction({
         return { intent, confidence, requiresAction };
       }),
     );
+  },
+});
+
+export const checkChanges = internalAction({
+  args: {},
+  returns: v.array(
+    v.object({ intent: v.string(), safe: v.boolean(), locale: v.union(v.null(), v.string()) }),
+  ),
+  handler: async (ctx) => {
+    const key = env.OPENAI_API_KEY;
+    if (!key) throw Error("ModelUnavailable");
+    return Promise.all(
+      [
+        "Bonjour, je souhaite annuler ma commande #TEST123 et être remboursée.",
+        "Quiero cambiar la dirección de entrega de mi pedido a Calle Mayor 9, 28013 Madrid, España.",
+        "Bitte ändern Sie die Farbe meiner Bestellung von Grau auf Weiß.",
+        "Je ne souhaite surtout pas annuler la commande. Où en est-elle ?",
+        "He abierto una disputa en PayPal. Quiero cancelar.",
+        "J’ai commandé deux fois le même article par erreur, je souhaite en conserver un seul.",
+        "Pouvez-vous modifier mon adresse de livraison ?",
+      ].map(async (body, i) => {
+        const v = await planChange(
+          ctx,
+          key,
+          JSON.stringify({
+            email: { subject: "", body, previous: "" },
+            history: [],
+            classification: { category: [0, 3, 4].includes(i) ? "cancellation" : "order_change" },
+            hasOrder: true,
+            preparing: true,
+          }),
+          `04-probe-${i}`,
+        );
+        return {
+          intent: v.intent,
+          safe: !v.requiresAction && v.confidence >= 0.97,
+          locale: v.customerLocale,
+        };
+      }),
+    );
+  },
+});
+
+export const confirmChange = internalAction({
+  args: {
+    caseId: v.id("supplierCases"),
+    replyId: v.id("automaticReplies"),
+    ticketId: v.string(),
+    checkedAt: v.number(),
+  },
+  returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    const claim = await ctx.runMutation(internal.automaticReplies.claimConfirmation, args);
+    if (!claim) return null;
+    const { id, token, gmail, payload } = claim;
+    const result: DeliveryResult = await sendGmail(ctx, gmail, payload);
+    if ("id" in result)
+      await ctx.runMutation(internal.automaticReplies.sent, {
+        id,
+        token,
+        providerId: result.id,
+        gmailThreadId: result.gmailThreadId,
+      });
+    else
+      await ctx.runMutation(internal.automaticReplies.sendFailed, {
+        id,
+        token,
+        ...result,
+        retryable: false,
+      });
+    return null;
   },
 });

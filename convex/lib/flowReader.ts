@@ -1,6 +1,15 @@
 "use node";
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import type { ChangeMeta } from "./changePolicy";
+import {
+  type CatalogRoute,
+  type ChangeSpec,
+  digest,
+  followChange,
+  stateHash,
+  supplierInstruction,
+} from "./changeSupplier";
 import type { FlowInput, FlowResult } from "./flowLogistics";
 import { caseText, type IncidentReason, reminderText } from "./incidentModel";
 
@@ -84,6 +93,7 @@ export function parseProvider(text: string): unknown {
 }
 
 type Route =
+  | CatalogRoute
   | `order/${string}`
   | "order/list"
   | `order/${string}/tracking`
@@ -95,6 +105,10 @@ type BoundCase = {
   orderId: string;
   activeId: string | null;
   matchesDetail: () => Promise<boolean>;
+  planChange: (spec: ChangeSpec) => Promise<{ meta: ChangeMeta; open: () => Promise<string> }>;
+  applied: (meta: ChangeMeta) => Promise<boolean>;
+  quietChange: (meta: ChangeMeta, reminded: boolean) => Promise<boolean>;
+  remindChange: (meta: ChangeMeta, ticketId: string) => Promise<boolean>;
   hasOnlyInitial: (reason: IncidentReason, reminded?: boolean) => Promise<boolean>;
   perform: (operation: Operation) => Promise<string>;
 };
@@ -214,7 +228,7 @@ export async function readFlow(
   }
   const [parcels, caseData] = await Promise.allSettled([packages(), activeTicket()]);
   if (capture && caseData.status === "fulfilled") {
-    const hasOnlyInitial = async (reason: IncidentReason, reminded = false) => {
+    const onlyOurs = async (initialHash: string, follow: string, reminded: boolean) => {
       if (!activeId) return false;
       const replies = z
         .array(
@@ -228,7 +242,7 @@ export async function readFlow(
         )
         .parse(await request(`refund/${activeId}/reply/list`));
       if (!replies.length) throw Error("EmptyThread");
-      const expected = new Set([caseText(reason), ...(reminded ? [reminderText] : [])]);
+      const expected = new Set([initialHash, ...(reminded ? [digest(follow)] : [])]);
       return (
         replies.every(
           (r) =>
@@ -236,11 +250,14 @@ export async function readFlow(
             !r.card &&
             !r.video &&
             !r.imgList?.length &&
-            expected.delete(r.textContent?.trim() ?? ""),
+            expected.delete(digest(r.textContent?.trim() ?? "")),
         ) && expected.size === 0
       );
     };
-    const matchesDetail = async () => {
+    const hasOnlyInitial = (reason: IncidentReason, reminded = false) =>
+      onlyOurs(digest(caseText(reason)), reminderText, reminded);
+    const detailForWrite = async (change = false, cancelled = false) => {
+      const rawDetail = await get(`order/${orderId}`);
       const detail = z
         .object({
           storeId: id,
@@ -251,22 +268,111 @@ export async function readFlow(
           payStatus: z.string(),
           processingRefundId: id.nullish(),
         })
-        .parse(await get(`order/${orderId}`));
-      return (
-        detail.storeId === shop.storeId &&
+        .parse(rawDetail);
+      return detail.storeId === shop.storeId &&
         detail.orderId === orderId &&
         detail.thirdOrderNo === input.name &&
         `gid://shopify/Order/${detail.thirdOrderId}` === input.gid &&
         detail.processStatus === stage &&
-        ["Processing", "Shipped"].includes(stage) &&
-        detail.payStatus.toLowerCase() === "paid" &&
+        ((cancelled && stage === "Cancel") ||
+          (["Processing", "Shipped"].includes(stage) &&
+            detail.payStatus.toLowerCase() === "paid") ||
+          (change && stage === "Sourcing" && detail.payStatus.toLowerCase() === "unpaid")) &&
         (detail.processingRefundId && detail.processingRefundId !== "0"
           ? detail.processingRefundId
           : null) === activeId
+        ? rawDetail
+        : null;
+    };
+    const matchesDetail = async () => !!(await detailForWrite());
+    const stillEditable = async () => {
+      if (stage !== "Shipped") return true;
+      const fresh = await packages();
+      return (
+        parcels.status === "fulfilled" &&
+        fresh.length === 1 &&
+        !fresh[0].degraded &&
+        fresh[0].status === "InfoReceived" &&
+        fresh[0].number === parcels.value[0]?.number
       );
+    };
+    const quietChange = async (meta: ChangeMeta, reminded: boolean) => {
+      if (
+        !activeId ||
+        !caseData.value ||
+        caseData.value.unread ||
+        !/^(?:pending|in ?process)$/i.test(caseData.value.status) ||
+        !(await onlyOurs(meta.digest, followChange, reminded))
+      )
+        return false;
+      const current = await detailForWrite(true);
+      return !!current && stateHash(current) === meta.before && (await stillEditable());
     };
     capture({
       matchesDetail,
+      quietChange,
+      applied: async (meta) => {
+        if (meta.kind === "reduce") return false;
+        const raw = await detailForWrite(false, meta.kind === "cancel");
+        if (!raw) return false;
+        return meta.kind === "cancel"
+          ? stage === "Cancel"
+          : !!meta.target && meta.target !== meta.before && stateHash(raw) === meta.target;
+      },
+      planChange: async (spec) => {
+        if (
+          activeId ||
+          parcels.status !== "fulfilled" ||
+          !(
+            (["Processing", "Sourcing"].includes(stage) && !parcels.value.length) ||
+            (stage === "Shipped" &&
+              parcels.value.length === 1 &&
+              parcels.value[0].status === "InfoReceived" &&
+              !parcels.value[0].degraded)
+          )
+        )
+          throw Error("NotEditable");
+        const { text, meta, reason, refundLines } = await supplierInstruction(
+          await detailForWrite(true),
+          spec,
+          get,
+          shop.storeId,
+          shop.domain,
+        );
+        let used = false;
+        return {
+          meta,
+          open: async () => {
+            if (used) throw Error("Duplicate");
+            used = true;
+            if (!(await stillEditable()) || stateHash(await detailForWrite(true)) !== meta.before)
+              throw Error("OrderChanged");
+            return id.parse(
+              await request(
+                "refund",
+                undefined,
+                JSON.stringify({
+                  orderId,
+                  applyReason: reason,
+                  refundLines,
+                  refundMode: 2,
+                  initialMessage: { textContent: text },
+                }),
+              ),
+            );
+          },
+        };
+      },
+      remindChange: async (meta, ticketId) => {
+        if (activeId !== ticketId || !(await quietChange(meta, false))) return false;
+        return (
+          (await request(
+            `refund/${ticketId}/reply`,
+            undefined,
+            JSON.stringify({ textContent: followChange }),
+          )) === true
+        );
+      },
       orderId,
       activeId,
       hasOnlyInitial,

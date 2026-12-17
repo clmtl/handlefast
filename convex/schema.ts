@@ -371,6 +371,7 @@ export default defineSchema({
     autoReplyRules: v.optional(v.array(replyRule)),
     autoReplyRevision: v.optional(v.number()),
     autoReplyActivatedAt: v.optional(v.number()),
+    changesActivatedAt: v.optional(v.number()),
     incidentsActivatedAt: v.optional(v.number()),
     returnsActivatedAt: v.optional(v.number()),
     autoReplyUpdatedBy: v.optional(v.id("profiles")),
