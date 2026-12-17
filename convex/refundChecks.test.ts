@@ -83,3 +83,21 @@ test("07: estimate simple code at purchase only, no stacking or restricted audie
   raw.codeDiscountNodeByCode.codeDiscount.context.__typename = "DiscountCustomerSegments";
   expect(promotion(raw, paid).reason).toBe("review");
 });
+
+import { risky } from "./lib/refundPolicy";
+
+test.each([
+  "Ma banque m’a confirmé qu’elle n’a rien reçu.",
+  "Mi banco ya me ha confirmado que no hay ningún abono.",
+  "I spoke to my bank.",
+  "Ich habe mit meiner Bank gesprochen.",
+  "Ho contattato la banca.",
+  "Falei com o meu banco.",
+  "Mijn bank heeft dit bevestigd.",
+  "Me han cobrado dos veces.",
+])("07: hold banking escalation independently of AI classification (%s)", (text) => {
+  expect(risky(text)).toBe(true);
+});
+test("07: a first question about bank processing time may still be answered", () => {
+  expect(risky("Quand le remboursement apparaîtra-t-il sur mon compte bancaire ?")).toBe(false);
+});
