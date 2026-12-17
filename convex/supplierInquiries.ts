@@ -29,10 +29,27 @@ async function end(
   state: "review" | "answered" | "closed",
   note: string,
 ) {
-  await ctx.db.patch(c._id, { state, note, nextCheck: undefined });
+  // A reply ends all reminders. Keep a read-only watch for an exact match, never interpret free text as proof.
+  const watch =
+    c.change &&
+    c.change.kind !== "reduce" &&
+    state !== "review" &&
+    c.openedAt &&
+    Date.now() - c.openedAt < 14 * 86400000;
+  await ctx.db.patch(c._id, { state, note, nextCheck: watch ? Date.now() + 3600000 : undefined });
   const row = await ctx.db.get(c.replyId);
   const receipt = row && (await ctx.db.get(row.receiptId));
-  if (receipt && receipt.ticketVisible !== false) await flagInquiry(ctx, receipt, note);
+  if (receipt && receipt.ticketVisible !== false) {
+    if (c.change) {
+      const latest = await ctx.db
+        .query("automaticReplies")
+        .withIndex("by_receiptId", (q) => q.eq("receiptId", receipt._id))
+        .order("desc")
+        .first();
+      if (latest?._id !== c.replyId || receipt.humanReview?.status === "waiting_customer") return;
+    }
+    await flagInquiry(ctx, receipt, note);
+  }
 }
 
 export const scan = internalMutation({
@@ -58,12 +75,17 @@ export const scan = internalMutation({
         await end(ctx, c, "review", "Vérifier manuellement la suite de l’enquête.");
         continue;
       }
-      await ctx.db.patch(c._id, { nextCheck: now + 3600000 });
+      const next = now + 3600000;
+      await ctx.db.patch(c._id, {
+        nextCheck: c.change && c.remindAt && c.remindAt > now ? Math.min(next, c.remindAt) : next,
+      });
       await ctx.scheduler.runAfter(0, internal.flowpallet.monitor, {
         caseId: c._id,
         input: c.input,
         ticketId: c.ticketId,
         reason: c.reason,
+        change: c.change,
+        replyId: c.change ? c.replyId : undefined,
         fingerprint: c.fingerprint,
         reminded: !!c.remindedAt,
       });
@@ -99,7 +121,9 @@ export const checked = internalMutation({
         ctx,
         c,
         "answered",
-        "Un nouveau message figure dans le dossier Flowpallet. Le lire et répondre au client.",
+        c.change
+          ? "Réponse ou changement détecté. Vérifier la demande dans Flowpallet et la commande avant confirmation au client. Remboursement manuel."
+          : "Un nouveau message figure dans le dossier Flowpallet. Le lire et répondre au client.",
       );
       return false;
     }
@@ -164,7 +188,19 @@ export const checked = internalMutation({
       conn.error ||
       !conn.syncedAt ||
       now - conn.syncedAt > 86400000 ||
-      (c.reason === 7
+      (c.change &&
+        (!settings.changesActivatedAt ||
+          !receipt ||
+          receipt.receivedAt < settings.changesActivatedAt ||
+          reply?.change?.kind !== c.change.kind ||
+          (
+            await ctx.db
+              .query("automaticReplies")
+              .withIndex("by_receiptId", (q) => q.eq("receiptId", receipt._id))
+              .order("desc")
+              .first()
+          )?._id !== c.replyId)) ||
+      (c.reason === 7 || (c.change && !reply?.change?.number)
         ? order.fulfillmentStatus !== "UNFULFILLED" || tracking?.some((t) => t.active)
         : order.fulfillmentStatus !== "FULFILLED" ||
           tracking?.filter((t) => t.active).length !== 1) ||
@@ -172,10 +208,10 @@ export const checked = internalMutation({
         (t) =>
           t.active &&
           (t.error ||
-            t.number !== reply?.incident?.number ||
-            t.status !== reply.incident?.status ||
+            t.number !== (reply?.change ?? reply?.incident)?.number ||
+            t.status !== (reply?.change ?? reply?.incident)?.status ||
             !t.eventAt ||
-            t.eventAt > (reply.incident?.lastScan ?? 0) ||
+            t.eventAt > ((reply?.change ?? reply?.incident)?.lastScan ?? 0) ||
             !t.syncedAt ||
             (c.reason !== 5 && now - t.syncedAt > 12 * 3600000) ||
             ["Returned", "Returning"].includes(t.status) ||
@@ -205,6 +241,7 @@ export const checked = internalMutation({
       return false;
     }
     if (
+      !c.change &&
       !deliveryBusinessDay(now, {
         calendar: "business",
         timezone: calendar?.timezone ?? "Europe/Paris",

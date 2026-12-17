@@ -224,3 +224,174 @@ test.each([
   if (!result) throw Error("No tracking");
   expect(flowReview(result).parcels[0].degraded).toBe(true);
 });
+
+import { supplierInstruction } from "./lib/changeSupplier";
+
+const before = {
+  ...order,
+  processStatus: "Processing",
+  payStatus: "Paid",
+  shipping: {
+    country: "Spain",
+    city: "Madrid",
+    postcode: "28001",
+    address1: "Calle 1",
+    consignee: "TEST",
+  },
+  orderLines: [
+    {
+      thirdOrderLineId: "789",
+      thirdProductId: "312",
+      thirdSkuId: "1234",
+      name: "shirt",
+      quantity: 1,
+    },
+  ],
+};
+const spec = {
+  kind: "cancel" as const,
+  items: [{ id: "gid://shopify/LineItem/789", quantity: 1 }],
+  country: "ES",
+  target: {
+    street: "Calle 2",
+    extra: "",
+    city: "Madrid",
+    zip: "28001",
+    country: "España",
+    variant: "L",
+  },
+};
+test.each([
+  ["Processing", "Paid"],
+  ["Sourcing", "UnPaid"],
+])("04: %s posts one OTHER ticket, never a financial operation or reshipment", async (processStatus, payStatus) => {
+  const data = { ...before, processStatus, payStatus };
+  const writes: unknown[] = [];
+  const verified = await verifiedFlow(config, input, async (url, options) => {
+    if (options?.method === "POST") {
+      writes.push(JSON.parse(String(options.body)));
+      return respond("321");
+    }
+    if (String(url).includes("order/list")) return page([data]);
+    if (String(url).endsWith("refund")) return respond(null);
+    return respond(data);
+  });
+  if (!verified) throw Error("missing");
+  if (processStatus === "Sourcing") expect(await verified.bound.matchesDetail()).toBe(false);
+  const request = await verified.bound.planChange(spec);
+  expect(writes).toHaveLength(0);
+  expect(await request.open()).toBe("321");
+  await expect(request.open()).rejects.toThrow("Duplicate");
+  expect(writes).toEqual([
+    {
+      orderId: order.orderId,
+      applyReason: 11,
+      refundMode: 2,
+      initialMessage: { textContent: expect.stringContaining("cancel this entire order") },
+    },
+  ]);
+});
+test("04: saved case stores a fingerprint, not the new street and cannot change countries", async () => {
+  const get = async () => null;
+  const next = { ...spec, kind: "address" as const };
+  const r = await supplierInstruction(before, next, get, "123", domain);
+  expect(r.text).toContain("Calle 2");
+  expect(r.text).not.toContain("Calle 1");
+  expect(JSON.stringify(r.meta)).not.toContain("Calle");
+  await expect(
+    supplierInstruction(before, { ...next, country: "FR" }, get, "123", domain),
+  ).rejects.toThrow("AddressMismatch");
+});
+test("04: changes and existing cases prevent writes", async () => {
+  let changed = false;
+  const writes: string[] = [];
+  const transport = async (url: RequestInfo | URL, options?: RequestInit) => {
+    if (options?.method === "POST") writes.push(String(url));
+    if (String(url).includes("order/list")) return page([before]);
+    if (String(url).endsWith("refund"))
+      return respond(
+        changed
+          ? { id: "123", storeId: 123, orderId: order.orderId, refundStatus: "Pending" }
+          : null,
+      );
+    return respond({
+      ...before,
+      shipping: { ...before.shipping, city: changed ? "Nueva" : "Madrid" },
+    });
+  };
+  const verified = await verifiedFlow(config, input, transport);
+  if (!verified) throw Error("missing");
+  const op = await verified.bound.planChange(spec);
+  changed = true;
+  await expect(op.open()).rejects.toThrow("OrderChanged");
+  const active = await verifiedFlow(config, input, transport);
+  await expect(active?.bound.planChange(spec)).rejects.toThrow("NotEditable");
+  expect(writes).toHaveLength(0);
+});
+test("04: variant must match stock and price", async () => {
+  let qty = 0,
+    price = 10;
+  const sku = {
+    id: 1,
+    thirdSkuId: "1234",
+    title: "Red / XS",
+    regularPrice: 10,
+    statusName: "Connected",
+  };
+  const get = async (route: string) =>
+    route === "product/list"
+      ? { list: [{ id: 22, storeId: "123", thirdProductId: "312" }] }
+      : route === "inventory/list"
+        ? { list: [{ skuId: 2, storeUrl: domain, qty }] }
+        : {
+            storeId: "123",
+            thirdProductId: "312",
+            skuList: [
+              sku,
+              { ...sku, id: 2, title: "Red / L", thirdSkuId: "2222", regularPrice: price },
+            ],
+          };
+  const run = () => supplierInstruction(before, { ...spec, kind: "variant" }, get, "123", domain);
+  await expect(run()).rejects.toThrow("StockUnverified");
+  qty = 1;
+  price = 12;
+  await expect(run()).rejects.toThrow("PriceOrStatus");
+  price = 10;
+  expect((await run()).text).toContain("variant 2222");
+});
+test("04: reduction targets one of two identical items only", async () => {
+  const raw = { ...before, orderLines: [{ ...before.orderLines[0], id: "1234567", quantity: 2 }] };
+  const result = await supplierInstruction(
+    raw,
+    { ...spec, kind: "reduce", items: [{ ...spec.items[0], quantity: 2 }] },
+    async () => null,
+    "123",
+    domain,
+  );
+  expect(result.refundLines).toEqual([{ orderLineId: "1234567", refundQuantity: 1 }]);
+  expect(result.reason).toBe(10);
+  expect(result.text).toContain("ship exactly ONE");
+});
+test("04: address outcome requires exact match including all other lines and recipient", async () => {
+  const { meta } = await supplierInstruction(
+    before,
+    { ...spec, kind: "address" },
+    async () => null,
+    "123",
+    domain,
+  );
+  let shipping = before.shipping;
+  const verified = await verifiedFlow(config, input, async (url) =>
+    String(url).includes("order/list")
+      ? page([before])
+      : String(url).endsWith("refund")
+        ? respond(null)
+        : respond({ ...before, shipping }),
+  );
+  if (!verified) throw Error("missing");
+  expect(await verified.bound.applied(meta)).toBe(false);
+  shipping = { ...shipping, address1: spec.target.street, consignee: "Other" };
+  expect(await verified.bound.applied(meta)).toBe(false);
+  shipping = { ...shipping, consignee: before.shipping.consignee };
+  expect(await verified.bound.applied(meta)).toBe(true);
+});

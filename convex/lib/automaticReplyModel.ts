@@ -54,3 +54,60 @@ export async function planAutomaticReply(
   );
   return result.object;
 }
+
+import { changePrompt } from "./changePolicy";
+export async function planChange(ctx: ActionCtx, key: string, prompt: string, receiptId: string) {
+  const agent = new Agent(components.agent, {
+    name: "SAV 04",
+    instructions: changePrompt,
+    languageModel: createOpenAI({ apiKey: key }).responses(AUTO_REPLY_MODEL),
+  });
+  const { object } = await agent.generateObject(
+    ctx,
+    { userId: receiptId },
+    {
+      prompt,
+      schema: z.object({
+        intent: z.enum([
+          "cancel",
+          "address",
+          "addressDetails",
+          "variant",
+          "reduce",
+          "clarify",
+          "handoff",
+        ]),
+        customerLocale: z.string().nullable(),
+        requiresAction: z.boolean(),
+        confidence: z.number().min(0).max(1),
+        target: z.object({
+          variant: z.string(),
+          street: z.string(),
+          extra: z.string(),
+          city: z.string(),
+          zip: z.string(),
+          country: z.string(),
+        }),
+      }),
+      maxOutputTokens: 1400,
+      maxRetries: 0,
+      abortSignal: AbortSignal.timeout(30000),
+      providerOptions: {
+        openai: {
+          forceReasoning: true,
+          reasoningEffort: "low",
+          store: false,
+          serviceTier: "default",
+        },
+      },
+    },
+    {
+      storageOptions: { saveMessages: "none" },
+      contextOptions: {
+        recentMessages: 0,
+        searchOptions: { limit: 0, textSearch: false, vectorSearch: false },
+      },
+    },
+  );
+  return object;
+}
