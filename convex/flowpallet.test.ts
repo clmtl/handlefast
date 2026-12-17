@@ -533,15 +533,17 @@ test("06 uses only GET on the correct shop, product and variant", async () => {
       skuList: [
         { thirdSkuId: 41, statusName: "Connected" },
         { thirdSkuId: 42, statusName: "Disconnected" },
+        { thirdSkuId: 43, status: null, statusName: null },
+        { thirdSkuId: 44, status: "OutOfStock", statusName: null },
         { thirdSkuId: 99, statusName: "Connected" },
       ],
     });
   });
-  const args = { ...input, product: "23", variants: ["41", "42"], title: "Test item" };
+  const args = { ...input, product: "23", variants: ["41", "42", "43", "44"], title: "Test item" };
   expect(await catalogCheck(config, args, get)).toEqual({
     matched: true,
     connected: ["41"],
-    blocked: ["42"],
+    blocked: ["42", "44"],
   });
   await expect(catalogCheck(config, { ...args, domain: "other" }, get)).rejects.toThrow();
   expect(get).toHaveBeenCalledTimes(2);

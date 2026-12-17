@@ -627,22 +627,36 @@ export async function catalogCheck(
     .object({
       storeId: id,
       thirdProductId: id,
-      skuList: z.array(z.object({ thirdSkuId: id, statusName: z.string() })),
+      status: z.string().nullish(),
+      statusName: z.string().nullish(),
+      skuList: z.array(
+        z.object({
+          thirdSkuId: id,
+          status: z.string().nullish(),
+          statusName: z.string().nullish(),
+        }),
+      ),
     })
     .parse(await get(`product/${hits[0].id}`));
   if (result.storeId !== shop.storeId || result.thirdProductId !== input.product)
     throw Error("WrongProduct");
   const skus = result.skuList.filter((s) => input.variants.includes(s.thirdSkuId));
+  // Null is common on unsourced variants. Connection is not a stock count.
+  const status = (sku: { status?: string | null; statusName?: string | null }) =>
+    (sku.status || sku.statusName || "").toLowerCase().replace(/\s/g, "");
   const connected = skus
-    .filter((s) => s.statusName.toLowerCase() === "connected")
+    .filter((s) => status(s) === "connected")
     .map((s) => s.thirdSkuId)
     .sort();
   return {
     matched: true,
     connected,
-    blocked: skus
-      .filter((s) => !connected.includes(s.thirdSkuId))
-      .map((s) => s.thirdSkuId)
-      .sort(),
+    blocked:
+      status(result) === "outofstock"
+        ? [...input.variants].sort()
+        : skus
+            .filter((s) => ["outofstock", "disconnected", "disabled"].includes(status(s)))
+            .map((s) => s.thirdSkuId)
+            .sort(),
   };
 }
