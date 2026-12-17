@@ -93,6 +93,11 @@ export const expireReceipt = internalMutation({
       }
       await ctx.db.delete(reply._id);
     }
+    for (const parcel of await ctx.db
+      .query("returnParcels")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+      .take(10))
+      await ctx.db.delete(parcel._id);
     const refund = await ctx.db
       .query("refundCases")
       .withIndex("by_receipt", (q) => q.eq("receiptId", receiptId))

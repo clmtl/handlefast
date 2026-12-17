@@ -200,6 +200,49 @@ export default defineSchema({
     .index("by_hash", ["hash"])
     .index("by_expires", ["expires"])
     .index("by_claimId", ["claimId"]),
+  returnParcels: defineTable({
+    organizationId: v.id("organizations"),
+    shopId: v.id("shops"),
+    conversationId: v.id("supportConversations"),
+    receiptId: v.id("emailReceipts"),
+    proof: v.optional(v.id("emailReceipts")),
+    orderId: v.optional(v.id("shopifyOrders")),
+    generation: v.optional(v.string()),
+    destination: v.optional(v.union(v.literal("CN"), v.literal("FR"), v.literal("ES"))),
+    stage: v.union(
+      v.literal("waiting"),
+      v.literal("transit"),
+      v.literal("review"),
+      v.literal("delivered"),
+      v.literal("refund"),
+      v.literal("done"),
+    ),
+    note: v.string(),
+    updatedAt: v.number(),
+    number: v.optional(v.string()),
+    carrier: v.optional(v.number()),
+    registered: v.optional(v.boolean()),
+    movement: v.optional(v.number()),
+    delivered: v.optional(v.number()),
+    posted: v.optional(v.number()),
+    requested: v.optional(v.boolean()),
+    next: v.optional(v.number()),
+    lease: v.optional(v.string()),
+    failures: v.optional(v.number()),
+    alert: v.optional(v.string()),
+    cents: v.optional(v.number()),
+    paymentHold: v.optional(v.boolean()),
+    checkedBy: v.optional(v.id("profiles")),
+    approvedBy: v.optional(v.id("profiles")),
+    approvedAt: v.optional(v.number()),
+    closedBy: v.optional(v.id("profiles")),
+  })
+    .index("by_orderId", ["orderId"])
+    .index("by_conversationId", ["conversationId"])
+    .index("by_organizationId_and_stage_and_updatedAt", ["organizationId", "stage", "updatedAt"])
+    .index("by_next", ["next"])
+    .index("by_receiptId", ["receiptId"])
+    .index("by_number", ["number"]),
   refundCases: defineTable(refundFields)
     .index("by_conversationId", ["conversationId"])
     .index("by_receipt", ["receiptId"])
@@ -407,6 +450,7 @@ export default defineSchema({
     autoReplyRules: v.optional(v.array(replyRule)),
     autoReplyRevision: v.optional(v.number()),
     autoReplyActivatedAt: v.optional(v.number()),
+    parcelsActivatedAt: v.optional(v.number()),
     closuresActivatedAt: v.optional(v.number()),
     identificationActivatedAt: v.optional(v.number()),
     claimsActivatedAt: v.optional(v.number()),

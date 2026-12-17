@@ -223,7 +223,13 @@ export async function context(ctx: QueryCtx, r: Receipt, outgoing?: Doc<"automat
   )
     return null;
   const payments = [...refunds, ...byOrder];
+  const parcel = await ctx.db
+    .query("returnParcels")
+    .withIndex("by_conversationId", (q) => q.eq("conversationId", conversationId))
+    .order("desc")
+    .first();
   const blocked =
+    !!(parcel && parcel.stage !== "done") ||
     payments.some((c) => !["done", "dismissed"].includes(c.state) || c.kind === "dispute") ||
     [...claims, ...products].some(
       (c) =>

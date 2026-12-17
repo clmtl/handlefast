@@ -3789,3 +3789,342 @@ test("10 a changed thread before dispatch vetoes the warm reply", async () => {
   expect(await status()).toBe("open");
   expect((await receipt(f))?.closure?.state).toBe("review");
 });
+async function parcelFixture(
+  dest: "CN" | "FR" | "ES" = "CN",
+  count = 1,
+  text = "Voici ma preuve de dépôt de retour #SYNTHETIC1001.",
+) {
+  const f0 = await refundFixture(text);
+  const { f, now, id, o } = f0;
+  vi.stubEnv("SAV_RETURN_CHINA", "Test depot");
+  vi.stubEnv("SAV_RETURN_FR", "Test France");
+  const job = await f.t.run(async (ctx) => {
+    const s = await ctx.db.query("shopSettings").unique(),
+      m = await ctx.db.query("supportMessages").first();
+    if (!s || !m?.conversationId) throw Error("Setup");
+    await ctx.db.delete(id);
+    await ctx.db.patch(s._id, { closuresActivatedAt: now - 1, parcelsActivatedAt: now - 1 });
+    await ctx.db.patch(o.orderId, { placedAt: now - 18 * day });
+    await ctx.db.patch(o.shipmentId, {
+      status: "Delivered",
+      eventAt: now - 12 * day,
+      milestones: { delivered: now - 12 * day },
+    });
+    await ctx.db.patch(m._id, { attachmentCount: count });
+    await ctx.db.patch(f.receiptId, {
+      classification: {
+        ...classification,
+        category: "return_exchange",
+        reason: "Le client transmet un justificatif ou poursuit un retour en cours.",
+        version: 2,
+      },
+    });
+    await ctx.db.insert("returnParcels", {
+      shopId: f.shop.shopId,
+      organizationId: f.shop.organizationId,
+      orderId: o.orderId,
+      generation: "g1",
+      conversationId: m.conversationId,
+      receiptId: f.receiptId,
+      destination: dest,
+      stage: "waiting",
+      updatedAt: now - 5000,
+      note: "Test",
+    });
+    await routeSupportReply(ctx, f.receiptId);
+    await routeSupportReply(ctx, f.receiptId);
+    const c = await ctx.db.query("refundCases").unique();
+    if (!c?.parcelJob) throw Error("Route");
+    return c._id;
+  });
+  const assessment: import("./lib/parcelPolicy").Analysis = {
+    kind: "proof",
+    locale: "fr",
+    confidence: 0.99,
+    unsafe: false,
+    ordinary: true,
+    priorProof: false,
+    missing: "",
+    destination: dest,
+    clear: true,
+    number: "RR987654321FR",
+    order: "#SYNTHETIC1001",
+    posted: "2027-01-30",
+  };
+  const payment = { ...f0.base.payment, state: "paid" as const, tx: "", cents: 0, at: 0 };
+  const finish = async (
+    patch: Partial<typeof assessment> = {},
+    scan?: import("./lib/parcelPolicy").Scan,
+    full = false,
+  ) => {
+    await f.t.run(async (ctx) => {
+      const g = await ctx.db.query("gmailConnections").unique();
+      if (g) await ctx.db.patch(g._id, { lastSync: Date.now() });
+    });
+    const j = await f.t.mutation(internal.refundCases.claim, { id: job });
+    if (!j?.parcel) throw Error(`No parcel job ${(await f.t.run((ctx) => ctx.db.get(job)))?.note}`);
+    await f.t.mutation(internal.refundCases.finish, {
+      id: job,
+      token: j.token,
+      a: {
+        ...f0.base,
+        kind: "returned",
+        payment: full ? f0.base.payment : payment,
+        assessment: { ...assessment, ...patch },
+        scan,
+      },
+    });
+    return await f.t.run((ctx) => ctx.db.get(job));
+  };
+  const get = () => f.t.run((ctx) => ctx.db.query("returnParcels").unique());
+  const list = () =>
+    f.shop.client.query(api.returnParcels.list, { organizationId: f.shop.organizationId });
+  return { f, job, now, get, list, finish };
+}
+test.each(["CN", "FR"] as const)("11: %s proof, 15 minutes, no payment or duplicate", async (d) => {
+  const { f, job, now, get, list, finish } = await parcelFixture(d);
+  expect((await finish())?.state).toBe("ready");
+  expect((await get())?.stage).toBe(d === "CN" ? "refund" : "transit");
+  expect((await list()).items[0].busy).toBe(true);
+  vi.setSystemTime(now + 899999);
+  expect(await f.t.mutation(internal.refundCases.claim, { id: job })).toBeNull();
+  vi.setSystemTime(now + 900000);
+  await finish();
+  const r = await requireRow(f);
+  const send = await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id });
+  expect(send?.gmail?.strictThread).toBe(true);
+  expect(send?.payload.text).toContain(
+    d === "CN" ? "traitement du remboursement" : "vérifiera le colis",
+  );
+  if (!send) throw Error("missing");
+  await f.t.mutation(internal.automaticReplies.sent, {
+    id: r._id,
+    token: send.token,
+    providerId: "synthetic",
+  });
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id })).toBeNull();
+  const x = (await list()).items[0];
+  expect(x.canApprove).toBe(d === "CN");
+  expect(x.canCheck).toBe(d === "FR");
+  if (d === "FR") {
+    await expect(
+      f.shop.client.mutation(api.returnParcels.update, {
+        id: x.id,
+        action: "approve",
+        amount: 2500,
+        updated: x.updated,
+      }),
+    ).rejects.toThrow();
+    await f.shop.client.mutation(api.returnParcels.update, {
+      id: x.id,
+      action: "check",
+      updated: x.updated,
+    });
+  }
+  const y = (await list()).items[0];
+  expect(y.canApprove).toBe(true);
+  await f.shop.client.mutation(api.returnParcels.update, {
+    id: x.id,
+    action: "approve",
+    amount: 2500,
+    updated: y.updated,
+  });
+  expect((await get())?.stage).toBe("refund");
+  expect((await get())?.approvedBy).toBeTruthy();
+});
+test.each([
+  "mixed",
+  "wrong",
+  "identity",
+  "amount",
+  "date",
+  "ambiguous",
+  "prior",
+  "unsafe",
+  "outbound",
+  "repeat",
+] as const)("11: manual hold %s", async (k) => {
+  const { f, get, finish } = await parcelFixture();
+  const p = await get();
+  if (!p) throw Error("missing");
+  if (k === "repeat")
+    await f.t.run((ctx) => ctx.db.patch(p._id, { requested: true, receiptId: f.receiptId }));
+  if (k === "outbound")
+    await f.t.run(async (ctx) => {
+      const s = await ctx.db.query("orderShipments").first();
+      if (s) await ctx.db.patch(s._id, { number: "RR987654321FR" });
+    });
+  const c = await finish(
+    k === "mixed"
+      ? { unsafe: true }
+      : k === "wrong"
+        ? { destination: "ES" }
+        : k === "identity"
+          ? { order: "9999" }
+          : k === "date"
+            ? { posted: "2028-01-01" }
+            : k === "ambiguous"
+              ? { confidence: 0.9 }
+              : k === "prior"
+                ? { kind: "unclear", priorProof: true }
+                : k === "unsafe"
+                  ? { number: "abc" }
+                  : k === "amount"
+                    ? { kind: "manual" }
+                    : k === "repeat"
+                      ? { kind: "unclear", priorProof: true }
+                      : {},
+  );
+  expect(c?.state).toBe("review");
+  expect(await row(f)).toBeNull();
+});
+test("11: delivered scan triggers physical check, alert at 24 h, then only full payment completes", async () => {
+  const { f, finish, get, now } = await parcelFixture("FR");
+  await finish();
+  const p = await get();
+  if (!p) throw Error("missing");
+  await f.t.run((ctx) => ctx.db.patch(p._id, { lease: "owned" }));
+  await f.t.mutation(internal.returnParcels.apply, {
+    id: p._id,
+    lease: "expired",
+    full: 2500,
+    problem: false,
+  });
+  expect((await get())?.stage).toBe("transit");
+  await f.t.mutation(internal.returnParcels.apply, {
+    id: p._id,
+    lease: "owned",
+    scan: { registered: true, status: "Delivered", movement: now - 3600000 },
+    problem: false,
+  });
+  expect((await get())?.stage).toBe("delivered");
+  expect((await get())?.alert).toBeUndefined();
+  vi.setSystemTime(now + 23 * 3600000);
+  await f.t.run((ctx) => ctx.db.patch(p._id, { lease: "2" }));
+  await f.t.mutation(internal.returnParcels.apply, { id: p._id, lease: "2", problem: true });
+  expect((await get())?.alert).toContain("24 h");
+  await f.t.run((ctx) => ctx.db.patch(p._id, { lease: "3" }));
+  await f.t.mutation(internal.returnParcels.apply, {
+    id: p._id,
+    lease: "3",
+    full: 2500,
+    problem: false,
+  });
+  expect((await get())?.stage).toBe("done");
+});
+test.each([
+  "form",
+  "unclear",
+  "posted",
+  "arrival",
+  "delay",
+  "refund",
+  "incomplete",
+  "label",
+] as const)("11: %s is routed once, with the right facts", async (kind) => {
+  const { f, job, get, finish, now } = await parcelFixture(
+    "FR",
+    ["form", "unclear", "incomplete"].includes(kind) ? 1 : 0,
+    "Bonjour, voici les informations pour le retour #SYNTHETIC1001.",
+  );
+  const p = await get();
+  if (!p) throw Error();
+  const inTransit = kind === "arrival" || kind === "delay";
+  if (inTransit)
+    await f.t.run((ctx) =>
+      ctx.db.patch(p._id, {
+        stage: "transit",
+        number: "RR987654321FR",
+        registered: true,
+        posted: now - 9 * day,
+      }),
+    );
+  if (kind === "incomplete")
+    await f.t.run(async (ctx) => {
+      const o = await ctx.db.query("shopifyOrders").unique();
+      if (o) await ctx.db.patch(o._id, { items: [...o.items, { ...o.items[0], id: "item2" }] });
+    });
+  if (kind === "label")
+    await f.t.run(async (ctx) => {
+      const c = await ctx.db.get(job);
+      if (!c?.orderId) throw Error();
+      await ctx.db.patch(p._id, { destination: "CN" });
+      await ctx.db.insert("automaticReplies", {
+        shopId: c.shopId,
+        receiptId: await ctx.db.insert(
+          "emailReceipts",
+          await (async () => {
+            const r = await ctx.db.get(f.receiptId);
+            if (!r) throw Error();
+            const { _id, _creationTime, ...rest } = r;
+            return { ...rest, key: "previous-incoming", receivedAt: now - day };
+          })(),
+        ),
+        conversationId: c.conversationId,
+        revision: c.revision,
+        processVersion: PROCESS_VERSION,
+        createdAt: now - day,
+        expiresAt: now + day,
+        nextAttemptAt: now - day,
+        status: "sent",
+        attempts: 1,
+        providerId: "previous",
+        sentAt: now - day,
+        returnStep: {
+          action: "instructions",
+          firstAt: now - day,
+          notifiedAt: now - day,
+          orderId: c.orderId,
+          cents: 2500,
+        },
+        payload: {
+          from: "fixture@gmail.com",
+          to: ["client@example.com"],
+          reply_to: "fixture@gmail.com",
+          headers: {},
+          subject: "Retour",
+          text: "Test depot",
+        },
+      });
+    });
+  const facts = {
+    kind,
+    number: "",
+    posted: "",
+    destination: "",
+    missing: kind === "incomplete" ? "item" : "",
+    clear: kind === "form",
+  };
+  const snapshot = inTransit
+    ? { status: "InTransit", registered: true, movement: now - (kind === "delay" ? 7 : 1) * day }
+    : undefined;
+  const initial = await finish(facts, snapshot, kind === "refund");
+  expect(initial?.state).toBe("ready");
+  const expected = {
+    form: "Test France",
+    unclear: "plus nette",
+    posted: "photo du reçu",
+    arrival: "en transit",
+    delay: "pas progressé",
+    refund: "25,00",
+    incomplete: "Quel article",
+    label: "à votre charge",
+  };
+  expect(initial?.preview).toContain(expected[kind]);
+  if (kind === "delay") expect((await get())?.alert).toContain("7 jours");
+  vi.setSystemTime(now + 900000);
+  const rechecked = await finish(facts, snapshot, kind === "refund");
+  expect(rechecked?.replyId).toBeTruthy();
+  const r = await requireRow(f);
+  expect(
+    (await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id }))?.payload.text,
+  ).toContain(expected[kind]);
+});
+test("11: a human cancels a pending message with no send", async () => {
+  const { f, finish, job, now } = await parcelFixture();
+  await finish();
+  await f.shop.client.mutation(api.automaticReplies.cancel, { receiptId: f.receiptId });
+  vi.setSystemTime(now + 900000);
+  expect(await f.t.mutation(internal.refundCases.claim, { id: job })).toBeNull();
+  expect(await row(f)).toBeNull();
+});
