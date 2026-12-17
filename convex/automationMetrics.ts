@@ -191,16 +191,20 @@ async function observation(ctx: QueryCtx, r: Receipt): Promise<typeof result.typ
     message?.conversationId &&
     (await handsOff(ctx, r, message.conversationId))
   );
+  // requiresTeamAction describes who owns the next step, not why routing stopped.
+  const decision = last?.reason ?? r.automationBlock;
   const reason =
     last?.status === "failed" || last?.status === "uncertain"
       ? last.status
-      : (last?.reason ??
-        r.automationBlock ??
-        (review?.requiresTeamAction ? "human_required" : review?.reason));
+      : (!decision || decision === "classification_or_rule") &&
+          review &&
+          review.reason !== "automatic_rule" &&
+          review.reason !== "auto_reply_disabled"
+        ? review.reason
+        : (decision ?? (review?.requiresTeamAction ? "human_required" : review?.reason));
   const gap =
     (outcome === "manual" || outcome === "blocked") &&
     (reason === "no_authorized_rule" ||
-      (reason === "classification_or_rule" && review?.reason === "no_authorized_rule") ||
       ((category === "other" || category === "presales") &&
         !r.classification?.needsReview &&
         !review?.requiresTeamAction &&
