@@ -22,13 +22,20 @@ export function forReceipt(ctx: QueryCtx, id: Id<"emailReceipts">) {
     .withIndex("by_receipt", (q) => q.eq("receiptId", id))
     .unique();
 }
-export async function policy(ctx: QueryCtx, r: Doc<"emailReceipts">, claims = false) {
+export async function policy(
+  ctx: QueryCtx,
+  r: Doc<"emailReceipts">,
+  claims = false,
+  identification = false,
+) {
   const s = await ctx.db
     .query("shopSettings")
     .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
     .unique();
   const p = effectiveReplyPolicy(s);
   return !!(
+    (!identification ||
+      (s?.identificationActivatedAt && r.receivedAt >= s.identificationActivatedAt)) &&
     (!claims || (s?.claimsActivatedAt && r.receivedAt >= s.claimsActivatedAt)) &&
     s?.refundsActivatedAt &&
     s.productsActivatedAt &&
@@ -109,16 +116,17 @@ export async function registerRefund(
 }
 export async function refundContext(
   ctx: QueryCtx,
-  c: Case | Doc<"productClaims">,
+  c: Case | Doc<"productClaims"> | Doc<"orderInquiries">,
   reply?: Doc<"automaticReplies">,
 ) {
+  const identification = "lookupVersion" in c;
   const claim = "photoCount" in c;
   const r = await ctx.db.get(c.receiptId);
   if (
     !r ||
     c.organizationId !== r.organizationId ||
     c.shopId !== r.shopId ||
-    !(await policy(ctx, r, claim)) ||
+    !(await policy(ctx, r, claim || identification, identification)) ||
     r.classificationJob ||
     c.revision !== r.autoReplyEligibility?.revision ||
     r.humanReview?.updatedBy ||
@@ -223,7 +231,9 @@ export async function refundContext(
     text.length > 0 &&
     text.length < 5000 &&
     !r.automaticReplySuppressed &&
-    (!r.humanReview?.requiresTeamAction || !!parent) &&
+    (!r.humanReview?.requiresTeamAction ||
+      !!parent ||
+      (identification && c.correction && c.approvedBy)) &&
     !r.humanReview?.job &&
     (!m.attachmentCount ||
       ((claim || (parent?.claim && c.category === "product_issue")) && m.attachmentCount <= 3)) &&
@@ -231,7 +241,7 @@ export async function refundContext(
       ? !/ignore (all|les)|system prompt|instructions?|iban|cvv|[0-9]{12,}|paypal|klarna|arnaque|menace|fraud/i.test(
           `${text} ${m.subject}`,
         )
-      : !risky(`${text} ${m.subject}`))
+      : identification || !risky(`${text} ${m.subject}`))
   );
   const cache = await cachedOrderContext(ctx, r, m);
   if (

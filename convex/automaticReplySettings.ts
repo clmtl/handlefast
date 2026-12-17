@@ -11,6 +11,7 @@ export const get = query({
   args: { shopId: v.id("shops") },
   returns: v.object({
     enabled: v.boolean(),
+    identificationEnabled: v.boolean(),
     claimsEnabled: v.boolean(),
     refundsEnabled: v.boolean(),
     productsEnabled: v.boolean(),
@@ -33,6 +34,9 @@ export const get = query({
     const policy = effectiveReplyPolicy(settings);
     return {
       enabled: policy.enabled,
+      identificationEnabled: Boolean(
+        settings?.identificationActivatedAt && settings.claimsActivatedAt,
+      ),
       claimsEnabled: Boolean(settings?.claimsActivatedAt && settings.refundsActivatedAt),
       refundsEnabled: Boolean(settings?.refundsActivatedAt && settings.productsActivatedAt),
       productsEnabled: Boolean(
@@ -196,6 +200,7 @@ export const activateGmailProcess = internalMutation({
 export const activateReturns = internalMutation({
   args: {
     shops: v.array(v.object({ shopId: v.id("shops"), domain: v.string(), revision: v.number() })),
+    identification: v.optional(v.boolean()),
     claims: v.optional(v.boolean()),
     refunds: v.optional(v.boolean()),
     products: v.optional(v.boolean()),
@@ -207,7 +212,7 @@ export const activateReturns = internalMutation({
   returns: v.array(v.object({ domain: v.string(), active: v.boolean(), ready: v.boolean() })),
   handler: async (
     ctx,
-    { shops, dryRun, incidents, changes, deadlines, products, refunds, claims },
+    { shops, dryRun, incidents, changes, deadlines, products, refunds, claims, identification },
   ) => {
     if (
       shops.length !== 9 ||
@@ -233,24 +238,30 @@ export const activateReturns = internalMutation({
         .query("inboundEmailRoutes")
         .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
         .first();
-      const enabledAt = claims
-        ? settings?.claimsActivatedAt
-        : refunds
-          ? settings?.refundsActivatedAt
-          : products
-            ? settings?.productsActivatedAt
-            : deadlines
-              ? settings?.deadlinesActivatedAt
-              : changes
-                ? settings?.changesActivatedAt
-                : incidents
-                  ? settings?.incidentsActivatedAt
-                  : settings?.returnsActivatedAt;
+      const enabledAt = identification
+        ? settings?.identificationActivatedAt
+        : claims
+          ? settings?.claimsActivatedAt
+          : refunds
+            ? settings?.refundsActivatedAt
+            : products
+              ? settings?.productsActivatedAt
+              : deadlines
+                ? settings?.deadlinesActivatedAt
+                : changes
+                  ? settings?.changesActivatedAt
+                  : incidents
+                    ? settings?.incidentsActivatedAt
+                    : settings?.returnsActivatedAt;
       const ready = Boolean(
-        (!claims ||
-          (!!settings?.refundsActivatedAt &&
-            !!settings.productsActivatedAt &&
+        (!identification ||
+          (settings?.claimsActivatedAt &&
+            settings.refundsActivatedAt &&
             conn?.scopes.includes("read_orders"))) &&
+          (!claims ||
+            (!!settings?.refundsActivatedAt &&
+              !!settings.productsActivatedAt &&
+              conn?.scopes.includes("read_orders"))) &&
           (!refunds || !!settings?.productsActivatedAt) &&
           (!(products || refunds) || !!settings?.deadlinesActivatedAt) &&
           (!(deadlines || products || refunds) ||
@@ -286,19 +297,21 @@ export const activateReturns = internalMutation({
         if (!enabledAt)
           await ctx.db.patch(
             settings._id,
-            claims
-              ? { claimsActivatedAt: now, updatedAt: now }
-              : refunds
-                ? { refundsActivatedAt: now, updatedAt: now }
-                : products
-                  ? { productsActivatedAt: now, updatedAt: now }
-                  : deadlines
-                    ? { deadlinesActivatedAt: now, updatedAt: now }
-                    : changes
-                      ? { changesActivatedAt: now, updatedAt: now }
-                      : incidents
-                        ? { incidentsActivatedAt: now, updatedAt: now }
-                        : { returnsActivatedAt: now, updatedAt: now },
+            identification
+              ? { identificationActivatedAt: now, updatedAt: now }
+              : claims
+                ? { claimsActivatedAt: now, updatedAt: now }
+                : refunds
+                  ? { refundsActivatedAt: now, updatedAt: now }
+                  : products
+                    ? { productsActivatedAt: now, updatedAt: now }
+                    : deadlines
+                      ? { deadlinesActivatedAt: now, updatedAt: now }
+                      : changes
+                        ? { changesActivatedAt: now, updatedAt: now }
+                        : incidents
+                          ? { incidentsActivatedAt: now, updatedAt: now }
+                          : { returnsActivatedAt: now, updatedAt: now },
           );
       }
       result.push({ domain, ready, active: !!enabledAt || !dryRun });

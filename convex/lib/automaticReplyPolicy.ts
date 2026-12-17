@@ -4,6 +4,7 @@ import { marker } from "./claimPolicy";
 import { type Category, categoryValidator, requiresDecision } from "./emailClassificationPolicy";
 import { translation } from "./emailTranslationPolicy";
 import { storedReviewStatus } from "./humanReviewPolicy";
+import { inquiryMarker } from "./identificationPolicy";
 import { incidentStep } from "./incidentModel";
 import { productStep } from "./productPolicy";
 import { refundMarker } from "./refundPolicy";
@@ -92,6 +93,7 @@ export const emailPayload = v.object({
 export type EmailPayload = Infer<typeof emailPayload>;
 export const emailSendProvider = v.union(v.literal("resend"), v.literal("ses"), v.literal("gmail"));
 export const automaticReplyFields = {
+  identification: v.optional(inquiryMarker),
   claim: v.optional(marker),
   refund: v.optional(refundMarker),
   product: v.optional(productStep),
