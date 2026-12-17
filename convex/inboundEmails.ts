@@ -398,7 +398,7 @@ export const ingestFromWorker = internalMutation({
               .first()
           : null;
         const ourCopy =
-          outbound?.claim &&
+          (outbound?.identification || outbound?.claim) &&
           outbound.status === "sent" &&
           outbound.providerId &&
           (await ctx.db.get(latest.receiptId))?.key ===

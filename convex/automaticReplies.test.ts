@@ -3167,3 +3167,274 @@ test("08: refund acknowledged but never performed", async () => {
   expect(c?.cents).toBe(2500);
   expect(c?.eligible).toBe(false);
 });
+
+import type { Assessment } from "./lib/identificationPolicy";
+import type { Matches } from "./lib/identificationShopify";
+
+const buyer09: Assessment = {
+  intent: "missing",
+  locale: "fr",
+  confidence: 0.99,
+  unsafe: false,
+  debited: false,
+  proof: false,
+  noEmail: false,
+  alreadyChecked: false,
+  mismatch: false,
+  name: "",
+  date: "",
+  phone: "",
+  alternate: "",
+  zip: "",
+  reference: "",
+  knowsContact: false,
+  noName: false,
+  noZip: false,
+  noDate: false,
+};
+async function lookupFixture(
+  mode: "prep" | "absent" | "sent" | "unknown" | "attachment" | "unsigned" | "before" = "prep",
+  text = "Bonjour, je n’ai reçu aucune confirmation de commande.",
+) {
+  const { f, id: old, now, o } = await refundFixture(text);
+  const id = await f.t.run(async (ctx) => {
+    const s = await ctx.db.query("shopSettings").first(),
+      m = await ctx.db.query("supportMessages").first();
+    if (!s || !m) throw Error();
+    await ctx.db.delete(old);
+    await ctx.db.patch(s._id, {
+      claimsActivatedAt: now - 1,
+      identificationActivatedAt: mode === "before" ? now + 1 : now - 1,
+    });
+    await ctx.db.patch(f.receiptId, {
+      expiresAt: now + 30 * day,
+      classification: { ...classification, category: "order_confirmation", version: 2 },
+    });
+    if (mode === "attachment") await ctx.db.patch(m._id, { attachmentCount: 1 });
+    if (mode === "unsigned") await ctx.db.patch(m._id, { headers: [] });
+    if (mode === "unknown") await ctx.db.patch(o.orderId, { email: "unrelated@example.org" });
+    if (mode === "absent") await ctx.db.patch(o.orderId, { email: undefined });
+    if (mode === "prep" || mode === "absent") {
+      await ctx.db.patch(o.orderId, { fulfillmentStatus: "UNFULFILLED" });
+      await ctx.db.patch(o.shipmentId, { active: false });
+    } else await ctx.db.patch(o.shipmentId, { eventAt: now - 15000 });
+    await routeSupportReply(ctx, f.receiptId);
+    await routeSupportReply(ctx, f.receiptId);
+    return (await ctx.db.query("orderInquiries").unique())?._id;
+  });
+  const lock = async () => {
+    if (!id) throw Error("No case");
+    await f.t.run(async (ctx) => {
+      const g = await ctx.db.query("gmailConnections").first();
+      if (g) await ctx.db.patch(g._id, { lastSync: Date.now() });
+    });
+    return f.t.mutation(internal.orderInquiries.lock, { id });
+  };
+  const read = () => f.t.run((ctx) => (id ? ctx.db.get(id) : Promise.resolve(null)));
+  const live: Matches = {
+    history: false,
+    truncated: false,
+    rows:
+      mode === "unknown"
+        ? []
+        : [
+            {
+              gid: "gid://shopify/Order/1",
+              same: true,
+              ref: false,
+              absent: false,
+              paid: true,
+              updated: now,
+              status: mode === "prep" || mode === "absent" ? "UNFULFILLED" : "FULFILLED",
+              number: mode === "prep" || mode === "absent" ? undefined : "SYNTHETIC-NEVER-REGISTER",
+            },
+          ],
+  };
+  const step = async (a: Assessment = buyer09, data = live) => {
+    const j = await lock();
+    if (!id || !j) throw Error(`Missing lock ${(await read())?.note}`);
+    await f.t.mutation(internal.orderInquiries.finish, { id, token: j.token, a, live: data });
+  };
+  return { f, id, now, o, read, step, lock, live };
+}
+test.each([
+  "missing",
+  "account",
+  "resend",
+] as const)("09: verified %s reply, only once, on Gmail at 15 min and closed after send", async (intent) => {
+  const { f, lock, read, step, now } = await lookupFixture();
+  const a = { ...buyer09, intent };
+  await step(a);
+  expect((await read())?.state).toBe("scheduled");
+  expect(await row(f)).toBeNull();
+  vi.setSystemTime(now + 899999);
+  expect(await lock()).toBeNull();
+  vi.setSystemTime(now + 900000);
+  await step(a);
+  const r = await requireRow(f);
+  expect(r.identification?.close).toBe(true);
+  const send = await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id });
+  expect(send?.payload.text).toContain("#SYNTHETIC1001");
+  expect(send?.payload.text).toContain(
+    intent === "account" ? "espace client" : intent === "resend" ? "récapitulatif" : "préparation",
+  );
+  expect(send?.payload.text).not.toMatch(/PRIVATE|avons renvoyé|@|Flowpallet/);
+  expect(send?.gmail?.strictThread).toBe(true);
+  if (!send) throw Error();
+  await f.t.mutation(internal.automaticReplies.sent, {
+    id: r._id,
+    token: send.token,
+    providerId: "provider",
+    gmailThreadId: "abcd",
+  });
+  expect((await read())?.state).toBe("done");
+  expect((await receipt(f))?.humanReview?.status).toBe("resolved");
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id })).toBeNull();
+});
+test("09: shipment requires live matching tracking and storefront URL", async () => {
+  const { live, step, read, now, f } = await lookupFixture("sent");
+  await step();
+  expect((await read())?.preview).toContain("https://");
+  expect((await read())?.preview).not.toMatch(/17track|myshopify|PRIVATE/);
+  vi.setSystemTime(now + 900000);
+  live.rows[0].number = "CHANGED";
+  await step(buyer09, live);
+  expect((await read())?.state).toBe("review");
+  expect(await row(f)).toBeNull();
+});
+test.each([
+  "otherShop",
+  "missing",
+  "change",
+] as const)("09: no order information in %s request", async (intent) => {
+  const { step, read } = await lookupFixture("unknown");
+  await step({ ...buyer09, intent, knowsContact: true });
+  const c = await read();
+  expect(c?.action).toBe(intent === "missing" ? "ask" : intent === "change" ? "change" : "shop");
+  expect(c?.preview).not.toMatch(/SYNTHETIC|@|téléphone|numéro de commande|PRIVATE/);
+});
+test("09: identity mismatch and missing address force manual verification", async () => {
+  const { step, read, live, f } = await lookupFixture();
+  live.rows[0].same = false;
+  live.rows[0].absent = true;
+  await step({ ...buyer09, noEmail: true }, live);
+  expect((await read())?.state).toBe("review");
+  expect((await read())?.note).toContain("Adresse absente");
+  expect(await row(f)).toBeNull();
+  const rows = await f.shop.client.query(api.orderInquiries.list, {
+    organizationId: f.shop.organizationId,
+  });
+  expect(rows[0]?.url).toMatch(/^https:\/\/admin.shopify.com\/store\//);
+});
+test("09: masked payment proof only after identification attempts", async () => {
+  const { step, read } = await lookupFixture(
+    "unknown",
+    "Je suis Test Client, le 25 janvier j’ai été débité. Code postal 75001.",
+  );
+  await step({
+    ...buyer09,
+    debited: true,
+    knowsContact: true,
+    name: "Test Client",
+    date: "25 janvier",
+    zip: "75001",
+  });
+  expect((await read())?.action).toBe("proof");
+  expect((await read())?.preview).toContain("masquer");
+});
+test.each(["unsigned", "attachment", "before"] as const)("09: block %s", async (mode) => {
+  const { f, read, lock, id } = await lookupFixture(mode);
+  if (mode === "before") {
+    expect(id).toBeNull();
+    expect((await row(f))?.identification).toBeUndefined();
+    return;
+  } else {
+    expect(await lock()).toBeNull();
+    expect((await read())?.state).toBe("review");
+  }
+  expect(await row(f)).toBeNull();
+});
+test.each([
+  "manual",
+  "unpaid",
+  "multiple",
+  "new",
+  "settings",
+  "outdated",
+] as const)("09: veto %s at send time", async (mode) => {
+  const { f, read, lock, step, live, now, o } = await lookupFixture();
+  await step();
+  if (mode === "manual")
+    await f.shop.client.mutation(api.automaticReplies.cancel, { receiptId: f.receiptId });
+  if (mode === "settings")
+    await f.t.run(async (ctx) => {
+      const s = await ctx.db.query("shopSettings").first();
+      if (s) await ctx.db.patch(s._id, { identificationActivatedAt: undefined });
+    });
+  if (mode === "outdated")
+    await f.t.run((ctx) => ctx.db.patch(o.orderId, { sourceUpdatedAt: now + 2 }));
+  if (mode === "new")
+    await f.t.run(async (ctx) => {
+      const m = await ctx.db.query("supportMessages").first();
+      if (!m) throw Error();
+      const { _id, _creationTime, ...base } = m;
+      await ctx.db.insert("supportMessages", {
+        ...base,
+        receiptId: undefined,
+        receivedAt: now + 5,
+        messageId: "<another@example.com>",
+      });
+    });
+  vi.setSystemTime(now + 900000);
+  if (mode === "unpaid" || mode === "multiple") {
+    if (mode === "unpaid") live.rows[0].paid = false;
+    else live.rows.push({ ...live.rows[0], gid: "gid://shopify/Order/2" });
+    await step(buyer09, live);
+  } else expect(await lock()).toBeNull();
+  expect((await read())?.state).toBe("review");
+  expect(await row(f)).toBeNull();
+});
+
+test.each([
+  true,
+  false,
+])("09: explicit approval requires synced email and a fresh Shopify match (%s)", async (match) => {
+  const { f, id, now, o, read, step, live } = await lookupFixture(
+    "absent",
+    "Bonjour, j’ai oublié mon e-mail pour la commande #SYNTHETIC1001.",
+  );
+  if (!id) throw Error();
+  const a = { ...buyer09, intent: "change" as const, noEmail: true, reference: "SYNTHETIC1001" };
+  Object.assign(live.rows[0], { same: false, absent: true, ref: true });
+  await step(a);
+  expect((await read())?.state).toBe("review");
+  expect((await read())?.correction).toBe(true);
+  const confirm = () => f.shop.client.mutation(api.orderInquiries.confirmCorrection, { id });
+  await expect(confirm()).rejects.toThrow("SyncRequired");
+  vi.setSystemTime(now + 60000);
+  await f.t.run(async (ctx) => {
+    await ctx.db.patch(o.orderId, { email: "client@example.com", sourceUpdatedAt: now + 60000 });
+    const r = await ctx.db.get(f.receiptId);
+    if (r?.humanReview)
+      await ctx.db.patch(f.receiptId, {
+        humanReview: { ...r.humanReview, job: undefined, requiresTeamAction: true },
+      });
+  });
+  expect(await row(f)).toBeNull();
+  await confirm();
+  await expect(confirm()).rejects.toThrow("Unavailable");
+  Object.assign(live.rows[0], { same: true, absent: false, updated: now + 60000 });
+  await step(a);
+  expect((await read())?.state).toBe("scheduled");
+  vi.setSystemTime(now + 900000);
+  live.rows[0].same = match;
+  await step(a);
+  if (!match) {
+    expect((await read())?.state).toBe("review");
+    expect(await row(f)).toBeNull();
+    return;
+  }
+  const r = await requireRow(f);
+  const send = await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id });
+  expect(send?.payload.text).toContain("désormais");
+});

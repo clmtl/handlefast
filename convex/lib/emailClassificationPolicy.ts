@@ -71,7 +71,7 @@ order_status: simple whereabouts, shipping progress, tracking link request or ET
 tracking_issue: broken link, invalid number, unavailable or stagnant tracking without a confirmed incident.
 delivery_issue: substantial or explicit overdue delay, failed delivery, lost parcel, delivered but not received.
 delivery_deadline: delivery required by a specific date or event, including before purchase.
-order_confirmation: cannot find order or missing order confirmation (not a missing tracking update).
+For actual delivery delays or a blocked tracking number prioritize delivery_issue or tracking_issue over a missing confirmation. order_confirmation: cannot find order, missing purchase confirmation, request to resend order confirmation, purchase absent from account, missing or incorrect contact email for order notifications (not a missing tracking update or change to the shipping address).
 cancellation: stop or cancel an order. order_change: edit address, size, colour, contents or other order details.
 product_question: product specifics, fit, size, compatibility or stock before purchase.
 presales: general pre-purchase questions, shipping options, general delivery times or store policies.
