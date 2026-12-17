@@ -64,6 +64,7 @@ function provider(
   options: { ambiguousCreate?: boolean; pending?: "authorization_pending" | "slow_down" } = {},
 ) {
   const state = {
+    granted: "read_orders",
     created: 0,
     appName: "",
     organizationId: "",
@@ -183,7 +184,9 @@ function provider(
       return json({ data: { app: app() } });
     }
     if (url.endsWith("/admin/oauth/access_token"))
-      return json({ access_token: "private-order-token", scope: "read_orders" });
+      return json({ access_token: "private-order-token", scope: state.granted });
+    if (body.query?.includes("DiscountEvidence"))
+      return json({ data: { codeDiscountNodeByCode: null } });
     if (body.query?.includes("SupportShop"))
       return json({
         data: {
@@ -321,6 +324,32 @@ describe("browser-only Shopify installation", () => {
     const consumed = await t.run((ctx) => ctx.db.get(sessionId));
     expect(consumed?.secret).toBeUndefined();
     expect(consumed?.oauthHash).toBeUndefined();
+    const permissions = async () => {
+      const u = new URL(
+        await w.client.action(api.shopifyGuidedActions.requestDiscounts, { shopId: w.shopId }),
+      );
+      expect(u.searchParams.get("scope")).toBe("read_orders,read_discounts");
+      return callbackQuery(u.searchParams.get("state") ?? "");
+    };
+    p.state.granted = "read_orders,write_discounts";
+    await expect(
+      w.client.action(api.shopifyGuidedActions.callback, { query: await permissions() }),
+    ).rejects.toThrow();
+    expect((await t.run((ctx) => ctx.db.query("shopifyConnections").first()))?.scopes).toEqual([
+      "read_orders",
+    ]);
+    p.state.granted = "read_orders,read_discounts";
+    const grant = await permissions();
+    expect(await w.client.action(api.shopifyGuidedActions.callback, { query: grant })).toBe(
+      w.shopId,
+    );
+    expect(await t.run((ctx) => ctx.db.query("shopifyConnections").first())).toMatchObject({
+      scopes: ["read_orders", "read_discounts"],
+      generation: connection?.generation,
+    });
+    await expect(
+      w.client.action(api.shopifyGuidedActions.callback, { query: grant }),
+    ).rejects.toThrow();
     await expect(w.client.action(api.shopifyGuidedActions.callback, { query })).rejects.toThrow(
       "ShopifySessionExpired",
     );
