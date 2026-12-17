@@ -1970,3 +1970,227 @@ test("03: team intervention during the delay cancels supplier opening", async ()
   expect(await reserve()).toBeNull();
   expect(await f.t.run((ctx) => ctx.db.query("supplierCases").first())).toBeNull();
 });
+
+async function requestFixture(
+  text = "Bonjour, je souhaite annuler ma commande #SYNTHETIC1001.",
+  auth = "mx.google.com; dmarc=pass header.from=example.com",
+  intent: "cancel" | "address" | "variant" = "cancel",
+) {
+  vi.setSystemTime(Date.UTC(2027, 0, 29, 18));
+  const f = await fixture({ text, headers: [{ name: "authentication-results", value: auth }] });
+  googleMock();
+  const gmail = await link(f);
+  const o = await seedOrder(f);
+  vi.stubEnv("REQUIRE_EMAIL_APPROVAL", "true");
+  vi.stubEnv("SAV_GMAIL_PROCESS_VERSION", String(PROCESS_VERSION));
+  vi.stubEnv("FLOWPALLET_SAV", "test");
+  const now = Date.now();
+  await f.t.run(async (ctx) => {
+    const settings = await ctx.db.query("shopSettings").first();
+    if (!settings) throw Error("missing");
+    await ctx.db.patch(settings._id, {
+      incidentsActivatedAt: now - 1,
+      changesActivatedAt: now - 1,
+    });
+    await ctx.db.patch(gmail._id, { lastSync: now, scanSince: undefined });
+    await ctx.db.patch(o.connectionId, { domain: "8vvazz-uj.myshopify.com", syncedAt: now });
+    await ctx.db.patch(f.receiptId, {
+      expiresAt: now + 30 * day,
+      classification: {
+        ...classification,
+        category: intent === "cancel" ? "cancellation" : "order_change",
+        version: 2,
+      },
+    });
+    await ctx.db.patch(o.orderId, { fulfillmentStatus: "UNFULFILLED" });
+    await ctx.db.patch(o.shipmentId, { active: false });
+  });
+  const id = (await requireRow(f))._id;
+  const claim = await f.t.mutation(internal.automaticReplies.claimPreparation, { id });
+  if (!claim?.change || !claim.incidentInput) throw Error(`No 04: ${(await requireRow(f)).reason}`);
+  const flow = {
+    stage: "Processing",
+    checkedAt: now,
+    parcels: [],
+    trackingUnavailable: false,
+    ticketUnavailable: false,
+    ticket: null,
+  };
+  await f.t.mutation(internal.automaticReplies.prepared, {
+    id,
+    token: claim.token,
+    contextKey: claim.contextKey,
+    flow,
+    target: {
+      street: "1 rue Test",
+      zip: "75001",
+      extra: "",
+      city: "Paris",
+      country: "France",
+      variant: "L",
+    },
+    plan: { ...plan, customerLocale: "fr", intent },
+  });
+  const reply = await requireRow(f);
+  const input = claim.incidentInput;
+  const reserve = () =>
+    f.t.mutation(internal.automaticReplies.reserveChange, {
+      id,
+      input,
+      meta: { kind: "cancel", digest: "hash", before: "before" },
+      flow,
+    });
+  return { f, o, id, flow, reply, reserve, now, gmail };
+}
+async function requestSent() {
+  const data = await requestFixture();
+  const { f, id, flow, reply, reserve, now, gmail } = data;
+  expect([reply.change?.kind, reply.reason]).toEqual(["cancel", undefined]);
+  expect(reply.payload?.text).toContain("demandé");
+  const caseId = await reserve();
+  if (!caseId) throw Error(`No claim ${(await requireRow(f)).reason}`);
+  expect(await reserve()).toBeNull();
+  await f.t.mutation(internal.automaticReplies.finishChange, { caseId, ticketId: "123" });
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id })).toBeNull();
+  vi.setSystemTime(now + 900000);
+  await f.t.run((ctx) => ctx.db.patch(gmail._id, { lastSync: Date.now() }));
+  expect(
+    await f.t.mutation(internal.automaticReplies.verifyChange, {
+      id,
+      flow: {
+        ...flow,
+        checkedAt: Date.now(),
+        ticket: { status: "Pending", unread: false, messages: [] },
+      },
+      activeId: "123",
+    }),
+  ).toBe(true);
+  const send = await f.t.mutation(internal.automaticReplies.claimSend, { id });
+  if (!send?.gmail) throw Error(`No Gmail ${(await requireRow(f)).reason}`);
+  await f.t.mutation(internal.automaticReplies.sent, {
+    id,
+    token: send.token,
+    providerId: "1",
+    gmailThreadId: "thread",
+  });
+  expect((await receipt(f))?.humanReview?.requiresTeamAction).toBe(true);
+  return { ...data, caseId };
+}
+test("04: immediate supplier request, 15min Gmail, single reminder after 6 elapsed hours including weekends", async () => {
+  const { f, caseId, now } = await requestSent();
+  const check = () => f.t.mutation(internal.supplierInquiries.checked, { caseId, result: "quiet" });
+  const at = now + 6 * 3600000;
+  expect((await f.t.run((ctx) => ctx.db.get(caseId)))?.remindAt).toBe(at);
+  vi.setSystemTime(at - 1);
+  expect(await check()).toBe(false);
+  vi.setSystemTime(at);
+  expect(await check()).toBe(true);
+  expect(await check()).toBe(false);
+  await f.t.mutation(internal.supplierInquiries.reminded, { caseId, ok: true });
+  expect(await check()).toBe(false);
+});
+test("04: unconfirmed opening blocks acknowledgement and duplicate opening", async () => {
+  const { f, id, reserve, now } = await requestFixture();
+  const caseId = await reserve();
+  if (!caseId) throw Error("No case");
+  await f.t.mutation(internal.automaticReplies.finishChange, { caseId, ticketId: null });
+  vi.setSystemTime(now + 900000);
+  expect(await reserve()).toBeNull();
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id })).toBeNull();
+  expect((await receipt(f))?.humanReview?.requiresTeamAction).toBe(true);
+});
+test.each([
+  "Je ne veux pas annuler ma commande.",
+  "Je souhaite annuler et ouvrir un litige PayPal.",
+  "Annulez seulement un article.",
+  "Si le colis arrive demain, je veux annuler.",
+])("04: model cannot force cancellation for %s", async (text) => {
+  const { reply, reserve } = await requestFixture(text);
+  expect(reply.change).toBeUndefined();
+  expect(await reserve()).toBeNull();
+});
+test("04: forged domain does not trigger a supplier request", async () => {
+  const { reply, reserve } = await requestFixture(
+    undefined,
+    "mx.google.com; dmarc=pass header.from=example.com.evil",
+  );
+  expect(reply.change?.kind).toBe("authenticate");
+  expect(await reserve()).toBeNull();
+});
+test("04: downstream activity stops the reminder", async () => {
+  const { f, caseId, now } = await requestSent();
+  await f.t.mutation(internal.supplierInquiries.checked, { caseId, result: "answered" });
+  vi.setSystemTime(now + 6 * 3600000);
+  expect(await f.t.mutation(internal.supplierInquiries.checked, { caseId, result: "quiet" })).toBe(
+    false,
+  );
+});
+test("04: an acknowledgement, supplier text or partial refund cannot confirm a cancellation", async () => {
+  const { f, caseId, id, o, gmail } = await requestSent();
+  const claim = () =>
+    f.t.mutation(internal.automaticReplies.claimConfirmation, {
+      caseId,
+      replyId: id,
+      ticketId: "123",
+      checkedAt: Date.now(),
+    });
+  await f.t.mutation(internal.supplierInquiries.checked, { caseId, result: "answered" });
+  expect(await claim()).toBeNull();
+  vi.setSystemTime(Date.now() + 3600000);
+  await f.t.run(async (ctx) => {
+    await ctx.db.patch(gmail._id, { lastSync: Date.now() });
+    await ctx.db.patch(o.orderId, {
+      cancelled: true,
+      financialStatus: "PARTIALLY_REFUNDED",
+      refunded: "4",
+    });
+  });
+  expect(await claim()).toBeNull();
+  await f.t.run((ctx) => ctx.db.patch(o.orderId, { financialStatus: "REFUNDED", refunded: "25" }));
+  const sent = await claim();
+  expect(sent?.gmail.threadId).toBe("thread");
+  expect(sent?.payload.text).toContain("remboursement intégral a été effectué");
+  expect(await claim()).toBeNull();
+  if (!sent) throw Error("missing");
+  await f.t.mutation(internal.automaticReplies.sent, {
+    id: sent.id,
+    token: sent.token,
+    providerId: "2",
+    gmailThreadId: "thread",
+  });
+  expect((await receipt(f))?.humanReview?.status).toBe("waiting_customer");
+});
+test("04: team takeover prevents automatic confirmation", async () => {
+  const { f, caseId, id, o } = await requestSent();
+  const review = (await receipt(f))?.humanReview;
+  if (!review) throw Error("missing");
+  await f.t.run(async (ctx) => {
+    await ctx.db.patch(f.receiptId, { humanReview: { ...review, editedDraft: "Team" } });
+    await ctx.db.patch(o.orderId, { cancelled: true, financialStatus: "REFUNDED", refunded: "25" });
+  });
+  expect(
+    await f.t.mutation(internal.automaticReplies.claimConfirmation, {
+      caseId,
+      replyId: id,
+      ticketId: "123",
+      checkedAt: Date.now(),
+    }),
+  ).toBeNull();
+});
+test.each([
+  [
+    "address",
+    "Bonjour, je souhaite changer mon adresse de livraison pour 1 rue Test, 75001 Paris, France.",
+  ],
+  ["variant", "Bonjour, je préfère avoir la taille L."],
+] as const)("04: literal %s request can trigger verification", async (intent, text) => {
+  const { reply } = await requestFixture(text, undefined, intent);
+  expect([reply.change?.kind, reply.reason]).toEqual([intent, undefined]);
+});
+test.each([
+  ["address", "Changer mon adresse de livraison pour 1 rue Test, 175001 Paris, France."],
+  ["variant", "Bonjour, je préfère la taille XL."],
+] as const)("04: reject invented or partial %s", async (intent, text) => {
+  const { reply } = await requestFixture(text, undefined, intent);
+  expect(reply.change).toBeUndefined();
+});

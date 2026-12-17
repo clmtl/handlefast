@@ -44,6 +44,8 @@ import type * as lib_authEmail from "../lib/authEmail.js";
 import type * as lib_authorization from "../lib/authorization.js";
 import type * as lib_automaticReplyModel from "../lib/automaticReplyModel.js";
 import type * as lib_automaticReplyPolicy from "../lib/automaticReplyPolicy.js";
+import type * as lib_changePolicy from "../lib/changePolicy.js";
+import type * as lib_changeSupplier from "../lib/changeSupplier.js";
 import type * as lib_commerceModel from "../lib/commerceModel.js";
 import type * as lib_commerceProviders from "../lib/commerceProviders.js";
 import type * as lib_commerceSecrets from "../lib/commerceSecrets.js";
@@ -160,6 +162,8 @@ declare const fullApi: ApiFromModules<{
   "lib/authorization": typeof lib_authorization;
   "lib/automaticReplyModel": typeof lib_automaticReplyModel;
   "lib/automaticReplyPolicy": typeof lib_automaticReplyPolicy;
+  "lib/changePolicy": typeof lib_changePolicy;
+  "lib/changeSupplier": typeof lib_changeSupplier;
   "lib/commerceModel": typeof lib_commerceModel;
   "lib/commerceProviders": typeof lib_commerceProviders;
   "lib/commerceSecrets": typeof lib_commerceSecrets;

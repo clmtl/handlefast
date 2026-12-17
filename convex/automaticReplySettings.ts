@@ -11,6 +11,7 @@ export const get = query({
   args: { shopId: v.id("shops") },
   returns: v.object({
     enabled: v.boolean(),
+    changesEnabled: v.boolean(),
     incidentsEnabled: v.boolean(),
     returnsEnabled: v.boolean(),
     hasRules: v.boolean(),
@@ -28,6 +29,7 @@ export const get = query({
     const policy = effectiveReplyPolicy(settings);
     return {
       enabled: policy.enabled,
+      changesEnabled: Boolean(settings?.changesActivatedAt && env.FLOWPALLET_SAV),
       incidentsEnabled: Boolean(settings?.incidentsActivatedAt && env.FLOWPALLET_SAV),
       returnsEnabled: Boolean(settings?.returnsActivatedAt && env.SAV_RETURN_CHINA),
       signatureName: shop.supportSignatureName ?? null,
@@ -175,11 +177,12 @@ export const activateGmailProcess = internalMutation({
 export const activateReturns = internalMutation({
   args: {
     shops: v.array(v.object({ shopId: v.id("shops"), domain: v.string(), revision: v.number() })),
+    changes: v.optional(v.boolean()),
     incidents: v.optional(v.boolean()),
     dryRun: v.boolean(),
   },
   returns: v.array(v.object({ domain: v.string(), active: v.boolean(), ready: v.boolean() })),
-  handler: async (ctx, { shops, dryRun, incidents }) => {
+  handler: async (ctx, { shops, dryRun, incidents, changes }) => {
     if (
       shops.length !== 9 ||
       new Set(shops.map((s) => s.domain)).size !== 9 ||
@@ -204,12 +207,17 @@ export const activateReturns = internalMutation({
         .query("inboundEmailRoutes")
         .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
         .first();
-      const enabledAt = incidents ? settings?.incidentsActivatedAt : settings?.returnsActivatedAt;
+      const enabledAt = changes
+        ? settings?.changesActivatedAt
+        : incidents
+          ? settings?.incidentsActivatedAt
+          : settings?.returnsActivatedAt;
       const ready = Boolean(
-        (!incidents ||
-          (settings?.returnsActivatedAt &&
-            env.FLOWPALLET_SAV &&
-            JSON.parse(env.FLOWPALLET_SAV).shops?.[shopId]?.domain === domain)) &&
+        (!changes || !!settings?.incidentsActivatedAt) &&
+          (!(incidents || changes) ||
+            (settings?.returnsActivatedAt &&
+              env.FLOWPALLET_SAV &&
+              JSON.parse(env.FLOWPALLET_SAV).shops?.[shopId]?.domain === domain)) &&
           env.SAV_RETURN_CHINA?.trim() &&
           env.OPENAI_API_KEY &&
           !requiresSavApproval() &&
@@ -235,9 +243,11 @@ export const activateReturns = internalMutation({
         if (!enabledAt)
           await ctx.db.patch(
             settings._id,
-            incidents
-              ? { incidentsActivatedAt: now, updatedAt: now }
-              : { returnsActivatedAt: now, updatedAt: now },
+            changes
+              ? { changesActivatedAt: now, updatedAt: now }
+              : incidents
+                ? { incidentsActivatedAt: now, updatedAt: now }
+                : { returnsActivatedAt: now, updatedAt: now },
           );
       }
       result.push({ domain, ready, active: !!enabledAt || !dryRun });

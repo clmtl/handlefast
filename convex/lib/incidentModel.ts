@@ -1,4 +1,5 @@
 import { type Infer, v } from "convex/values";
+import { changeMeta } from "./changePolicy";
 import { flowInput } from "./flowLogistics";
 
 export const incidentReason = v.union(v.literal(3), v.literal(5), v.literal(7), v.literal(8));
@@ -18,7 +19,8 @@ export const supplierCaseFields = {
   gid: v.string(),
   replyId: v.id("automaticReplies"),
   input: flowInput,
-  reason: incidentReason,
+  reason: v.union(incidentReason, v.literal(9), v.literal(10), v.literal(11)),
+  change: v.optional(changeMeta),
   fingerprint: v.string(),
   state: v.union(
     v.literal("opening"),

@@ -84,7 +84,7 @@ export const expireReceipt = internalMutation({
       .query("automaticReplies")
       .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId));
     for await (const reply of replies) {
-      if (reply.incident?.reason) {
+      if (reply.incident?.reason || reply.change) {
         const inquiry = await ctx.db
           .query("supplierCases")
           .withIndex("by_replyId", (q) => q.eq("replyId", reply._id))

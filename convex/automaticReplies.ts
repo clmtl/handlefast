@@ -18,6 +18,7 @@ import {
   activeAutoReply,
   autoReplyStatus,
   effectiveReplyPolicy,
+  emailPayload,
   matchesRule,
   planValidator,
   renderAutomaticReply,
@@ -27,11 +28,22 @@ import {
   validMailbox,
   validMessageId,
 } from "./lib/automaticReplyPolicy";
+import {
+  type ChangeStep,
+  changeChoice,
+  changeCopy,
+  changeDelay,
+  changeMeta,
+  changeTarget,
+  confirmedCopy,
+  isRequest,
+  trustedBuyer,
+} from "./lib/changePolicy";
 import { emailOrderReferences } from "./lib/commerceModel";
 import { deliveryDeadline } from "./lib/deliveryPolicy";
 import { currentClassification } from "./lib/emailReceiptValidators";
 import { flowInput, flowResult } from "./lib/flowLogistics";
-import { replyTarget, sendClaim } from "./lib/gmailApi";
+import { gmailTarget, replyTarget, sendClaim } from "./lib/gmailApi";
 import { confirmedChinaDispatch, humanReviewContext } from "./lib/humanReviewContext";
 import { reviewFallback, storedReviewStatus } from "./lib/humanReviewPolicy";
 import { replyAlias } from "./lib/inboundEmailRoutes";
@@ -104,6 +116,12 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
       env.FLOWPALLET_SAV &&
       from.endsWith("@gmail.com"),
   );
+  const change = !!(
+    incidentsOn &&
+    settings?.changesActivatedAt &&
+    receipt.receivedAt >= settings.changesActivatedAt &&
+    (classification?.category === "cancellation" || classification?.category === "order_change")
+  );
   const isReturn = classification?.category === "return_exchange";
   if (
     isReturn &&
@@ -120,7 +138,8 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     !Number.isFinite(classification.confidence) ||
     (classification.confidence ?? 0) < 0.9 ||
     (classification.confidence ?? 0) > 1 ||
-    (!isReturn &&
+    (!change &&
+      !isReturn &&
       !(incidentsOn && classification.category === "tracking_issue") &&
       !matchesRule(policy.rules, classification))
   )
@@ -202,7 +221,7 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
             primary?.status === "Exception" ||
             primary?.status === "DeliveryFailure")),
     );
-  if (!isReturn && !incident && context.deadlineExceeded) {
+  if (!change && !isReturn && !incident && context.deadlineExceeded) {
     if (["order_status", "order_confirmation"].includes(classification.category))
       await ctx.db.patch(receipt._id, {
         classification: {
@@ -235,6 +254,30 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
       /(?:\n>|-----|On .+ wrote:|Le .+ écrit\s?:|El .+ escribió:|Am .+ schrieb|Op .+ schreef|Il .+ ha scritto|Em .+ escreveu)/i,
     )[0]
     .trim();
+  const trusted = change && !contact && trustedBuyer(authentication, sender);
+  if (change) {
+    if (
+      !original ||
+      !message.text ||
+      !context.cached ||
+      context.cached.mode === "manual" ||
+      active.length > 1 ||
+      !trackingUpdateShop(context.cached.domain) ||
+      classification.confidence === undefined ||
+      classification.confidence < 0.95 ||
+      (selected &&
+        (!context.cached.identityMatches ||
+          context.cached.mode !== "automatic" ||
+          !context.orderSyncedAt)) ||
+      !(await gmailConnection(ctx, receipt.shopId))
+    )
+      return { blocked: "human_required" } as const;
+    context.contextKey = JSON.stringify([
+      context.contextKey,
+      settings?.changesActivatedAt,
+      trusted,
+    ]);
+  }
   if (incident) {
     if (
       !selected ||
@@ -351,6 +394,8 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     classification,
     context,
     isReturn,
+    change,
+    trusted,
     incident,
     previous,
     original,
@@ -400,6 +445,20 @@ export async function routeSupportReply(
       if (
         conversation &&
         (info.previous ||
+          (info.change &&
+            info.trusted &&
+            info.context.firstContact === false &&
+            info.context.cached?.identityMatches &&
+            info.message.inReplyTo &&
+            !!(
+              await ctx.db
+                .query("automaticReplies")
+                .withIndex("by_conversationId_and_status", (q) =>
+                  q.eq("conversationId", conversation._id).eq("status", "sent"),
+                )
+                .order("desc")
+                .first()
+            )?.change) ||
           (conversation.autoReplyReservedAt ?? 0) <= Date.now() - AUTO_REPLY_COOLDOWN) &&
         receipt.receivedAt + AUTO_REPLY_WINDOW > Date.now()
       ) {
@@ -516,9 +575,16 @@ export const approveManual = mutation({
     )
       throw new ConvexError("SavProposalChanged");
 
-    if (existing && (existing.attempts > 0 || existing.status !== "cancelled"))
+    const followUp =
+      existing?.status === "sent" &&
+      existing.change &&
+      isRequest(existing.change.kind) &&
+      existing.ticketStatusAfterReply === "open" &&
+      review?.status === "open" &&
+      existing.payload?.text !== body;
+    if (existing && !followUp && (existing.attempts > 0 || existing.status !== "cancelled"))
       throw new ConvexError("ReplyAlreadyQueued");
-    const replaceId = existing?._id;
+    const replaceId = followUp ? undefined : existing?._id;
     const replyToken = crypto.randomUUID();
     const messageId = target.message.messageId;
     const headers: Record<string, string> = validMessageId(messageId)
@@ -626,6 +692,7 @@ export const claimPreparation = internalMutation({
     v.object({
       token: v.string(),
       receiptId: v.id("emailReceipts"),
+      change: v.optional(v.boolean()),
       incidentInput: v.optional(flowInput),
       returnOrder: v.optional(
         v.object({
@@ -666,8 +733,9 @@ export const claimPreparation = internalMutation({
     });
     const selected = info.context.cached?.selected;
     return {
+      change: info.change || undefined,
       incidentInput:
-        info.incident && selected && info.context.cached
+        (info.incident || info.change) && selected && info.context.cached
           ? {
               shopId: selected.shopId,
               domain: info.context.cached.domain,
@@ -699,11 +767,12 @@ export const prepared = internalMutation({
     token: v.string(),
     contextKey: v.string(),
     plan: planValidator,
+    target: v.optional(changeTarget),
     flow: v.optional(flowResult),
     quote: v.optional(returnQuote),
   },
   returns: v.null(),
-  handler: async (ctx, { id, token, contextKey, plan, quote, flow }) => {
+  handler: async (ctx, { id, token, contextKey, plan, quote, flow, target }) => {
     const row = await ctx.db.get(id);
     if (row?.status !== "generating" || row.token !== token) return null;
     const receipt = await ctx.db.get(row.receiptId);
@@ -756,12 +825,13 @@ export const prepared = internalMutation({
     const refs = emailOrderReferences(info.message);
     if (
       !cached ||
-      (shopifyContactAddress(info.message) &&
+      (!info.change &&
+        shopifyContactAddress(info.message) &&
         order &&
         !["tracking", "reference"].includes(cached.matchedBy ?? "")) ||
       cached.mode === "manual" ||
       refs.length > 1 ||
-      (!order && (cached.limited || cached.candidates.length > 1)) ||
+      (!info.change && !order && (cached.limited || cached.candidates.length > 1)) ||
       (!info.incident && reported && reported !== shipment?.number.toUpperCase()) ||
       (order &&
         !preparing &&
@@ -855,8 +925,55 @@ export const prepared = internalMutation({
             policy: !!plan.mentionPolicy,
           })
         : null;
-    const text =
-      info.incident && !isDeliveredFirst
+    let change: ChangeStep | undefined;
+    let changeText: string | null = null;
+    if (info.change) {
+      const kind =
+        target &&
+        !plan.requiresAction &&
+        plan.confidence >= 0.97 &&
+        plan.confidence <= 1 &&
+        plan.customerLocale
+          ? changeChoice({
+              intent: plan.intent,
+              category: info.classification.category,
+              target,
+              order: order ?? undefined,
+              shipment,
+              flow,
+              domain: cached.domain,
+              now: Date.now(),
+              body: info.original,
+              subject: info.message.subject ?? "",
+              trusted: info.trusted,
+            })
+          : null;
+      if (kind) {
+        const bound = isRequest(kind) || kind === "shipped" || kind === "shippedCancel";
+        change = {
+          kind,
+          input:
+            bound && order
+              ? { shopId: order.shopId, domain: cached.domain, gid: order.gid, name: order.name }
+              : undefined,
+          fingerprint: bound && flow ? flowFingerprint(flow) : undefined,
+          number: shipment?.number,
+          status: shipment?.status,
+          lastScan: shipment?.eventAt,
+        };
+        const body = changeCopy(
+          change,
+          language,
+          firstName && order?.recipientName?.split(" ").includes(firstName.toLowerCase())
+            ? firstName
+            : undefined,
+        );
+        if (body) changeText = signSupportReply(body, serviceSignature(info.shop, language));
+      }
+    }
+    const text = info.change
+      ? changeText
+      : info.incident && !isDeliveredFirst
         ? delivery
           ? signSupportReply(delivery.text, serviceSignature(info.shop, language))
           : null
@@ -937,6 +1054,7 @@ export const prepared = internalMutation({
     const scheduledAt = Math.max(Date.now(), receipt.receivedAt + AUTO_REPLY_DELAY);
     await ctx.db.patch(id, {
       status: "ready",
+      change,
       incident: delivery?.step,
       returnStep: decision?.step,
       plan,
@@ -945,6 +1063,16 @@ export const prepared = internalMutation({
       token: undefined,
       nextAttemptAt: scheduledAt,
     });
+    if (change && isRequest(change.kind) && change.input && target && order) {
+      await ctx.scheduler.runAfter(0, internal.flowpallet.openChange, {
+        id,
+        input: change.input,
+        target,
+        kind: change.kind,
+        items: order.items.map((i) => ({ id: i.id, quantity: i.quantity })),
+        country: order.destination?.country ?? "",
+      });
+    }
     await ctx.scheduler.runAt(scheduledAt, internal.automaticReplyProcessing.send, { id });
     return null;
   },
@@ -1023,6 +1151,11 @@ export const claimSend = internalMutation({
       const info = await inspect(ctx, receipt, row.revision);
       if (
         info.blocked !== null ||
+        info.change !== !!row.change ||
+        (row.change &&
+          (!connection ||
+            (row.change.input &&
+              (!row.change.verifiedAt || Date.now() - row.change.verifiedAt > 60000)))) ||
         info.isReturn !== Boolean(row.returnStep) ||
         (row.incident &&
           (!info.incident ||
@@ -1071,7 +1204,7 @@ export const sent = internalMutation({
     if (row.token !== token) return null;
     if (row.gmailConnectionId && (await ctx.db.get(row.gmailConnectionId)))
       await ctx.db.patch(row.gmailConnectionId, { sendProblem: undefined });
-    const inquiry = Boolean(row.incident?.reason);
+    const inquiry = Boolean(row.incident?.reason || (row.change && isRequest(row.change.kind)));
     const accepted = row.returnStep?.action === "accepted" ? row.returnStep : null;
     await ctx.db.patch(id, {
       gmailThreadId,
@@ -1117,6 +1250,12 @@ export const sent = internalMutation({
             },
           },
         });
+      } else if (row.change && inquiry) {
+        await flagInquiry(
+          ctx,
+          receipt,
+          "Demande envoyée à Flowpallet. Relance unique après 6 h sans réponse. Vérifier la décision et valider tout remboursement manuellement.",
+        );
       } else if (inquiry) {
         await flagInquiry(
           ctx,
@@ -1386,5 +1525,392 @@ export const finishInquiry = internalMutation({
     }
     await ctx.db.patch(row._id, { incident: { ...row.incident, verifiedAt: now } });
     return true;
+  },
+});
+
+// Process 04 reserves the supplier request immediately. Only the email waits 15 minutes.
+export const changeSource = internalQuery({
+  args: { id: v.id("automaticReplies"), refunded: v.boolean() },
+  returns: v.union(
+    v.null(),
+    v.object({
+      connectionId: v.id("shopifyConnections"),
+      generation: v.string(),
+      updatedAt: v.number(),
+      email: v.string(),
+    }),
+  ),
+  handler: async (ctx, { id, refunded }) => {
+    const row = await ctx.db.get(id),
+      input = row?.change?.input;
+    if (!row || !input || row.approvedBy || !["ready", "sent", "retrying"].includes(row.status))
+      return null;
+    const o = await ctx.db
+      .query("shopifyOrders")
+      .withIndex("by_shopId_and_gid", (q) => q.eq("shopId", row.shopId).eq("gid", input.gid))
+      .unique();
+    if (
+      !o?.email ||
+      (refunded
+        ? row.status !== "sent" ||
+          row.change?.kind !== "cancel" ||
+          !o.cancelled ||
+          o.financialStatus !== "REFUNDED" ||
+          !(Number(o.refunded) > 0)
+        : o.cancelled || o.financialStatus !== "PAID" || Number(o.refunded) !== 0) ||
+      o.name !== input.name ||
+      o.email !== row.payload?.to[0]
+    )
+      return null;
+    return {
+      connectionId: o.connectionId,
+      generation: o.generation,
+      updatedAt: o.sourceUpdatedAt,
+      email: o.email,
+    };
+  },
+});
+export const reserveChange = internalMutation({
+  args: {
+    id: v.id("automaticReplies"),
+    input: flowInput,
+    meta: v.union(changeMeta, v.null()),
+    flow: v.union(flowResult, v.null()),
+  },
+  returns: v.union(v.null(), v.id("supplierCases")),
+  handler: async (ctx, { id, input, meta, flow }) => {
+    const row = await ctx.db.get(id),
+      step = row?.change,
+      now = Date.now();
+    if (!row || !step?.input || row.status !== "ready" || row.approvedBy || !isRequest(step.kind))
+      return null;
+    const r = await ctx.db.get(row.receiptId);
+    if (!r) return null;
+    const gid = step.input.gid;
+    const current = await ctx.db
+      .query("supplierCases")
+      .withIndex("by_shopId_and_gid", (q) => q.eq("shopId", row.shopId).eq("gid", gid))
+      .unique();
+    if (current?.replyId === id) return null;
+    const info = await inspect(ctx, r, row.revision);
+    if (
+      current ||
+      !meta ||
+      meta.kind !== step.kind ||
+      info.blocked !== null ||
+      !info.change ||
+      !info.trusted ||
+      row.attempts !== 0 ||
+      row.plan?.requiresAction !== false ||
+      row.processVersion !== PROCESS_VERSION ||
+      row.expiresAt <= now ||
+      now - row.createdAt > 5 * 60000 ||
+      info.context.contextKey !== row.contextKey ||
+      info.sender !== row.payload?.to[0] ||
+      info.from !== row.payload?.from ||
+      info.message.conversationId !== row.conversationId ||
+      info.context.cached?.selected?.gid !== input.gid ||
+      input.gid !== step.input.gid ||
+      input.domain !== step.input.domain ||
+      input.shopId !== row.shopId ||
+      input.name !== step.input.name ||
+      !flow ||
+      flow.ticket ||
+      flow.trackingUnavailable ||
+      flow.ticketUnavailable ||
+      flow.checkedAt > now ||
+      now - flow.checkedAt > 60000 ||
+      !step.fingerprint ||
+      flowFingerprint(flow) !== step.fingerprint
+    ) {
+      await stop(ctx, row, "change_unverified");
+      return null;
+    }
+    return ctx.db.insert("supplierCases", {
+      shopId: row.shopId,
+      gid: input.gid,
+      input,
+      replyId: id,
+      reason: step.kind === "cancel" ? 11 : step.kind === "address" ? 9 : 10,
+      change: meta,
+      fingerprint: step.fingerprint,
+      state: "opening",
+      note: "Demande de modification ou d’annulation en cours.",
+      nextCheck: now + 120000,
+    });
+  },
+});
+export const finishChange = internalMutation({
+  args: { caseId: v.id("supplierCases"), ticketId: v.union(v.string(), v.null()) },
+  returns: v.null(),
+  handler: async (ctx, { caseId, ticketId }) => {
+    const c = await ctx.db.get(caseId);
+    if (!c?.change || c.state !== "opening") return null;
+    const row = await ctx.db.get(c.replyId),
+      now = Date.now();
+    const ok =
+      ticketId && row?.status === "ready" && !row.approvedBy && row.change?.kind === c.change.kind;
+    const note = ok
+      ? (c.change.kind === "cancel" ? "Annulation demandée." : "Modification demandée.") +
+        " En attente de confirmation de Flowpallet."
+      : ticketId
+        ? "Demande transmise. Vérifier la suite manuellement."
+        : "Transmission incertaine. Consulter Flowpallet avant de réessayer.";
+    await ctx.db.patch(caseId, {
+      ticketId: ticketId ?? undefined,
+      openedAt: ticketId ? now : undefined,
+      state: ok ? "open" : "review",
+      note,
+      nextCheck: ok ? now + 15 * 60000 : undefined,
+      remindAt: ok ? now + changeDelay : undefined,
+    });
+    if (!ok && row?.status === "ready") {
+      await stop(ctx, row, "supplier_unconfirmed");
+      const r = await ctx.db.get(row.receiptId);
+      if (r) await flagInquiry(ctx, r, note);
+    }
+    return null;
+  },
+});
+export const dueChange = internalQuery({
+  args: { id: v.id("automaticReplies") },
+  returns: v.union(
+    v.null(),
+    v.object({
+      input: flowInput,
+      ticketId: v.optional(v.string()),
+      change: v.optional(changeMeta),
+    }),
+  ),
+  handler: async (ctx, { id }) => {
+    const row = await ctx.db.get(id);
+    if (
+      !row?.change?.input ||
+      row.approvedBy ||
+      !["ready", "retrying"].includes(row.status) ||
+      row.nextAttemptAt > Date.now()
+    )
+      return null;
+    const c = await ctx.db
+      .query("supplierCases")
+      .withIndex("by_replyId", (q) => q.eq("replyId", id))
+      .unique();
+    return { input: row.change.input, ticketId: c?.ticketId, change: c?.change };
+  },
+});
+export const verifyChange = internalMutation({
+  args: {
+    id: v.id("automaticReplies"),
+    flow: v.union(flowResult, v.null()),
+    activeId: v.union(v.string(), v.null()),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, { id, flow, activeId }) => {
+    const row = await ctx.db.get(id),
+      now = Date.now();
+    if (
+      !row?.change?.input ||
+      !["ready", "retrying"].includes(row.status) ||
+      row.approvedBy ||
+      row.nextAttemptAt > now
+    )
+      return false;
+    const c = await ctx.db
+      .query("supplierCases")
+      .withIndex("by_replyId", (q) => q.eq("replyId", id))
+      .unique();
+    if (
+      !flow ||
+      flow.trackingUnavailable ||
+      flow.ticketUnavailable ||
+      flow.checkedAt > now ||
+      now - flow.checkedAt > 60000 ||
+      flowFingerprint(flow) !== row.change.fingerprint ||
+      (isRequest(row.change.kind)
+        ? !activeId ||
+          !flow.ticket ||
+          c?.state !== "open" ||
+          c.ticketId !== activeId ||
+          c.change?.kind !== row.change.kind
+        : !!activeId || !!flow.ticket || !!c)
+    ) {
+      await stop(ctx, row, "change_unverified");
+      return false;
+    }
+    await ctx.db.patch(id, { change: { ...row.change, verifiedAt: now } });
+    return true;
+  },
+});
+
+// Called only after a live Flowpallet detail match and an independent Shopify read.
+// Reserve exactly one final Gmail message. A concurrent agent reply wins the same transaction.
+export const claimConfirmation = internalMutation({
+  args: {
+    caseId: v.id("supplierCases"),
+    replyId: v.id("automaticReplies"),
+    ticketId: v.string(),
+    checkedAt: v.number(),
+  },
+  returns: v.union(
+    v.null(),
+    v.object({
+      id: v.id("automaticReplies"),
+      token: v.string(),
+      gmail: gmailTarget,
+      payload: emailPayload,
+    }),
+  ),
+  handler: async (ctx, { caseId, replyId, ticketId, checkedAt }) => {
+    const now = Date.now();
+    const c = await ctx.db.get(caseId);
+    if (
+      !c?.change ||
+      !c.nextCheck ||
+      !c.openedAt ||
+      now - c.openedAt > 14 * 86400000 ||
+      c.replyId !== replyId ||
+      c.ticketId !== ticketId ||
+      !["open", "reminded", "answered", "closed"].includes(c.state) ||
+      c.change.kind === "reduce" ||
+      checkedAt > now ||
+      now - checkedAt > 60000
+    )
+      return null;
+    const row = await ctx.db.get(replyId);
+    if (
+      !row?.payload ||
+      row.status !== "sent" ||
+      !row.sentAt ||
+      !row.gmailThreadId ||
+      row.shopId !== c.shopId ||
+      row.approvedBy ||
+      row.change?.kind !== c.change.kind ||
+      row.processVersion !== PROCESS_VERSION ||
+      row.change.input?.gid !== c.gid ||
+      row.ticketStatusAfterReply !== "open"
+    )
+      return null;
+    const r = await ctx.db.get(row.receiptId);
+    const chat = await ctx.db.get(row.conversationId);
+    const review = r?.humanReview;
+    const latest = await ctx.db
+      .query("automaticReplies")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", row.receiptId))
+      .order("desc")
+      .first();
+    if (
+      !r ||
+      r.ticketVisible === false ||
+      r.expiresAt <= now ||
+      !chat ||
+      chat.status !== "open" ||
+      (chat.ticketReceiptId && chat.ticketReceiptId !== r._id) ||
+      latest?._id !== replyId ||
+      !review?.requiresTeamAction ||
+      review.status !== "open" ||
+      review.updatedBy ||
+      review.editedDraft !== undefined ||
+      review.job
+    ) {
+      await ctx.db.patch(caseId, {
+        state: "closed",
+        nextCheck: undefined,
+        note: "Commande modifiée. Vérifier la suite du dossier repris par l’équipe.",
+      });
+      return null;
+    }
+    const settings = await ctx.db
+      .query("shopSettings")
+      .withIndex("by_shopId", (q) => q.eq("shopId", c.shopId))
+      .unique();
+    const policy = effectiveReplyPolicy(settings);
+    const gmail = await gmailConnection(ctx, c.shopId);
+    const shop = await ctx.db.get(c.shopId);
+    const target = await manualReplyTarget(ctx, r);
+    const lang = savLanguage(row.plan?.customerLocale);
+    if (
+      !lang ||
+      !shop ||
+      !env.FLOWPALLET_SAV ||
+      requiresSavApproval() ||
+      !policy.enabled ||
+      row.revision !== policy.revision ||
+      !settings?.changesActivatedAt ||
+      !settings.incidentsActivatedAt ||
+      r.receivedAt <
+        Math.max(
+          settings.changesActivatedAt,
+          settings.incidentsActivatedAt,
+          settings.autoReplyActivatedAt ?? Infinity,
+        ) ||
+      !gmail ||
+      gmail.sendProblem ||
+      gmail.scanSince ||
+      gmail._id !== row.gmailConnectionId ||
+      !target ||
+      target.conversationId !== row.conversationId ||
+      target.from !== row.payload.from ||
+      target.to !== row.payload.to[0] ||
+      target.from !== gmail.mailbox ||
+      row.payload.to.length !== 1
+    )
+      return null;
+    const o = await ctx.db
+      .query("shopifyOrders")
+      .withIndex("by_shopId_and_gid", (q) => q.eq("shopId", c.shopId).eq("gid", c.gid))
+      .unique();
+    const conn = o && (await ctx.db.get(o.connectionId));
+    const cancelled = c.change.kind === "cancel";
+    if (
+      !o ||
+      o.email !== target.to ||
+      o.name !== c.input.name ||
+      conn?.status !== "active" ||
+      conn.domain !== c.input.domain ||
+      conn.generation !== o.generation ||
+      conn.error ||
+      (cancelled
+        ? !o.cancelled || o.financialStatus !== "REFUNDED" || !(Number(o.refunded) > 0)
+        : !c.change.target ||
+          o.cancelled ||
+          o.financialStatus !== "PAID" ||
+          Number(o.refunded) !== 0)
+    )
+      return null;
+    const token = crypto.randomUUID();
+    const payload = {
+      ...row.payload,
+      text: signSupportReply(confirmedCopy(lang, cancelled), serviceSignature(shop, lang)),
+    };
+    const id = await ctx.db.insert("automaticReplies", {
+      status: "sending",
+      sendProvider: "gmail",
+      gmailConnectionId: gmail._id,
+      token,
+      payload,
+      receiptId: r._id,
+      conversationId: row.conversationId,
+      shopId: c.shopId,
+      revision: policy.revision,
+      processVersion: PROCESS_VERSION,
+      createdAt: now,
+      attempts: 1,
+      firstAttemptAt: now,
+      nextAttemptAt: now + AUTO_REPLY_LEASE,
+      expiresAt: Math.min(r.expiresAt, now + AUTO_REPLY_WINDOW),
+    });
+    await ctx.db.patch(caseId, {
+      state: "closed",
+      nextCheck: undefined,
+      note: cancelled
+        ? "Annulation et remboursement intégral vérifiés."
+        : "Modification vérifiée sur la commande.",
+    });
+    return {
+      id,
+      token,
+      gmail: { id: gmail._id, threadId: row.gmailThreadId, after: row.sentAt },
+      payload,
+    };
   },
 });
