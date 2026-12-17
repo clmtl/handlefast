@@ -233,6 +233,12 @@ export async function humanReviewContext(
     replyLocale,
     customerLocale,
     shopName: shop?.name ?? null,
+    returnPolicy:
+      settings?.returnsActivatedAt &&
+      storefront &&
+      ["return_exchange", "product_issue", "refund"].includes(classification?.category ?? "")
+        ? { europeanDepot: storefront.locale === "fr" ? "Eaunes" : "Salamanca" }
+        : undefined,
     delivery: {
       preparing: Boolean(preparingOrder),
       deadlineExceeded,
@@ -350,6 +356,7 @@ export async function humanReviewContext(
     orderSyncedAt,
     deadlineExceeded,
     timezone,
+    holidays: calendar?.holidays ?? [],
     firstContact: history.length === 0,
     cached,
   };

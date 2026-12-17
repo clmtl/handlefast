@@ -11,6 +11,7 @@ export const get = query({
   args: { shopId: v.id("shops") },
   returns: v.object({
     enabled: v.boolean(),
+    returnsEnabled: v.boolean(),
     hasRules: v.boolean(),
     canManage: v.boolean(),
     configured: v.boolean(),
@@ -26,6 +27,7 @@ export const get = query({
     const policy = effectiveReplyPolicy(settings);
     return {
       enabled: policy.enabled,
+      returnsEnabled: Boolean(settings?.returnsActivatedAt && env.SAV_RETURN_CHINA),
       signatureName: shop.supportSignatureName ?? null,
       hasRules: approvedRules.length > 0,
       canManage: ["owner", "admin"].includes(membership.role),
@@ -164,5 +166,69 @@ export const activateGmailProcess = internalMutation({
       });
     }
     return shops.length;
+  },
+});
+
+// Separate opt-in keeps tracking and its queued messages intact. No historical replay.
+export const activateReturns = internalMutation({
+  args: {
+    shops: v.array(v.object({ shopId: v.id("shops"), domain: v.string(), revision: v.number() })),
+    dryRun: v.boolean(),
+  },
+  returns: v.array(v.object({ domain: v.string(), active: v.boolean(), ready: v.boolean() })),
+  handler: async (ctx, { shops, dryRun }) => {
+    if (
+      shops.length !== 9 ||
+      new Set(shops.map((s) => s.domain)).size !== 9 ||
+      new Set(shops.map((s) => s.shopId)).size !== 9
+    )
+      throw new ConvexError("ExpectedNineShops");
+    const result = [];
+    const now = Date.now();
+    for (const entry of shops) {
+      const { shopId, domain } = entry;
+      const shop = await ctx.db.get(shopId);
+      const settings = await ctx.db
+        .query("shopSettings")
+        .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
+        .unique();
+      const conn = await ctx.db
+        .query("shopifyConnections")
+        .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
+        .unique();
+      const gmail = await gmailConnection(ctx, shopId);
+      const route = await ctx.db
+        .query("inboundEmailRoutes")
+        .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
+        .first();
+      const ready = Boolean(
+        env.SAV_RETURN_CHINA?.trim() &&
+          env.OPENAI_API_KEY &&
+          !requiresSavApproval() &&
+          effectiveReplyPolicy(settings).enabled &&
+          settings?.autoReplyRevision === entry.revision &&
+          shop &&
+          shop.status !== "disabled" &&
+          trackingUpdateShop(domain) &&
+          conn?.domain === domain &&
+          conn.status === "active" &&
+          !conn.error &&
+          conn.syncedAt &&
+          now - conn.syncedAt < 86400000 &&
+          route?.status === "active" &&
+          gmail &&
+          !gmail.sendProblem &&
+          !gmail.scanSince &&
+          gmail.mailbox.endsWith("@gmail.com") &&
+          (await shopSender(ctx, shop)) === gmail.mailbox,
+      );
+      if (!dryRun) {
+        if (!ready || !settings) throw new ConvexError(`ShopNotReady:${domain}`);
+        if (!settings.returnsActivatedAt)
+          await ctx.db.patch(settings._id, { returnsActivatedAt: now, updatedAt: now });
+      }
+      result.push({ domain, ready, active: !!settings?.returnsActivatedAt || !dryRun });
+    }
+    return result;
   },
 });
