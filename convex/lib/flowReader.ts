@@ -410,7 +410,7 @@ export async function readFlow(
             if (
               used ||
               photos.length > 3 ||
-              !photos.length ||
+              (!photos.length && spec.kind !== "missing" && spec.kind !== "description") ||
               photos.some(
                 (url) =>
                   !/^https:\/\/[a-z0-9-]+\.convex\.site\/claim-photo\/[a-f0-9]{64}\.jpg$/.test(url),

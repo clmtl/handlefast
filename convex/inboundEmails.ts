@@ -390,19 +390,26 @@ export const ingestFromWorker = internalMutation({
         (await ctx.db.get(latest.receiptId))?.gmail?.sent
       ) {
         const ticket = await latestSavReceipt(ctx, conversationId);
+        const outbound = ticket
+          ? await ctx.db
+              .query("automaticReplies")
+              .withIndex("by_receiptId", (q) => q.eq("receiptId", ticket._id))
+              .order("desc")
+              .first()
+          : null;
+        const ourCopy =
+          outbound?.claim &&
+          outbound.status === "sent" &&
+          outbound.providerId &&
+          (await ctx.db.get(latest.receiptId))?.key ===
+            `gmail:${outbound.shopId}:${outbound.payload?.from}:${outbound.providerId}`;
         if (
           ticket &&
+          !ourCopy &&
           ticket.receivedAt < latest.receivedAt &&
           // Gmail can import our own acknowledgement while a team action is still pending.
           !(
-            ticket.humanReview?.requiresTeamAction &&
-            (
-              await ctx.db
-                .query("automaticReplies")
-                .withIndex("by_receiptId", (q) => q.eq("receiptId", ticket._id))
-                .order("desc")
-                .first()
-            )?.ticketStatusAfterReply === "open"
+            ticket.humanReview?.requiresTeamAction && outbound?.ticketStatusAfterReply === "open"
           ) &&
           (!ticket.humanReview ||
             ticket.humanReview.updatedAt <= latest.receivedAt ||

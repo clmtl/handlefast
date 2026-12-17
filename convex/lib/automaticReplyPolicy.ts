@@ -1,5 +1,6 @@
 import { type Infer, v } from "convex/values";
 import { changeStep } from "./changePolicy";
+import { marker } from "./claimPolicy";
 import { type Category, categoryValidator, requiresDecision } from "./emailClassificationPolicy";
 import { translation } from "./emailTranslationPolicy";
 import { storedReviewStatus } from "./humanReviewPolicy";
@@ -91,6 +92,7 @@ export const emailPayload = v.object({
 export type EmailPayload = Infer<typeof emailPayload>;
 export const emailSendProvider = v.union(v.literal("resend"), v.literal("ses"), v.literal("gmail"));
 export const automaticReplyFields = {
+  claim: v.optional(marker),
   refund: v.optional(refundMarker),
   product: v.optional(productStep),
   change: v.optional(changeStep),

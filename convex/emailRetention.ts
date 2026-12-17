@@ -98,6 +98,20 @@ export const expireReceipt = internalMutation({
       .withIndex("by_receipt", (q) => q.eq("receiptId", receiptId))
       .unique();
     if (refund) await ctx.db.delete(refund._id);
+    const c = await ctx.db
+      .query("productClaims")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+      .unique();
+    if (c) {
+      for (const photo of await ctx.db
+        .query("claimPhotos")
+        .withIndex("by_claimId", (q) => q.eq("claimId", c._id))
+        .take(4)) {
+        await ctx.storage.delete(photo.storageId);
+        await ctx.db.delete(photo._id);
+      }
+      await ctx.db.delete(c._id);
+    }
     await ctx.db.delete(receiptId);
     return null;
   },

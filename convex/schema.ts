@@ -1,6 +1,7 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { automaticReplyFields, replyRule } from "./lib/automaticReplyPolicy";
+import { claimFields } from "./lib/claimPolicy";
 import {
   connectionFields,
   orderFields,
@@ -178,6 +179,21 @@ export default defineSchema({
     .index("by_replyId", ["replyId"])
     .index("by_shopId_and_gid", ["shopId", "gid"])
     .index("by_nextCheck", ["nextCheck"]),
+  productClaims: defineTable(claimFields)
+    .index("by_receiptId", ["receiptId"])
+    .index("by_orderId", ["orderId"])
+    .index("by_conversationId", ["conversationId"])
+    .index("by_nextCheck", ["nextCheck"])
+    .index("by_organizationId_and_state_and_updatedAt", ["organizationId", "state", "updatedAt"]),
+  claimPhotos: defineTable({
+    claimId: v.id("productClaims"),
+    storageId: v.id("_storage"),
+    hash: v.string(),
+    expires: v.number(),
+  })
+    .index("by_hash", ["hash"])
+    .index("by_expires", ["expires"])
+    .index("by_claimId", ["claimId"]),
   refundCases: defineTable(refundFields)
     .index("by_receipt", ["receiptId"])
     .index("by_order", ["orderId", "state"])
@@ -383,6 +399,7 @@ export default defineSchema({
     autoReplyRules: v.optional(v.array(replyRule)),
     autoReplyRevision: v.optional(v.number()),
     autoReplyActivatedAt: v.optional(v.number()),
+    claimsActivatedAt: v.optional(v.number()),
     refundsActivatedAt: v.optional(v.number()),
     productsActivatedAt: v.optional(v.number()),
     deadlinesActivatedAt: v.optional(v.number()),

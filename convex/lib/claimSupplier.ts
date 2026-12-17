@@ -51,7 +51,7 @@ export function phrases(s: ClaimSpec) {
     description: "possible product description discrepancy",
   }[s.kind];
   return {
-    initial: `${ref} | Please investigate: ${reason}. Check the selected order line and attached product evidence. This is an inquiry only. Do not charge, refund or dispatch anything. ${s.kind === "description" ? "Please verify the actual specifications." : `If you can replace this one item at the original address entirely free to both merchant and buyer, reply exactly "${offer}". Otherwise explain the issue.`}`,
+    initial: `${ref} | Please investigate: ${reason}. Check the selected order line and any attached product evidence. This is an inquiry only. Do not charge, refund or dispatch anything. ${s.kind === "description" ? "Please verify the actual specifications." : `If you can replace this one item at the original address entirely free to both merchant and buyer, reply exactly "${offer}". Otherwise explain the issue.`}`,
     offer,
     confirmed,
     authorize: `${ref} | Customer accepts. Please send ONE replacement for the selected item only to the original address under your confirmed terms. No fees, no return, no substitution or refund. Do not dispatch if any terms changed. Once arranged, reply exactly "${confirmed}".`,
