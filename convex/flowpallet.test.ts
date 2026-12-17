@@ -197,3 +197,30 @@ test("only mode other, fixed texts, verified order and no reminder on a changed 
     { textContent: reminderText },
   ]);
 });
+test.each([
+  false,
+  true,
+])("undated cache requires independent confirmation and never bypasses a warning (%s)", async (warning) => {
+  const result = await readFlow(config, input, async (u) =>
+    String(u).endsWith("refund")
+      ? respond(null)
+      : String(u).endsWith("tracking")
+        ? respond({
+            orderId: order.orderId,
+            items: [
+              {
+                originTrackingNo: "TEST",
+                status: "InTransit",
+                lastEventTimeUtc: "2025-01-03T00:00:00Z",
+                cached: true,
+                cachedAt: "2026-12-17 18:25:00",
+                warning: warning ? "Degraded" : null,
+              },
+            ],
+          })
+        : page([order]),
+  );
+  expect(result?.parcels[0]).toMatchObject({ confirmLocally: true, degraded: warning });
+  if (!result) throw Error("No tracking");
+  expect(flowReview(result).parcels[0].degraded).toBe(true);
+});

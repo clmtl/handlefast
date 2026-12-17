@@ -8,6 +8,8 @@ export const incidentStep = v.object({
   fingerprint: v.string(),
   reason: v.optional(incidentReason),
   lastScan: v.optional(v.number()),
+  number: v.optional(v.string()),
+  status: v.optional(v.string()),
   verifiedAt: v.optional(v.number()),
 });
 export type IncidentStep = Infer<typeof incidentStep>;

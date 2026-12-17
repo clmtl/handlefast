@@ -1851,6 +1851,7 @@ async function incidentFixture(age = 8) {
         number: "SYNTHETIC-NEVER-REGISTER",
         status: "InTransit",
         lastScan: now - age * day,
+        confirmLocally: true,
         localNumber: "",
         carrier: "",
         localCarrier: "",
@@ -1896,7 +1897,10 @@ test("03: 15 minutes, single case, Gmail acknowledgement, team follow-up and at 
   const c = await f.t.run((ctx) => ctx.db.get(caseId));
   if (!c?.remindAt) throw Error("No reminder");
   vi.setSystemTime(c.remindAt);
-  await f.t.run((ctx) => ctx.db.patch(o.connectionId, { syncedAt: Date.now() }));
+  await f.t.run(async (ctx) => {
+    await ctx.db.patch(o.connectionId, { syncedAt: Date.now() });
+    await ctx.db.patch(o.shipmentId, { syncedAt: Date.now() });
+  });
   expect(await check()).toBe(true);
   expect(await check()).toBe(false);
   await f.t.mutation(internal.supplierInquiries.reminded, { caseId, ok: true });

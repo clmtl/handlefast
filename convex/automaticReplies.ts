@@ -1311,6 +1311,10 @@ export const reserveIncident = internalMutation({
       flow.checkedAt > now ||
       now - flow.checkedAt > 60000 ||
       flowFingerprint(flow) !== step.fingerprint ||
+      (flow.parcels.some((p) => p.confirmLocally) &&
+        !info.context.cached?.shipments.some(
+          (s) => s.active && s.number === step.number && s.eventAt,
+        )) ||
       ((!!activeId || !!flow.ticket || current) &&
         !(
           step.reason &&
