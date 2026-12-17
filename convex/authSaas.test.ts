@@ -138,7 +138,10 @@ async function createProfileWithRole(
 }
 
 describe("auth and SaaS foundation", () => {
-  test("delivers a single-use password reset link and revokes existing sessions", async () => {
+  test.each([
+    "ses",
+    "resend",
+  ])("delivers a single-use password reset link via %s and revokes existing sessions", async (provider) => {
     const t = createTestBackend();
     const site = "https://handlefast.example";
     vi.stubEnv("SITE_URL", site);
@@ -153,7 +156,13 @@ describe("auth and SaaS foundation", () => {
         secretAccessKey: "test-secret",
       }),
     );
-    const deliver = vi.fn(async (_request: Request) => Response.json({ MessageId: "sent" }));
+    vi.stubEnv("RESEND_AUTH_API_KEY", provider === "resend" ? "test-key" : undefined);
+    const deliver = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
+      const message = request instanceof Request ? request : new Request(request, init);
+      return Response.json(
+        message.url.startsWith("https://api.resend.com/") ? { id: "sent" } : { MessageId: "sent" },
+      );
+    });
     vi.stubGlobal("fetch", deliver);
 
     try {
@@ -189,13 +198,21 @@ describe("auth and SaaS foundation", () => {
       await vi.waitFor(() => expect(deliver).toHaveBeenCalledTimes(1));
       await t.finishInProgressScheduledFunctions();
 
-      const [message] = deliver.mock.calls[0];
+      const message = new Request(...deliver.mock.calls[0]);
+      const viaResend = provider === "resend";
+      expect(new URL(message.url).hostname).toBe(
+        viaResend ? "api.resend.com" : "email.eu-west-1.amazonaws.com",
+      );
       const payload = (await message.json()) as {
+        text: string;
+        to: string[];
         Destination: { ToAddresses: string[] };
         Content: { Simple: { Body: { Text: { Data: string } } } };
       };
-      expect(payload.Destination.ToAddresses).toEqual([email]);
-      const resetLink = new URL(payload.Content.Simple.Body.Text.Data.split("\n\n")[1]);
+      expect(viaResend ? payload.to : payload.Destination.ToAddresses).toEqual([email]);
+      const resetLink = new URL(
+        (viaResend ? payload.text : payload.Content.Simple.Body.Text.Data).split("\n\n")[1],
+      );
       expect(resetLink.origin).toBe(site);
       const redirect = await t.fetch(`${resetLink.pathname}${resetLink.search}`, {
         redirect: "manual",

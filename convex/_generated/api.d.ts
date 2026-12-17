@@ -39,6 +39,7 @@ import type * as humanReviews from "../humanReviews.js";
 import type * as inboundEmailRoutes from "../inboundEmailRoutes.js";
 import type * as inboundEmails from "../inboundEmails.js";
 import type * as launchPreferences from "../launchPreferences.js";
+import type * as lib_authEmail from "../lib/authEmail.js";
 import type * as lib_authorization from "../lib/authorization.js";
 import type * as lib_automaticReplyModel from "../lib/automaticReplyModel.js";
 import type * as lib_automaticReplyPolicy from "../lib/automaticReplyPolicy.js";
@@ -143,6 +144,7 @@ declare const fullApi: ApiFromModules<{
   inboundEmailRoutes: typeof inboundEmailRoutes;
   inboundEmails: typeof inboundEmails;
   launchPreferences: typeof launchPreferences;
+  "lib/authEmail": typeof lib_authEmail;
   "lib/authorization": typeof lib_authorization;
   "lib/automaticReplyModel": typeof lib_automaticReplyModel;
   "lib/automaticReplyPolicy": typeof lib_automaticReplyPolicy;
