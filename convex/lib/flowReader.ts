@@ -155,32 +155,7 @@ export async function readFlow(
   )
     return null;
   const { apiKey, apiSecret } = settings.accounts[shop.scope];
-  async function request(
-    route: Route | "refund" | `refund/${string}/reply` | `refund/${string}/reply/list`,
-    params?: Record<string, string>,
-    body?: string,
-  ) {
-    const url = new URL(`https://app.flowpallet.com/open-api/v1/${route}`);
-    if (params) url.search = new URLSearchParams(params).toString();
-    const stamp = String(Date.now());
-    const sign = createHash("md5")
-      .update(apiKey + stamp + apiSecret)
-      .digest("hex");
-    const res = await transport(url.href, {
-      method: body ? "POST" : "GET",
-      body,
-      redirect: "error",
-      signal: AbortSignal.timeout(10000),
-      headers: {
-        "X-API-KEY": apiKey,
-        "X-TIMESTAMP": stamp,
-        "X-SIGN": sign,
-        ...(body ? { "Content-Type": "application/json" } : {}),
-      },
-    });
-    if (!res.ok) throw Error("ReadUnavailable");
-    return envelope.parse(parseProvider(await res.text())).data;
-  }
+  const request = signedRequest(apiKey, apiSecret, transport);
   const get = (route: Route, params?: Record<string, string>) => request(route, params);
   // Despite its name, thirdOrderId filters on the *prefix* of the displayed order number.
   const list = orders.parse(
@@ -593,4 +568,81 @@ export async function verifiedFlow(raw: string, input: FlowInput, transport: typ
   const bound: BoundCase[] = [];
   const data = await readFlow(raw, input, transport, (c) => bound.push(c));
   return data && bound[0] ? { data, bound: bound[0] } : null;
+}
+
+function signedRequest(apiKey: string, apiSecret: string, transport: typeof fetch) {
+  return async function request(
+    route: Route | "refund" | `refund/${string}/reply` | `refund/${string}/reply/list`,
+    params?: Record<string, string>,
+    body?: string,
+  ) {
+    const url = new URL(`https://app.flowpallet.com/open-api/v1/${route}`);
+    if (params) url.search = new URLSearchParams(params).toString();
+    const stamp = String(Date.now());
+    const sign = createHash("md5")
+      .update(apiKey + stamp + apiSecret)
+      .digest("hex");
+    const res = await transport(url.href, {
+      method: body ? "POST" : "GET",
+      body,
+      redirect: "error",
+      signal: AbortSignal.timeout(10000),
+      headers: {
+        "X-API-KEY": apiKey,
+        "X-TIMESTAMP": stamp,
+        "X-SIGN": sign,
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+    });
+    if (!res.ok) throw Error("ReadUnavailable");
+    return envelope.parse(parseProvider(await res.text())).data;
+  };
+}
+
+// Pre-sale queries never use an order, create a sourcing request or open a refund ticket.
+export async function catalogCheck(
+  raw: string,
+  input: { shopId: string; domain: string; title: string; product: string; variants: string[] },
+  transport: typeof fetch = fetch,
+) {
+  const settings = config.parse(JSON.parse(raw));
+  const shop = settings.shops[input.shopId];
+  if (!shop || shop.domain !== input.domain) throw Error("WrongStore");
+  const { apiKey, apiSecret } = settings.accounts[shop.scope];
+  const get = signedRequest(apiKey, apiSecret, transport);
+  const args = {
+    pageNum: "1",
+    pageSize: "50",
+    storeUrl: shop.domain,
+    productName: input.title.trim().split(/\s+/).slice(0, 2).join(" "),
+  };
+  const data = z
+    .object({ list: z.array(z.object({ id, storeId: id, thirdProductId: id })) })
+    .parse(await get("product/list", args));
+  const hits = data.list.filter(
+    (x) => x.storeId === shop.storeId && x.thirdProductId === input.product,
+  );
+  if (hits.length !== 1) return { matched: false, connected: [], blocked: [] };
+  const result = z
+    .object({
+      storeId: id,
+      thirdProductId: id,
+      skuList: z.array(z.object({ thirdSkuId: id, statusName: z.string() })),
+    })
+    .parse(await get(`product/${hits[0].id}`));
+  if (result.storeId !== shop.storeId || result.thirdProductId !== input.product)
+    throw Error("WrongProduct");
+  const skus = result.skuList.filter((s) => input.variants.includes(s.thirdSkuId));
+  const connected = skus
+    .filter((s) => s.statusName.toLowerCase() === "connected")
+    .map((s) => s.thirdSkuId)
+    .sort();
+  return {
+    matched: true,
+    connected,
+    blocked: skus
+      .filter((s) => !connected.includes(s.thirdSkuId))
+      .map((s) => s.thirdSkuId)
+      .sort(),
+  };
 }

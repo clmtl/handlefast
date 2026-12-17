@@ -12,6 +12,7 @@ import { receiptFields } from "./lib/emailReceiptValidators";
 import { translation } from "./lib/emailTranslationPolicy";
 import { supplierCaseFields } from "./lib/incidentModel";
 import { savProcedureOverride, savProfileValidator, savWorkflow } from "./lib/legacySavFields";
+import { knowledgeFields } from "./lib/productPolicy";
 import { guidedFields } from "./lib/shopifyGuidedModel";
 import { activityAction, activityActor } from "./lib/ticketActivityPolicy";
 import { trackingNoticeMode, trackingScenario } from "./lib/trackingScenario";
@@ -176,6 +177,11 @@ export default defineSchema({
     .index("by_replyId", ["replyId"])
     .index("by_shopId_and_gid", ["shopId", "gid"])
     .index("by_nextCheck", ["nextCheck"]),
+  productKnowledge: defineTable(knowledgeFields).index("by_product", [
+    "shopId",
+    "product",
+    "variant",
+  ]),
   automaticReplies: defineTable(automaticReplyFields)
     .index("by_returnStep_orderId", ["returnStep.orderId"])
     .index("by_shopId_and_gmailThreadId", ["shopId", "gmailThreadId"])
@@ -371,6 +377,7 @@ export default defineSchema({
     autoReplyRules: v.optional(v.array(replyRule)),
     autoReplyRevision: v.optional(v.number()),
     autoReplyActivatedAt: v.optional(v.number()),
+    productsActivatedAt: v.optional(v.number()),
     deadlinesActivatedAt: v.optional(v.number()),
     changesActivatedAt: v.optional(v.number()),
     incidentsActivatedAt: v.optional(v.number()),
