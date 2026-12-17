@@ -75,7 +75,7 @@ order_confirmation: cannot find order or missing order confirmation (not a missi
 cancellation: stop or cancel an order. order_change: edit address, size, colour, contents or other order details.
 product_question: product specifics, fit, size, compatibility or stock before purchase.
 presales: general pre-purchase questions, shipping options, general delivery times or store policies.
-return_exchange: return or exchange. refund: refund, charge, payment or discount.
+return_exchange: return or exchange, withdrawal, request for a return address, or a reply accepting or declining an identified keep-the-item offer. Include short replies to a verified prior offer when unambiguous. refund: refund, charge, payment or discount.
 product_issue: damaged, defective, incorrect or missing contents of a parcel, not a missing parcel.
 other: no matching request, including thanks or acknowledgements without a new request.
 For multiple issues prefer the requested action over background facts. Never infer lateness from a simple ETA question.

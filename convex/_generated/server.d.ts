@@ -44,6 +44,7 @@ type Env = {
   readonly REQUIRE_EMAIL_APPROVAL: string | undefined;
   readonly RESEND_AUTH_API_KEY: string | undefined;
   readonly SAV_GMAIL_PROCESS_VERSION: string | undefined;
+  readonly SAV_RETURN_CHINA: string | undefined;
   readonly SES_AUTH_CREDENTIALS: string | undefined;
   readonly SES_REGION: string | undefined;
   readonly SES_SHOP_CREDENTIALS: string | undefined;

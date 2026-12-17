@@ -172,6 +172,7 @@ export default defineSchema({
     .index("by_connectionId", ["connectionId"])
     .index("by_active_and_nextAttemptAt", ["active", "nextAttemptAt"]),
   automaticReplies: defineTable(automaticReplyFields)
+    .index("by_returnStep_orderId", ["returnStep.orderId"])
     .index("by_shopId_and_gmailThreadId", ["shopId", "gmailThreadId"])
     .index("by_conversationId_and_status", ["conversationId", "status"])
     .index("by_replyToken", ["replyToken"])
@@ -365,6 +366,7 @@ export default defineSchema({
     autoReplyRules: v.optional(v.array(replyRule)),
     autoReplyRevision: v.optional(v.number()),
     autoReplyActivatedAt: v.optional(v.number()),
+    returnsActivatedAt: v.optional(v.number()),
     autoReplyUpdatedBy: v.optional(v.id("profiles")),
     escalationEmail: v.optional(v.string()),
     trackingNotifications: v.optional(

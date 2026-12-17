@@ -1585,3 +1585,236 @@ test("Process 01 reclassifies overdue orders for the team", async () => {
   });
   expect(await row(f)).toMatchObject({ status: "cancelled" });
 });
+
+const day = 86400000;
+async function returnFixture(text: string, age = 4) {
+  vi.setSystemTime(Date.UTC(2027, 0, 27, 11));
+  const f = await fixture({ text });
+  googleMock();
+  const gmail = await link(f);
+  const o = await seedOrder(f);
+  vi.stubEnv("REQUIRE_EMAIL_APPROVAL", "true");
+  vi.stubEnv("SAV_GMAIL_PROCESS_VERSION", String(PROCESS_VERSION));
+  vi.stubEnv("SAV_RETURN_CHINA", "Test depot");
+  const now = Date.now();
+  await f.t.run(async (ctx) => {
+    const settings = await ctx.db.query("shopSettings").first();
+    if (!settings) throw Error("Missing settings");
+    await ctx.db.patch(settings._id, { returnsActivatedAt: now - 1 });
+    await ctx.db.patch(gmail._id, { lastSync: now, scanSince: undefined });
+    await ctx.db.patch(o.connectionId, { domain: "8vvazz-uj.myshopify.com", syncedAt: now });
+    await ctx.db.patch(f.receiptId, {
+      classification: { ...classification, category: "return_exchange", version: 2 },
+    });
+    await ctx.db.patch(o.orderId, {
+      placedAt: now - 35 * day,
+      destination: { country: "FR", zip: "75001", city: "Paris" },
+    });
+    await ctx.db.patch(o.shipmentId, {
+      status: "Delivered",
+      eventAt: now - age * day,
+      milestones: { delivered: now - age * day },
+    });
+  });
+  return { f, gmail, o, now };
+}
+async function prepareReturn(
+  { f, now }: Awaited<ReturnType<typeof returnFixture>>,
+  intent: string,
+) {
+  const id = (await requireRow(f))._id;
+  const claim = await f.t.mutation(internal.automaticReplies.claimPreparation, { id });
+  if (!claim) throw Error(`No claim: ${(await requireRow(f)).reason}`);
+  expect(claim.returnOrder?.itemId).toBe("item");
+  await f.t.mutation(internal.automaticReplies.prepared, {
+    id,
+    token: claim.token,
+    contextKey: claim.contextKey,
+    plan: { ...plan, intent, customerLocale: "fr" },
+    quote: { updatedAt: now, grams: 400, cents: 2199 },
+  });
+  return requireRow(f);
+}
+test("Process 02 verifies delivery, discounts and 15 minutes before Gmail can send", async () => {
+  const data = await returnFixture("Comment puis-je retourner mon achat ?");
+  const { f, gmail, now } = data;
+  const r = await prepareReturn(data, "return_options");
+  expect([r.status, r.reason]).toEqual(["ready", undefined]);
+  expect(r.payload?.text).toContain("20 % (4,40");
+  expect(r.payload?.text).toContain("37,09");
+  expect(r.payload?.text).not.toContain("Test depot");
+  expect(r.nextAttemptAt).toBe(now + 900000);
+  vi.setSystemTime(now + 899999);
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id })).toBeNull();
+  vi.setSystemTime(now + 900000);
+  await f.t.run((ctx) => ctx.db.patch(gmail._id, { lastSync: Date.now() }));
+  const claim = await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id });
+  expect(claim?.payload.from).toBe("fixture@gmail.com");
+});
+test.each([
+  "Je voudrais une autre taille",
+  "Quiero cambiarlo por una talla más",
+  "Ich möchte umtauschen",
+  "Article cassé",
+  "Voy a contactar con Consumo",
+])("Process 02 holds %s even if misclassified", async (text) => {
+  const { f } = await returnFixture(text);
+  const r = await requireRow(f);
+  expect(await f.t.mutation(internal.automaticReplies.claimPreparation, { id: r._id })).toBeNull();
+  expect((await receipt(f))?.humanReview?.status).toBe("open");
+});
+test.each([
+  [14, "offer"],
+  [15, "credit"],
+  [21, "credit"],
+  [30, "credit"],
+  [31, undefined],
+] as const)("Process 02 delivery + %i days", async (age, action) => {
+  const data = await returnFixture("Je souhaite retourner mon achat.", age);
+  const r = await prepareReturn(data, "return_request");
+  expect(r.returnStep?.action).toBe(action);
+  if (action) expect(r.payload?.text).toContain("Test depot");
+  else expect(r.status).toBe("cancelled");
+});
+
+async function sendReturn(data: Awaited<ReturnType<typeof returnFixture>>) {
+  const { f, gmail } = data;
+  const r = await requireRow(f);
+  vi.setSystemTime(r.nextAttemptAt);
+  await f.t.run((ctx) => ctx.db.patch(gmail._id, { lastSync: Date.now() }));
+  const claim = await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id });
+  if (!claim) throw Error(`No send: ${(await requireRow(f)).reason}`);
+  await f.t.mutation(internal.automaticReplies.sent, {
+    id: r._id,
+    token: claim.token,
+    providerId: `synthetic${Date.now()}`,
+  });
+}
+async function followReturn(data: Awaited<ReturnType<typeof returnFixture>>, text: string) {
+  const { f } = data;
+
+  const now = Date.now() + 1000;
+  vi.setSystemTime(now);
+  const original = await receipt(f);
+  if (!original) throw new Error("Missing receipt");
+  const { _id, _creationTime, ...fields } = original;
+  const receiptId = await f.t.run((ctx) =>
+    ctx.db.insert("emailReceipts", {
+      ...fields,
+      key: `followup-${now}`,
+      classification: undefined,
+      humanReview: undefined,
+      autoReplyEligibility: undefined,
+      status: "processing",
+      receivedAt: now,
+    }),
+  );
+  await f.t.mutation(internal.inboundEmails.ingestFromWorker, {
+    provider: "cloudflare_email_routing",
+    deliveryKey: `followup-${now}`,
+    envelopeFrom: "client@example.com",
+    envelopeTo: f.route.address,
+    from: { address: "client@example.com" },
+    to: [{ address: f.route.address }],
+    cc: [],
+    replyTo: [],
+    subject: "Re: Suivi de commande",
+    text: text,
+    headers: [],
+    references: [],
+    inReplyTo: "<auto@example.com>",
+    messageId: `<next${now}@example.com>`,
+    attachments: [],
+    receivedAt: now,
+    rawSize: 100,
+    receiptId,
+    processingAttempt: 1,
+    triage: { bucket: "sav", source: "ai", reason: "post_purchase", version: 1 },
+  });
+  const next = await f.t.run((ctx) => ctx.db.get(receiptId));
+  await f.t.mutation(internal.emailClassification.complete, {
+    receiptId,
+    token: next?.classificationJob?.token ?? "",
+    classification: { ...classification, category: "return_exchange", version: 2 },
+  });
+
+  data.f = { ...f, receiptId };
+}
+test("Process 02 only increases after explicit refusals, sends instructions at the end", async () => {
+  const data = await returnFixture("Quelles sont mes options pour un retour ?");
+  await prepareReturn(data, "return_options");
+  for (const offer of [40, 60, undefined]) {
+    await sendReturn(data);
+    await followReturn(data, "Non merci.");
+    const r = await prepareReturn(data, "return_decline");
+    expect(r.returnStep?.offer).toBe(offer);
+    if (offer) expect(r.payload?.text).not.toContain("Test depot");
+    else expect(r.payload?.text).toContain("Test depot");
+  }
+});
+test("Process 02 acceptance leaves an actionable open human review", async () => {
+  const data = await returnFixture("Quelles sont mes options pour un retour ?");
+  await prepareReturn(data, "return_options");
+  await sendReturn(data);
+  await followReturn(data, "Oui, j’accepte les 20 %.");
+  const r = await prepareReturn(data, "return_accept");
+  expect(r.returnStep?.action).toBe("accepted");
+  await sendReturn(data);
+  expect((await receipt(data.f))?.humanReview).toMatchObject({
+    status: "open",
+    requiresTeamAction: true,
+  });
+  expect(
+    (await data.f.shop.client.query(api.humanReviews.get, { receiptId: data.f.receiptId }))?.stale,
+  ).toBe(false);
+});
+test.each([
+  ["Non merci, envoyez-moi l’adresse de retour.", "return_address", "instructions"],
+  ["Je n’accepte pas les 20 %", "return_decline", "offer"],
+  ["No acepto el 20 %", "return_decline", "offer"],
+  ["Sí, acepto.", "return_accept", "accepted"],
+  ["Nein danke, 20 % sind mir zu wenig.", "return_decline", "offer"],
+  ["Oui mais seulement pour 60 %", "return_accept", undefined],
+  ["Non, je veux 50 %", "return_decline", undefined],
+  ["OK ?", "return_accept", undefined],
+] as const)("Process 02 verifies the last real offer for %s", async (message, intent, action) => {
+  const data = await returnFixture("Quelles sont mes options pour un retour ?");
+  await prepareReturn(data, "return_options");
+  await sendReturn(data);
+  await followReturn(data, message);
+  const r = await prepareReturn(data, intent);
+  expect(r.returnStep?.action).toBe(action);
+  if (!action) expect(r.status).toBe("cancelled");
+});
+test.each([
+  "before",
+  "changed",
+  "multiple",
+  "noAddress",
+  "noDelivery",
+])("Process 02 stops safely for %s", async (cause) => {
+  const data = await returnFixture("Quelles sont mes options pour un retour ?");
+  const { f, o, now } = data;
+  await f.t.run(async (ctx) => {
+    const settings = await ctx.db.query("shopSettings").first();
+    if (cause === "before" && settings)
+      await ctx.db.patch(settings._id, { returnsActivatedAt: now + 1 });
+    if (cause === "changed") await ctx.db.patch(o.orderId, { sourceUpdatedAt: now - 1 });
+    if (cause === "multiple") {
+      const order = await ctx.db.get(o.orderId);
+      if (order) await ctx.db.patch(o.orderId, { items: [{ ...order.items[0], quantity: 2 }] });
+    }
+    if (cause === "noDelivery")
+      await ctx.db.patch(o.shipmentId, { eventAt: undefined, milestones: undefined });
+  });
+  if (cause === "noAddress") vi.stubEnv("SAV_RETURN_CHINA", "");
+  if (cause === "changed") await prepareReturn(data, "return_options");
+  else
+    expect(
+      await f.t.mutation(internal.automaticReplies.claimPreparation, {
+        id: (await requireRow(f))._id,
+      }),
+    ).toBeNull();
+  expect((await requireRow(f)).status).toBe("cancelled");
+  expect((await receipt(f))?.humanReview?.status).toBe("open");
+});

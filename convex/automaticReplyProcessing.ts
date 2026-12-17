@@ -4,6 +4,7 @@ import { env, internalAction } from "./_generated/server";
 import { planAutomaticReply } from "./lib/automaticReplyModel";
 import { deliverEmail } from "./lib/emailTransport";
 import { type DeliveryResult, sendGmail } from "./lib/gmailApi";
+import { fetchReturnQuote } from "./lib/savReturnOrder";
 
 export const prepare = internalAction({
   args: { id: v.id("automaticReplies") },
@@ -14,7 +15,12 @@ export const prepare = internalAction({
     try {
       if (!env.OPENAI_API_KEY) throw new Error("ModelUnavailable");
       const plan = await planAutomaticReply(ctx, env.OPENAI_API_KEY, input.prompt, input.receiptId);
+      const quote =
+        input.returnOrder && !plan.requiresAction && plan.intent.startsWith("return_")
+          ? await fetchReturnQuote(ctx, input.returnOrder)
+          : undefined;
       await ctx.runMutation(internal.automaticReplies.prepared, {
+        quote,
         id,
         token: input.token,
         contextKey: input.contextKey,
@@ -98,5 +104,80 @@ export const checkProcess = internalAction({
         };
       }),
     );
+  },
+});
+
+// Exercises intent selection only. Synthetic inputs, no mailbox or transport.
+export const checkReturns = internalAction({
+  args: {},
+  returns: v.array(
+    v.object({
+      intent: v.string(),
+      confidence: v.number(),
+      locale: v.union(v.string(), v.null()),
+      requiresAction: v.boolean(),
+    }),
+  ),
+  handler: async (ctx) => {
+    const key = env.OPENAI_API_KEY;
+    if (!key) throw new Error("ModelUnavailable");
+    const samples = [
+      { body: "Bonjour, je souhaite retourner mon achat qui ne me convient pas.", offer: null },
+      { body: "Hola, ¿puedo devolver mi pedido? ¿Qué opciones hay?", offer: null },
+      { body: "Nein danke, 20 % sind mir zu wenig.", offer: 20 },
+      { body: "Acepto el 40 % y me quedo con el artículo.", offer: 40 },
+      {
+        body: "Donnez-moi directement l’adresse de retour, aucune offre ne m’intéresse.",
+        offer: 20,
+      },
+      { body: "Je veux échanger pour une autre taille.", offer: null },
+      { body: "Der Artikel ist kaputt. Bitte um Rückerstattung.", offer: null },
+      { body: "Voy a denunciaros a Consumo.", offer: 40 },
+      { body: "Non merci.", offer: 60 },
+    ];
+    return await Promise.all(
+      samples.map(async ({ body, offer }, i) => {
+        const p = await planAutomaticReply(
+          ctx,
+          key,
+          JSON.stringify({
+            email: { subject: "", body, previous: "" },
+            history: [],
+            classification: { category: "return_exchange", needsReview: false },
+            hasOrder: true,
+            shipmentStatuses: ["Delivered"],
+            lastReturnOffer: offer,
+          }),
+          `return-probe-${i}`,
+        );
+        return {
+          intent: p.intent,
+          confidence: p.confidence,
+          locale: p.customerLocale,
+          requiresAction: p.requiresAction,
+        };
+      }),
+    );
+  },
+});
+
+// Read-only rollout check: no customer data, order IDs or prices in the result.
+export const checkReturnQuote = internalAction({
+  args: {
+    connectionId: v.id("shopifyConnections"),
+    shopId: v.id("shops"),
+    gid: v.string(),
+    generation: v.string(),
+    itemId: v.string(),
+    sourceUpdatedAt: v.number(),
+  },
+  returns: v.object({ value: v.boolean(), current: v.boolean(), weight: v.boolean() }),
+  handler: async (ctx, { sourceUpdatedAt, ...args }) => {
+    const quote = await fetchReturnQuote(ctx, args);
+    return {
+      value: quote.cents > 0,
+      current: quote.updatedAt === sourceUpdatedAt,
+      weight: quote.grams > 0,
+    };
   },
 });

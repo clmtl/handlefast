@@ -24,16 +24,19 @@ import { emailOrderReferences } from "./lib/commerceModel";
 import { currentClassification } from "./lib/emailReceiptValidators";
 import { replyTarget, sendClaim } from "./lib/gmailApi";
 import { confirmedChinaDispatch, humanReviewContext } from "./lib/humanReviewContext";
-import { storedReviewStatus } from "./lib/humanReviewPolicy";
+import { reviewFallback, storedReviewStatus } from "./lib/humanReviewPolicy";
 import { replyAlias } from "./lib/inboundEmailRoutes";
 import { manualReplyTarget } from "./lib/manualReply";
 import { savLanguage, serviceSignature } from "./lib/savCopy";
 import { containsPrivateOrderLink, hasDirectTrackingLink } from "./lib/savDelivery";
 import { requiresSavApproval } from "./lib/savGate";
 import { AUTO_REPLY_DELAY, PROCESS_VERSION } from "./lib/savProcess";
+import { renderReturn } from "./lib/savReturnCopy";
+import { decideReturn, returnQuote, returnRisk } from "./lib/savReturns";
 import { shopifyContactAddress } from "./lib/shopifyContact";
 import { normalizeCustomerLocale } from "./lib/shopLanguage";
 import { gmailConnection, shopSender } from "./lib/shopSender";
+import { trackingUpdateShop } from "./lib/storefrontTrackingShops";
 import {
   attribute,
   attribution,
@@ -84,13 +87,23 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
       return { blocked: "provider_unavailable" } as const;
   }
   const classification = currentClassification(receipt.classification);
+  const isReturn = classification?.category === "return_exchange";
+  if (
+    isReturn &&
+    (!settings?.returnsActivatedAt ||
+      receipt.receivedAt < settings.returnsActivatedAt ||
+      !env.SAV_RETURN_CHINA ||
+      !from.endsWith("@gmail.com") ||
+      !(await gmailConnection(ctx, receipt.shopId)))
+  )
+    return { blocked: "returns_disabled" } as const;
   if (
     classification?.source !== "ai" ||
     classification.needsReview ||
     !Number.isFinite(classification.confidence) ||
     (classification.confidence ?? 0) < 0.9 ||
     (classification.confidence ?? 0) > 1 ||
-    !matchesRule(policy.rules, classification)
+    (!isReturn && !matchesRule(policy.rules, classification))
   )
     return { blocked: "classification_or_rule" } as const;
   if (receipt.classificationJob) return { blocked: "classification_pending" } as const;
@@ -144,7 +157,7 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     .first();
   if (latest?._id !== message._id) return { blocked: "newer_message" } as const;
   const context = await humanReviewContext(ctx, receipt);
-  if (context.deadlineExceeded) {
+  if (!isReturn && context.deadlineExceeded) {
     if (["order_status", "order_confirmation"].includes(classification.category))
       await ctx.db.patch(receipt._id, {
         classification: {
@@ -172,7 +185,107 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     )
   )
     return { blocked: "incomplete_context" } as const;
-  return { blocked: null, from, shop, route, message, sender, classification, context };
+  const original = (message.text ?? message.snippet ?? "")
+    .split(
+      /(?:\n>|-----|On .+ wrote:|Le .+ écrit\s?:|El .+ escribió:|Am .+ schrieb|Op .+ schreef|Il .+ ha scritto|Em .+ escreveu)/i,
+    )[0]
+    .trim();
+  if (isReturn && returnRisk(`${original} ${message.subject ?? ""}`))
+    return { blocked: "human_required" } as const;
+  const order = context.cached?.selected;
+  let previous: Doc<"automaticReplies"> | undefined;
+  if (isReturn) {
+    if (
+      !original ||
+      !order ||
+      !context.cached?.identityMatches ||
+      !trackingUpdateShop(context.cached.domain) ||
+      context.cached.mode !== "automatic" ||
+      context.orderSyncedAt === null ||
+      order.items.length !== 1 ||
+      order.items[0].quantity !== 1 ||
+      order.fulfillmentStatus !== "FULFILLED" ||
+      order.financialStatus !== "PAID" ||
+      order.cancelled ||
+      Number(order.refunded) !== 0 ||
+      context.cached.shipments.filter((s) => s.active).length !== 1 ||
+      !context.cached.shipments.some(
+        (s) =>
+          s.active &&
+          s.status === "Delivered" &&
+          !s.error &&
+          (s.milestones?.delivered || s.eventAt),
+      )
+    )
+      return { blocked: "return_unverified" } as const;
+    const steps = await ctx.db
+      .query("automaticReplies")
+      .withIndex("by_returnStep_orderId", (q) => q.eq("returnStep.orderId", order._id))
+      .order("desc")
+      .take(8);
+    const prior = steps.filter((s) => s.receiptId !== receipt._id);
+    previous = prior[0];
+    const conversationId = message.conversationId;
+    const last = await ctx.db
+      .query("automaticReplies")
+      .withIndex("by_conversationId_and_status", (q) =>
+        q.eq("conversationId", conversationId).eq("status", "sent"),
+      )
+      .order("desc")
+      .first();
+    if (previous) {
+      if (
+        previous.status !== "sent" ||
+        previous.approvedBy ||
+        previous.returnStep?.action !== "offer" ||
+        last?._id !== previous._id ||
+        previous.shopId !== shop._id ||
+        previous.payload?.to[0] !== sender ||
+        !previous.sentAt ||
+        previous.sentAt > receipt.receivedAt ||
+        previous.conversationId !== message.conversationId ||
+        previous.revision !== revision
+      )
+        return { blocked: "return_history" } as const;
+      const recentInbound = await ctx.db
+        .query("supportMessages")
+        .withIndex("by_conversationId_and_direction_and_receivedAt", (q) =>
+          q.eq("conversationId", conversationId).eq("direction", "inbound"),
+        )
+        .order("desc")
+        .take(2);
+      if (recentInbound[1]?.receiptId !== previous.receiptId)
+        return { blocked: "return_history" } as const;
+      const older = await ctx.db.get(previous.receiptId);
+      if (older?.humanReview?.status !== "waiting_customer" || older.humanReview.updatedBy)
+        return { blocked: "human_takeover" } as const;
+    } else if (last?.returnStep || !context.firstContact)
+      return { blocked: "return_history" } as const;
+    context.contextKey = JSON.stringify([
+      context.contextKey,
+      previous?._id ?? null,
+      settings?.returnsActivatedAt,
+      context.holidays,
+    ]);
+    context.automaticPrompt = JSON.stringify({
+      ...JSON.parse(context.automaticPrompt),
+      deadlineExceeded: false,
+      lastReturnOffer: previous?.returnStep?.offer ?? null,
+    });
+  }
+  return {
+    blocked: null,
+    from,
+    shop,
+    route,
+    message,
+    sender,
+    classification,
+    context,
+    isReturn,
+    previous,
+    original,
+  };
 }
 
 export async function routeSupportReply(
@@ -217,7 +330,8 @@ export async function routeSupportReply(
         : null;
       if (
         conversation &&
-        (conversation.autoReplyReservedAt ?? 0) <= Date.now() - AUTO_REPLY_COOLDOWN &&
+        (info.previous ||
+          (conversation.autoReplyReservedAt ?? 0) <= Date.now() - AUTO_REPLY_COOLDOWN) &&
         receipt.receivedAt + AUTO_REPLY_WINDOW > Date.now()
       ) {
         const id = await ctx.db.insert("automaticReplies", {
@@ -443,6 +557,15 @@ export const claimPreparation = internalMutation({
     v.object({
       token: v.string(),
       receiptId: v.id("emailReceipts"),
+      returnOrder: v.optional(
+        v.object({
+          connectionId: v.id("shopifyConnections"),
+          shopId: v.id("shops"),
+          gid: v.string(),
+          generation: v.string(),
+          itemId: v.string(),
+        }),
+      ),
       prompt: v.string(),
       contextKey: v.string(),
     }),
@@ -471,7 +594,18 @@ export const claimPreparation = internalMutation({
       token,
       nextAttemptAt: Date.now() + AUTO_REPLY_LEASE,
     });
+    const selected = info.context.cached?.selected;
     return {
+      returnOrder:
+        info.isReturn && selected
+          ? {
+              connectionId: selected.connectionId,
+              gid: selected.gid,
+              shopId: selected.shopId,
+              generation: selected.generation,
+              itemId: selected.items[0].id,
+            }
+          : undefined,
       token,
       receiptId: receipt._id,
       prompt: info.context.automaticPrompt,
@@ -486,9 +620,10 @@ export const prepared = internalMutation({
     token: v.string(),
     contextKey: v.string(),
     plan: planValidator,
+    quote: v.optional(returnQuote),
   },
   returns: v.null(),
-  handler: async (ctx, { id, token, contextKey, plan }) => {
+  handler: async (ctx, { id, token, contextKey, plan, quote }) => {
     const row = await ctx.db.get(id);
     if (row?.status !== "generating" || row.token !== token) return null;
     const receipt = await ctx.db.get(row.receiptId);
@@ -569,34 +704,71 @@ export const prepared = internalMutation({
         `${original} ${info.message.subject ?? ""}`,
       );
     const confirmedOrigin = Boolean(shipment && confirmedChinaDispatch(shipment));
-    const text = renderAutomaticReply(
-      plan,
-      language,
-      info.classification.category,
-      {
-        orderName: order?.name,
-        trackingUrls,
-        statuses: shipments.map((shipment) => shipment.status),
-        preparing,
-        missingOrder: !order,
-        hasReference: refs.length > 0,
-        hasEmail: /\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/i.test(original),
-        firstContact: info.context.firstContact,
-        firstName:
-          firstName &&
-          order?.recipientName?.toLowerCase().split(" ").includes(firstName.toLowerCase())
-            ? firstName
-            : undefined,
-        explicitChina,
-        confirmedOrigin,
-        domain: cached.domain,
-        number: shipment?.number,
-        local: Boolean(shipment?.milestones?.localCourier),
-        deliveredAt: shipment?.milestones?.delivered ?? shipment?.eventAt,
-        timezone: info.context.timezone,
-      },
-      serviceSignature(info.shop, language),
-    );
+    const decision =
+      info.isReturn &&
+      quote &&
+      order &&
+      shipment?.status === "Delivered" &&
+      plan.requiresAction === false &&
+      plan.confidence >= 0.95 &&
+      plan.confidence <= 1
+        ? decideReturn({
+            intent: plan.intent,
+            at: receipt.receivedAt,
+            now: Date.now(),
+            delivered: shipment.milestones?.delivered ?? shipment.eventAt ?? 0,
+            domain: cached.domain,
+            timezone: info.context.timezone,
+            holidays: info.context.holidays,
+            previous: info.previous?.returnStep,
+            order,
+            quote,
+            body: info.original,
+          })
+        : null;
+    const text = info.isReturn
+      ? decision
+        ? signSupportReply(
+            renderReturn(
+              language,
+              decision,
+              env.SAV_RETURN_CHINA,
+              firstName &&
+                order?.recipientName?.toLowerCase().split(" ").includes(firstName.toLowerCase())
+                ? firstName
+                : undefined,
+            ) ?? "",
+            serviceSignature(info.shop, language),
+          )
+        : null
+      : renderAutomaticReply(
+          plan,
+          language,
+          info.classification.category,
+          {
+            orderName: order?.name,
+            trackingUrls,
+            statuses: shipments.map((shipment) => shipment.status),
+            preparing,
+            missingOrder: !order,
+            hasReference: refs.length > 0,
+            hasEmail: /\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/i.test(original),
+            firstContact: info.context.firstContact,
+            firstName:
+              firstName &&
+              order?.recipientName?.toLowerCase().split(" ").includes(firstName.toLowerCase())
+                ? firstName
+                : undefined,
+            explicitChina,
+            confirmedOrigin,
+            domain: cached.domain,
+            number: shipment?.number,
+            local: Boolean(shipment?.milestones?.localCourier),
+            deliveredAt: shipment?.milestones?.delivered ?? shipment?.eventAt,
+            timezone: info.context.timezone,
+          },
+          serviceSignature(info.shop, language),
+        );
     if (!text || hasDirectTrackingLink(text)) {
       await stop(ctx, row, "human_required");
       return null;
@@ -631,6 +803,7 @@ export const prepared = internalMutation({
     const scheduledAt = Math.max(Date.now(), receipt.receivedAt + AUTO_REPLY_DELAY);
     await ctx.db.patch(id, {
       status: "ready",
+      returnStep: decision?.step,
       plan,
       payload,
       contextKey,
@@ -715,6 +888,8 @@ export const claimSend = internalMutation({
       const info = await inspect(ctx, receipt, row.revision);
       if (
         info.blocked !== null ||
+        info.isReturn !== Boolean(row.returnStep) ||
+        (info.isReturn && !connection) ||
         info.context.contextKey !== row.contextKey ||
         info.from !== row.payload.from ||
         info.sender !== row.payload.to[0] ||
@@ -755,12 +930,13 @@ export const sent = internalMutation({
     if (row.token !== token) return null;
     if (row.gmailConnectionId && (await ctx.db.get(row.gmailConnectionId)))
       await ctx.db.patch(row.gmailConnectionId, { sendProblem: undefined });
+    const accepted = row.returnStep?.action === "accepted" ? row.returnStep : null;
     await ctx.db.patch(id, {
       gmailThreadId,
       status: "sent",
       providerId,
       sentAt: Date.now(),
-      ticketStatusAfterReply: "waiting_customer",
+      ticketStatusAfterReply: accepted ? "open" : "waiting_customer",
       token: undefined,
       reason: undefined,
     });
@@ -774,14 +950,42 @@ export const sent = internalMutation({
         row.generatedDraft ? "À partir d’un brouillon de l’IA" : undefined,
         row._id,
       );
-      await markTicketAnswered(ctx, receipt, row.approvedBy);
+      if (accepted?.offer) {
+        const now = Date.now();
+        const amount = (Math.round((accepted.cents * accepted.offer) / 100) / 100).toFixed(2);
+        await ctx.db.patch(receipt._id, {
+          humanReview: {
+            status: "open",
+            reason: "sensitive_request",
+            requiresTeamAction: true,
+            contextKey: (await humanReviewContext(ctx, receipt)).contextKey,
+            createdAt: now,
+            updatedAt: now,
+            proposal: {
+              ...reviewFallback(),
+              summary:
+                "Accord reçu pour conserver l’article et obtenir " +
+                accepted.offer +
+                " % (" +
+                amount +
+                " €).",
+              solution:
+                "Vérifier la commande et les remboursements existants dans Shopify. Valider et effectuer le remboursement une seule fois, puis confirmer au client. Aucun retour requis.",
+              missingInformation: [],
+            },
+          },
+        });
+      } else await markTicketAnswered(ctx, receipt, row.approvedBy);
     }
     const conversation = await ctx.db.get(row.conversationId);
     if (
       conversation &&
       (!conversation.ticketReceiptId || conversation.ticketReceiptId === row.receiptId)
     ) {
-      await ctx.db.patch(conversation._id, { status: "pending", updatedAt: Date.now() });
+      await ctx.db.patch(conversation._id, {
+        status: accepted ? "open" : "pending",
+        updatedAt: Date.now(),
+      });
     }
     return null;
   },

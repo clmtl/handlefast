@@ -228,6 +228,28 @@ export const claim = internalMutation({
         break;
       }
     }
+    if (message.conversationId) {
+      const conversationId = message.conversationId;
+      const last = await ctx.db
+        .query("automaticReplies")
+        .withIndex("by_conversationId_and_status", (q) =>
+          q.eq("conversationId", conversationId).eq("status", "sent"),
+        )
+        .order("desc")
+        .first();
+      if (
+        last?.returnStep?.action === "offer" &&
+        last.shopId === receipt.shopId &&
+        last.payload?.to[0] === message.from.address.toLowerCase() &&
+        last.sentAt &&
+        last.sentAt <= receipt.receivedAt
+      )
+        previous =
+          "Previous return offer from shop: keep item for " +
+          last.returnStep.offer +
+          "% refund.\n" +
+          previous;
+    }
     return classificationPrompt(
       {
         ...message,
