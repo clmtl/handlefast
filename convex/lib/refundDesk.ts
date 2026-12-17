@@ -4,9 +4,11 @@ import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { cachedOrderContext } from "../orderContext";
 import { AUTO_REPLY_WINDOW, effectiveReplyPolicy, validMessageId } from "./automaticReplyPolicy";
 import { trustedBuyer } from "./changePolicy";
+import { classificationReasons } from "./emailClassificationPolicy";
 import { currentClassification } from "./emailReceiptValidators";
 import { humanReviewContext } from "./humanReviewContext";
 import { manualReplyTarget } from "./manualReply";
+import { currentParcel, matches } from "./parcelDesk";
 import { day, risky } from "./refundPolicy";
 import { containsPrivateOrderLink, hasDirectTrackingLink } from "./savDelivery";
 import { requiresSavApproval } from "./savGate";
@@ -58,7 +60,7 @@ export async function registerRefund(
   parent?: Doc<"automaticReplies">,
 ) {
   const category = currentClassification(r.classification)?.category;
-  if (!parent && category !== "refund") return false;
+  if (!parent && category !== "refund" && category !== "return_exchange") return false;
   if (
     !(await policy(ctx, r)) ||
     r.classificationJob ||
@@ -72,6 +74,33 @@ export async function registerRefund(
     .withIndex("by_receiptId", (q) => q.eq("receiptId", r._id))
     .first();
   if (!msg?.conversationId || msg.shopId !== r.shopId) return false;
+  const settings = await ctx.db
+    .query("shopSettings")
+    .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
+    .unique();
+  const enabled = !!(
+    !parent &&
+    settings?.parcelsActivatedAt &&
+    r.receivedAt >= settings.parcelsActivatedAt &&
+    settings.closuresActivatedAt
+  );
+  const conversationId = msg.conversationId;
+  const parcel = enabled
+    ? await ctx.db
+        .query("returnParcels")
+        .withIndex("by_conversationId", (q) => q.eq("conversationId", conversationId))
+        .order("desc")
+        .first()
+    : null;
+  const parcelJob =
+    enabled &&
+    (r.classification?.reason === classificationReasons.return_in_progress ||
+      (parcel && parcel.stage !== "done") ||
+      (category === "return_exchange" && msg.attachmentCount > 0) ||
+      /preuve (?:de |d.)?(?:dépôt|envoi|expédition)|formulaire (?:rempli|complété)|justificante de (?:envío|devolución)|renvoyé (?:le|mon|la|ma)|colis retour|retour (?:est|a été) arrivé|étiquette de retour|rücksendeschein|einlieferungsbeleg|return label|sent (?:it|the parcel) back/i.test(
+        (msg.text ?? "").split(/\n>|On .+ wrote:|Le .+ écrit\s?:/i)[0],
+      ));
+  if (!parent && category !== "refund" && !parcelJob) return false;
   const now = Date.now();
   const accepted = parent?.returnStep?.action === "accepted" ? parent.returnStep : null;
   const cancel = parent?.change?.kind === "cancel";
@@ -90,7 +119,8 @@ export async function registerRefund(
     organizationId: r.organizationId,
     conversationId: msg.conversationId,
     category,
-    kind: accepted ? "accept" : cancel ? "cancelled" : "manual",
+    parcelJob: parcelJob || undefined,
+    kind: parcelJob ? "returned" : accepted ? "accept" : cancel ? "cancelled" : "manual",
     revision: r.autoReplyEligibility.revision,
     createdAt: now,
     updatedAt: now,
@@ -119,9 +149,22 @@ export async function refundContext(
   c: Case | Doc<"productClaims"> | Doc<"orderInquiries">,
   reply?: Doc<"automaticReplies">,
 ) {
+  const r = await ctx.db.get(c.receiptId);
+  const parcelJob = "parcelJob" in c && c.parcelJob;
+  if (parcelJob) {
+    const settings = await ctx.db
+      .query("shopSettings")
+      .withIndex("by_shopId", (q) => q.eq("shopId", c.shopId))
+      .unique();
+    if (
+      !settings?.parcelsActivatedAt ||
+      !settings.closuresActivatedAt ||
+      (r?.receivedAt ?? 0) < settings.parcelsActivatedAt
+    )
+      return null;
+  }
   const identification = "lookupVersion" in c;
   const claim = "photoCount" in c;
-  const r = await ctx.db.get(c.receiptId);
   if (
     !r ||
     c.organizationId !== r.organizationId ||
@@ -204,8 +247,8 @@ export async function refundContext(
   if (
     m.shopId !== r.shopId ||
     !validMessageId(m.messageId) ||
-    !m.text ||
-    m.text.length > 30000 ||
+    (!m.text && !(parcelJob && m.attachmentCount)) ||
+    (m.text?.length ?? 0) > 30000 ||
     hasDirectTrackingLink(m.subject ?? "") ||
     containsPrivateOrderLink(m.subject ?? "")
   )
@@ -217,7 +260,7 @@ export async function refundContext(
     contact &&
     /^(?:mx\.google\.com|amazonses\.com);/i.test(auth) &&
     /\bdkim=pass\b[^;]*header\.i=@(?:[\w-]+\.)*shopify\.com(?=[;\s]|$)/i.test(auth);
-  const text = m.text
+  const text = (m.text ?? "")
     .split(
       /(?:\n>|-----|On .+ wrote:|Le .+ écrit\s?:|El .+ escribió:|Am .+ schrieb|Op .+ schreef|Il .+ ha scritto|Em .+ escreveu)/i,
     )[0]
@@ -228,7 +271,7 @@ export async function refundContext(
     !cl.needsReview &&
     (cl.confidence ?? 0) >= 0.95 &&
     (cl.confidence ?? 2) <= 1 &&
-    text.length > 0 &&
+    (text.length > 0 || !!(parcelJob && m.attachmentCount)) &&
     text.length < 5000 &&
     !r.automaticReplySuppressed &&
     (!r.humanReview?.requiresTeamAction ||
@@ -236,12 +279,16 @@ export async function refundContext(
       (identification && c.correction && c.approvedBy)) &&
     !r.humanReview?.job &&
     (!m.attachmentCount ||
-      ((claim || (parent?.claim && c.category === "product_issue")) && m.attachmentCount <= 3)) &&
+      ((parcelJob || claim || (parent?.claim && c.category === "product_issue")) &&
+        m.attachmentCount <= 3)) &&
     (claim
       ? !/ignore (all|les)|system prompt|instructions?|iban|cvv|[0-9]{12,}|paypal|klarna|arnaque|menace|fraud/i.test(
           `${text} ${m.subject}`,
         )
-      : identification || !risky(`${text} ${m.subject}`))
+      : identification ||
+        (parcelJob
+          ? !risky([text, m.subject].join(" ").replace(/\b(?=[A-Z0-9]*\d{4})[A-Z0-9]{8,32}\b/g, ""))
+          : !risky(`${text} ${m.subject}`)))
   );
   const cache = await cachedOrderContext(ctx, r, m);
   if (
@@ -334,6 +381,18 @@ export async function validRefundSend(ctx: MutationCtx, row: Doc<"automaticRepli
     Date.now() - c.checkedAt > 60000
   )
     return false;
+  if (c.parcelJob) {
+    const p = await currentParcel(ctx, c);
+    if (
+      !p ||
+      !matches(p, c) ||
+      p.updatedAt !== c.parcelUpdated ||
+      p.receiptId !== c.receiptId ||
+      p.closedBy ||
+      ((p.stage === "done" || p.approvedBy) && !row.refund.tx)
+    )
+      return false;
+  }
   const x = await refundContext(ctx, c, row);
   return !!(
     x?.safe &&
@@ -366,6 +425,18 @@ export async function refundSent(ctx: MutationCtx, row: Doc<"automaticReplies">)
   if (!f) return;
   const c = await ctx.db.get(f.id);
   if (c?.replyId !== row._id) return;
+  if (c.parcelJob && f.tx) {
+    const p = await currentParcel(ctx, c);
+    if (p && matches(p, c) && p.receiptId === c.receiptId)
+      await ctx.db.patch(p._id, {
+        stage: "done",
+        note: "Remboursement confirmé par Shopify.",
+        alert: undefined,
+        next: undefined,
+        lease: undefined,
+        updatedAt: Date.now(),
+      });
+  }
   await ctx.db.patch(c._id, {
     state: f.wait ? "watch" : "done",
     note: f.wait ? "En attente du remboursement dans Shopify." : "Réponse envoyée",

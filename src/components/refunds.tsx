@@ -3,6 +3,7 @@ import { ArrowUpRight } from "lucide-react";
 import { useState } from "react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
+import { ReturnParcels } from "./return-parcels";
 import { Button } from "./ui/button";
 import { Card } from "./ui/card";
 import { Skeleton } from "./ui/skeleton";
@@ -38,8 +39,9 @@ export function Refunds({
         </p>
       )}
       {data.limited && <p>Les 100 dossiers les plus récents par statut sont affichés.</p>}
+      <ReturnParcels organizationId={organizationId} openEmail={openEmail} refundOnly />
       {!data.items.length && (
-        <Card className="p-8 text-center text-sm">Aucun remboursement en attente.</Card>
+        <Card className="p-8 text-center text-sm">Aucun autre remboursement en attente.</Card>
       )}
       {groups.map(
         (group) =>

@@ -1,5 +1,6 @@
 import { type Infer, v } from "convex/values";
 
+import { assessment } from "./parcelPolicy";
 import type { Evidence } from "./refundShopify";
 
 export const reasons = {
@@ -35,6 +36,9 @@ export const refundFields = {
   createdAt: v.number(),
   updatedAt: v.number(),
   revision: v.number(),
+  assessment: v.optional(assessment),
+  parcelJob: v.optional(v.boolean()),
+  parcelUpdated: v.optional(v.number()),
   kind: reason,
   state: refundState,
   note: v.string(),

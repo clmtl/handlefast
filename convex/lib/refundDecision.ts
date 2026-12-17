@@ -1,6 +1,7 @@
 import { type Infer, v } from "convex/values";
 import { env } from "../_generated/server";
 import { deliveryDeadline } from "./deliveryPolicy";
+import { assessment, scanResult } from "./parcelPolicy";
 import { refundBody } from "./refundCopy";
 import type { Case, refundContext } from "./refundDesk";
 import { exactPayment, reason } from "./refundPolicy";
@@ -20,6 +21,8 @@ export const result = v.object({
   missingError: v.boolean(),
   missingProof: v.boolean(),
   alreadyChased: v.boolean(),
+  assessment: v.optional(assessment),
+  scan: v.optional(scanResult),
   payment: v.optional(
     v.object({
       state: v.union(
@@ -45,7 +48,7 @@ export const result = v.object({
 });
 export type Result = Infer<typeof result>;
 export type Context = NonNullable<Awaited<ReturnType<typeof refundContext>>>;
-type Decision = {
+export type Decision = {
   mode: "review" | "watch" | "send";
   note: string;
   body?: string;

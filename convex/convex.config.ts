@@ -20,6 +20,8 @@ const app = defineApp({
     INBOUND_SES_SHOP_IDS: v.optional(v.string()),
     INBOUND_SES_WEBHOOK_SECRET: v.optional(v.string()),
     SAV_GMAIL_PROCESS_VERSION: v.optional(v.string()),
+    SAV_RETURN_FR: v.optional(v.string()),
+    SAV_RETURN_ES: v.optional(v.string()),
     SAV_RETURN_CHINA: v.optional(v.string()),
     REQUIRE_EMAIL_APPROVAL: v.optional(v.string()),
     RESEND_AUTH_API_KEY: v.optional(v.string()),

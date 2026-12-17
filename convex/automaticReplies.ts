@@ -59,6 +59,7 @@ import {
 import { replyAlias } from "./lib/inboundEmailRoutes";
 import { incidentStep } from "./lib/incidentModel";
 import { manualReplyTarget } from "./lib/manualReply";
+import { instructionsSent } from "./lib/parcelDesk";
 import { productDecision, productStep, sensitiveProduct } from "./lib/productPolicy";
 import {
   forReceipt,
@@ -1628,6 +1629,8 @@ export const sent = internalMutation({
         row.generatedDraft ? "À partir d’un brouillon de l’IA" : undefined,
         row._id,
       );
+      if (row.returnStep?.action === "instructions" || row.approvedBy)
+        await instructionsSent(ctx, receipt, row);
       if (accepted?.offer) {
         const now = Date.now();
         const amount = (Math.round((accepted.cents * accepted.offer) / 100) / 100).toFixed(2);
