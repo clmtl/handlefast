@@ -69,8 +69,20 @@ export const refundMarker = v.object({
 });
 export type RefundMarker = Infer<typeof refundMarker>;
 export const day = 86400000;
+export function bankEscalation(text: string) {
+  const t = text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+  return (
+    /\b(?:banque|banco|banca|bank|banking|kreditinstitut|kartenanbieter|card issuer|entidad bancaria)\b/.test(
+      t,
+    ) &&
+    /\b(?:contact\w*|apel\w*|appel\w*|repon\w*|confirm\w*|indiqu\w*|verifi\w*|consul\w*|parl\w*|dit|joint|selon|ecrit|discut\w*|llam\w*|habl\w*|revis\w*|comunic\w*|inform\w*|dijo|dice|segun|contatt\w*|chiam\w*|rispos\w*|conferm\w*|fal\w*|liguei|contat\w*|disse|spoke\w*|told|asked|called|says?|said|checked|talked|replied|kontaktiert|gefragt|gesprochen|angerufen|bestatigt|laut|sagt|meldet|nachgefragt|gebeld|gesproken|bevestigd|zegt|volgens|verifieerd)\b/.test(
+      t,
+    )
+  );
+}
 export function risky(text: string) {
-  return /charge.?back|retrofac|rétrofac|litig|contest|disput|doubl|doble|doppelt|zweimal|twice|twee keer|duplo|doppio|complaint|plainte|dgccrf|consumo|signalconso|avocat|abogado|anwalt|jurid|legal action|fraud|arnaque|denuncia|klarna|paypal|injust|menace|not correct|incorrect|montant erron|frais (?:de port|d.envoi|de livraison)|gastos de env|versandkosten|shipping (fee|cost)|déjà (?:contacté|vérifié)|ignore (?:all|les)|system prompt|instructions?|iban|cvv|[0-9]{12,}/i.test(
+  if (bankEscalation(text)) return true;
+  return /charge.?back|retrofac|rétrofac|litig|contest|disput|deux fois|dos veces|two times|due volte|duas vezes|doubl|doble|doppelt|zweimal|twice|twee keer|duplo|doppio|complaint|plainte|dgccrf|consumo|signalconso|avocat|abogado|anwalt|jurid|legal action|fraud|arnaque|denuncia|klarna|paypal|injust|menace|not correct|incorrect|montant erron|frais (?:de port|d.envoi|de livraison)|gastos de env|versandkosten|shipping (fee|cost)|déjà (?:contacté|vérifié)|ignore (?:all|les)|system prompt|instructions?|iban|cvv|[0-9]{12,}/i.test(
     text,
   );
 }
