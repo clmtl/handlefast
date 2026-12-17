@@ -1,14 +1,15 @@
 import { ConvexError, v } from "convex/values";
 import { env, mutation, query } from "./_generated/server";
 import { assertCanManageOrganization, requireShopMembership } from "./lib/authorization";
-import { effectiveReplyPolicy, replyRule } from "./lib/automaticReplyPolicy";
+import { effectiveReplyPolicy } from "./lib/automaticReplyPolicy";
+import { approvedRules, PROCESS_VERSION } from "./lib/savProcess";
 import { shopSender } from "./lib/shopSender";
 
 export const get = query({
   args: { shopId: v.id("shops") },
   returns: v.object({
     enabled: v.boolean(),
-    rules: v.array(replyRule),
+    hasRules: v.boolean(),
     canManage: v.boolean(),
     configured: v.boolean(),
     approvalRequired: v.boolean(),
@@ -24,7 +25,7 @@ export const get = query({
     return {
       enabled: policy.enabled,
       signatureName: shop.supportSignatureName ?? null,
-      rules: policy.rules,
+      hasRules: approvedRules.length > 0,
       canManage: ["owner", "admin"].includes(membership.role),
       approvalRequired: env.REQUIRE_EMAIL_APPROVAL === "true",
       configured: Boolean(env.OPENAI_API_KEY && (await shopSender(ctx, shop))),
@@ -32,19 +33,16 @@ export const get = query({
   },
 });
 export const save = mutation({
-  args: { shopId: v.id("shops"), enabled: v.boolean(), rules: v.array(replyRule) },
+  args: { shopId: v.id("shops"), enabled: v.boolean(), version: v.number() },
   returns: v.null(),
-  handler: async (ctx, { shopId, enabled, rules }) => {
+  handler: async (ctx, { shopId, enabled, version }) => {
     const { membership, profile, shop } = await requireShopMembership(ctx, shopId);
     assertCanManageOrganization(membership);
     if (
-      rules.length > 40 ||
-      new Set(rules.map((r) => `${r.category}:${r.priority}`)).size !== rules.length
-    )
-      throw new ConvexError("InvalidReplyRules");
-    if (
       enabled &&
-      (!rules.length ||
+      (version !== PROCESS_VERSION ||
+        !approvedRules.length ||
+        env.REQUIRE_EMAIL_APPROVAL === "true" ||
         !env.OPENAI_API_KEY ||
         !(await shopSender(ctx, shop)) ||
         shop.status === "disabled")
@@ -55,18 +53,12 @@ export const save = mutation({
       .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
       .unique();
     if (!settings) throw new ConvexError("ShopSettingsNotFound");
-    const sorted = [...rules].sort((a, b) =>
-      `${a.category}:${a.priority}`.localeCompare(`${b.category}:${b.priority}`),
-    );
-    if (
-      !effectiveReplyPolicy(settings).preset &&
-      settings.autoReplyEnabled === enabled &&
-      JSON.stringify(settings.autoReplyRules ?? []) === JSON.stringify(sorted)
-    )
+    if (settings.autoReplyEnabled === enabled && settings.autoReplyProcessVersion === version)
       return null;
     await ctx.db.patch(settings._id, {
       autoReplyEnabled: enabled,
-      autoReplyRules: sorted,
+      autoReplyProcessVersion: enabled ? version : undefined,
+      autoReplyRules: undefined,
       autoReplyRevision: (settings.autoReplyRevision ?? 0) + 1,
       autoReplyActivatedAt: enabled ? Date.now() : undefined,
       autoReplyUpdatedBy: profile._id,

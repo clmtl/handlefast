@@ -1,6 +1,6 @@
 import { type Infer, v } from "convex/values";
 import { emailPayload, emailSendProvider } from "./automaticReplyPolicy";
-import { trackingScenario } from "./savPlaybook";
+import { trackingScenario } from "./trackingScenario";
 
 export const deliveryMode = v.union(v.literal("off"), v.literal("simulation"), v.literal("live"));
 export const deliveryCalendar = v.union(v.literal("calendar"), v.literal("business"));

@@ -74,7 +74,7 @@ export const reserve = internalMutation({
       organizationId: shop.organizationId,
       autoReplyEligibility: {
         revision: policy.revision,
-        eligible: policy.enabled && policy.rules.length > 0,
+        eligible: policy.enabled,
       },
       status: "uploading",
       receivedAt: now,

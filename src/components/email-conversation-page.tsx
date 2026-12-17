@@ -24,7 +24,6 @@ import { EmailClassification } from "./email-classification";
 import { HumanReviewPanel } from "./human-review-panel";
 import { OrderContext } from "./order-context";
 import { SavTicketStatus } from "./sav-ticket-status";
-import { SavTicketWorkflow } from "./sav-ticket-workflow";
 import { TicketActivity } from "./ticket-activity";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "./ui/dialog";
@@ -63,7 +62,6 @@ export function EmailConversationPage({
       reply.draftLanguageMatches &&
       !reply.review.job &&
       !reply.stale &&
-      !reply.stepRequiresConfirmation &&
       incoming?.ticketStatus !== "waiting_customer" &&
       incoming?.ticketStatus !== "resolved",
   );
@@ -226,14 +224,6 @@ export function EmailConversationPage({
               className="min-w-0 space-y-3 lg:sticky lg:top-24"
               aria-label="Informations sur la conversation"
             >
-              <SavTicketWorkflow
-                key={`workflow-${incoming.receiptId}`}
-                receiptId={incoming.receiptId}
-                settled={
-                  incoming.ticketStatus === "resolved" ||
-                  incoming.ticketStatus === "waiting_customer"
-                }
-              />
               {classificationReceiptId && (
                 <EmailClassification
                   key={`classification-${classificationReceiptId}`}

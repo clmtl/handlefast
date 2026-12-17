@@ -13,7 +13,6 @@ import {
   replyBlockReason,
   reviewFallback,
 } from "./lib/humanReviewPolicy";
-import { defaultSavProfile } from "./lib/savPlaybook";
 import schema from "./schema";
 
 vi.mock("./lib/humanReviewModel", () => ({ prepareHumanReview: vi.fn() }));
@@ -182,29 +181,33 @@ async function fixture(
     token: receipt?.humanReview?.job?.token ?? "",
   };
 }
-test("a tracking request without a reference gets a signed draft in the detected language", async () => {
-  const f = await fixture("sav", true, "Bonjour, où en est ma commande ?");
-  await f.shop.client.mutation(api.automaticReplySettings.saveSignature, {
-    shopId: f.shop.shopId,
-    name: " Camille Dupont ",
-  });
+test("an unconfigured shop cannot activate automatic replies or reuse legacy rules", async () => {
+  const f = await fixture();
+  const shopId = f.shop.shopId;
   await f.t.run(async (ctx) => {
-    const message = await ctx.db
-      .query("supportMessages")
-      .withIndex("by_receiptId", (q) => q.eq("receiptId", f.receiptId))
+    const settings = await ctx.db
+      .query("shopSettings")
+      .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
       .unique();
-    if (!message) throw new Error("Missing message");
-    await ctx.db.patch(message._id, { subject: "Suivi de commande" });
+    if (!settings) throw new Error("Missing settings");
+    await ctx.db.patch(settings._id, {
+      autoReplyEnabled: true,
+      autoReplyRules: [{ category: "order_status", priority: "low" }],
+      savProcedures: [
+        {
+          id: "old",
+          enabled: true,
+          steps: [{ id: "old", instructions: "RETIRED_POLICY", template: "RETIRED_COPY" }],
+        },
+      ],
+    });
   });
-  const pending = await f.shop.client.query(api.humanReviews.get, { receiptId: f.receiptId });
-  expect(pending?.suggestedDraft).toBeNull();
-  await f.t.action(internal.humanReviewProcessing.process, {
-    receiptId: f.receiptId,
-    token: f.token,
-  });
-  const review = await f.shop.client.query(api.humanReviews.get, { receiptId: f.receiptId });
-  expect(review?.suggestedDraft).toContain("communiquer son numéro");
-  expect(review?.suggestedDraft?.endsWith("Camille Dupont")).toBe(true);
+  const result = await f.shop.client.query(api.automaticReplySettings.get, { shopId });
+  expect(result).toMatchObject({ enabled: false, hasRules: false });
+  await expect(
+    f.shop.client.mutation(api.automaticReplySettings.save, { shopId, enabled: true, version: 1 }),
+  ).rejects.toThrow("AutomaticRepliesUnavailable");
+  expect((await context(f)).prompt).not.toMatch(/RETIRED_|playbook|timeframe/);
   expect(await f.t.run((ctx) => ctx.db.query("automaticReplies").first())).toBeNull();
 });
 
@@ -320,7 +323,7 @@ test("a tracking draft that quotes a parcel number also includes the verified st
   );
 });
 
-test("a contact form tracking number identifies the order and adds the common delays and direct link", async () => {
+test("a contact form tracking number identifies the order and only uses the direct link when requested", async () => {
   const f = await fixture(
     "sav",
     true,
@@ -353,7 +356,6 @@ test("a contact form tracking number identifies the order and adds the common de
   expect(input).toMatchObject({
     cachedOrder: { name: "#SYNTHETIC1001" },
     delivery: {
-      timeframe: { preparationAndDispatch: "1–3", transit: "7–12", total: "8–15" },
       reportedNumber: "YT1234567890",
       deadlineExceeded: null,
     },
@@ -364,10 +366,9 @@ test("a contact form tracking number identifies the order and adds the common de
 
   model.mockResolvedValueOnce({
     ...proposal,
-    procedureId: "order_tracking",
-    recommendation: { action: "reply", stepId: "update" },
+    recommendation: { action: "reply" },
     draftReply:
-      "Je comprends votre attente. Je n’ai pas encore de date précise à vous communiquer.",
+      "Je comprends votre attente. Je n’ai pas encore de date précise à vous communiquer.\n\n{{DELIVERY_LINKS}}",
   });
   await f.t.action(internal.humanReviewProcessing.process, {
     receiptId: f.receiptId,
@@ -375,7 +376,6 @@ test("a contact form tracking number identifies the order and adds the common de
   });
   expect((await current(f))?.humanReview?.proposal?.draftReply).toBe(
     "Je comprends votre attente. Je n’ai pas encore de date précise à vous communiquer.\n\n" +
-      "Le délai annoncé est de 8–15 jours ouvrés au total : 1–3 pour la préparation et l’expédition, puis 7–12 pour la livraison.\n\n" +
       "https://la-combi-bebe.fr/pages/suivi-colis?nums=YT1234567890",
   );
 });
@@ -407,9 +407,8 @@ test("a reported tracking number preserves the storefront link without exposing 
   model.mockResolvedValueOnce({
     ...proposal,
     customerLocale: "es",
-    procedureId: "order_tracking",
-    recommendation: { action: "reply", stepId: "update" },
-    draftReply: "Entiendo su preocupación.\n\n{{DELIVERY_TIMEFRAME}}\n\n{{DELIVERY_LINKS}}",
+    recommendation: { action: "reply" },
+    draftReply: "Entiendo su preocupación.\n\n{{DELIVERY_LINKS}}",
   });
   await f.t.action(internal.humanReviewProcessing.process, {
     receiptId: f.receiptId,
@@ -417,12 +416,11 @@ test("a reported tracking number preserves the storefront link without exposing 
   });
   expect((await current(f))?.humanReview?.proposal?.draftReply).toBe(
     "Entiendo su preocupación.\n\n" +
-      "El plazo de entrega anunciado es de 8–15 días laborables en total: 1–3 para preparar y enviar el pedido y, después, 7–12 para la entrega.\n\n" +
       "https://mundo-joyero.com/pages/seguimiento-de-pedidos?nums=YT1234567890",
   );
 });
 
-test("a confirmed unshipped order gets the delivery window and the dispatch email without a private link", async () => {
+test("a private link suppresses the draft even for unshipped orders", async () => {
   const f = await fixture(
     "sav",
     true,
@@ -451,19 +449,14 @@ test("a confirmed unshipped order gets the delivery window and the dispatch emai
   expect(JSON.parse(prompt).delivery).toMatchObject({ preparing: true, linksPlaceholder: null });
   model.mockResolvedValueOnce({
     ...proposal,
-    procedureId: "order_tracking",
-    recommendation: { action: "reply", stepId: "preparing" },
+    recommendation: { action: "reply" },
     draftReply: `Je ne peux pas confirmer de date de livraison. Consultez ${privateLink}.`,
   });
   await f.t.action(internal.humanReviewProcessing.process, {
     receiptId: f.receiptId,
     token: f.token,
   });
-  expect((await current(f))?.humanReview?.proposal?.draftReply).toBe(
-    "Bonjour,\n\nVotre commande #SYNTHETIC1001 a bien été reçue et est en préparation.\n\n" +
-      "Le délai annoncé est de 8–15 jours ouvrés au total : 1–3 pour la préparation et l’expédition, puis 7–12 pour la livraison.\n\n" +
-      "Dès que votre commande sera expédiée, vous recevrez un e-mail avec votre numéro de suivi.",
-  );
+  expect((await current(f))?.humanReview?.proposal?.draftReply).toBe("");
 });
 
 test("human support suppresses a draft without customer language and ignores the shop locale", async () => {
@@ -649,8 +642,8 @@ test("ambiguous or mismatched identities never expose another order to the model
     token: f.token,
   });
   const draft = await f.shop.client.query(api.humanReviews.get, { receiptId: f.receiptId });
-  expect(draft?.suggestedDraft).toContain("confirmer l’adresse email");
-  expect(draft?.suggestedDraft).not.toContain("different@example.com");
+  expect(draft).not.toHaveProperty("suggestedDraft");
+
   await f.shop.client.mutation(api.orderContext.link, {
     receiptId: f.receiptId,
     orderId: ids.orderId,
@@ -714,23 +707,10 @@ test("recommendations from the previous SAV policy must be refreshed before appr
     }),
   );
 
-  const workflow = await f.shop.client.query(api.savPlaybook.forTicket, { receiptId });
-  expect(workflow?.suggestedStepId).toBeNull();
   expect(await f.shop.client.query(api.humanReviews.get, { receiptId })).toMatchObject({
     stale: true,
     draftLanguageMatches: false,
   });
-  await expect(
-    f.shop.client.mutation(api.savPlaybook.setStep, {
-      receiptId,
-      procedureId: "stalled_parcel",
-      stepId: "refunded",
-      confirmed: true,
-      expectedRevision: 0,
-      expectedProposalAt: review.generatedAt,
-    }),
-  ).rejects.toThrow("SavProposalChanged");
-
   await f.shop.client.mutation(api.humanReviews.refreshIfNeeded, { receiptId });
   expect((await current(f))?.humanReview?.job).toBeDefined();
 });
@@ -960,54 +940,6 @@ test("a cache refresh with unchanged facts does not make the proposal stale", as
   );
 });
 
-test("shop policy and human confirmation drive the selected ticket step", async () => {
-  const f = await fixture();
-  const other = await workspace(f.t, "other");
-  await expect(
-    other.client.query(api.savPlaybook.settings, { shopId: f.shop.shopId }),
-  ).rejects.toThrow();
-  await f.shop.client.mutation(api.savPlaybook.saveProfile, {
-    shopId: f.shop.shopId,
-    profile: { ...defaultSavProfile, stalledDays: 10 },
-  });
-  const settings = await f.shop.client.query(api.savPlaybook.settings, { shopId: f.shop.shopId });
-  const procedure = settings.procedures.find((item) => item.id === "stalled_parcel");
-  if (!procedure) throw new Error("Missing procedure");
-  await f.shop.client.mutation(api.savPlaybook.saveProcedure, {
-    shopId: f.shop.shopId,
-    procedure: {
-      id: procedure.id,
-      enabled: true,
-      steps: procedure.steps.map(({ id, instructions, template }) => ({
-        id,
-        instructions,
-        template: id === "refunded" ? "Exemple personnalisé" : template,
-      })),
-    },
-  });
-  const args = {
-    receiptId: f.receiptId,
-    procedureId: "stalled_parcel",
-    stepId: "refunded",
-    expectedRevision: 0,
-  };
-  await expect(
-    f.shop.client.mutation(api.savPlaybook.setStep, { ...args, confirmed: false }),
-  ).rejects.toThrow("SavStepUnavailable");
-  await f.shop.client.mutation(api.savPlaybook.setStep, { ...args, confirmed: true });
-  await expect(
-    f.shop.client.mutation(api.savPlaybook.setStep, { ...args, confirmed: true }),
-  ).rejects.toThrow("SavStepChanged");
-  expect(JSON.parse((await context(f)).prompt).playbook).toMatchObject({
-    profile: { stalledDays: 10 },
-    selectedStep: {
-      template: "Exemple personnalisé",
-      verifiedAction: "J’ai vérifié la rupture de stock et le remboursement.",
-    },
-  });
-  expect((await current(f))?.humanReview?.job?.token).not.toBe(f.token);
-});
-
 test("ticket activity distinguishes separate human accounts from AI and protects the workspace", async () => {
   const f = await fixture();
   const colleague = await workspace(f.t, "nico");
@@ -1057,72 +989,19 @@ test("ticket activity distinguishes separate human accounts from AI and protects
   );
 });
 
-test("suggests the relevant step and reuses its draft after an agent validates it", async () => {
+test("a decision for the team leaves no customer draft", async () => {
   const f = await fixture();
   model.mockResolvedValueOnce({
     ...proposal,
-    version: 2,
-    procedureId: "returned_to_sender",
-    recommendation: { action: "reply", stepId: "address", afterReply: "waiting_customer" },
-    draftReply: "Pouvez-vous confirmer votre adresse de livraison ?",
+    recommendation: { action: "team" },
+    draftReply: "Unverified financial commitment",
   });
-  const receiptId = f.receiptId;
-  await f.t.action(internal.humanReviewProcessing.process, { receiptId, token: f.token });
-  const view = await f.shop.client.query(api.savPlaybook.forTicket, { receiptId });
-  expect(view).toMatchObject({
-    workflow: null,
-    suggestedId: "returned_to_sender",
-    suggestedStepId: "address",
+  await f.t.action(internal.humanReviewProcessing.process, {
+    receiptId: f.receiptId,
+    token: f.token,
   });
-  expect(
-    (await f.shop.client.query(api.humanReviews.get, { receiptId }))?.suggestedStepPending,
-  ).toBe(true);
-  await f.shop.client.mutation(api.savPlaybook.setStep, {
-    receiptId,
-    procedureId: "returned_to_sender",
-    stepId: "address",
-    confirmed: false,
-    expectedRevision: 0,
-    expectedProposalAt: view?.suggestedAt ?? undefined,
-  });
-  const review = await f.shop.client.query(api.humanReviews.get, { receiptId });
-  expect(review).toMatchObject({
-    stale: false,
-    suggestedStepPending: false,
-    review: { proposal: { draftReply: "Pouvez-vous confirmer votre adresse de livraison ?" } },
-  });
-  expect(review?.review?.job).toBeUndefined();
-  expect(await f.t.run((ctx) => ctx.db.query("automaticReplies").first())).toBeNull();
-});
-
-test("suggests a refund confirmation step while withholding its draft until the team confirms", async () => {
-  const f = await fixture();
-  const receiptId = f.receiptId;
-  model.mockResolvedValueOnce({
-    ...proposal,
-    version: 2,
-    procedureId: "stalled_parcel",
-    recommendation: { action: "reply", stepId: "refunded", afterReply: "resolved" },
-    draftReply: "Nous avons remboursé votre commande.",
-  });
-  await f.t.action(internal.humanReviewProcessing.process, { receiptId, token: f.token });
-  const view = await f.shop.client.query(api.savPlaybook.forTicket, { receiptId });
-  expect(view?.suggestedStepId).toBe("refunded");
   expect((await current(f))?.humanReview?.proposal?.draftReply).toBe("");
-  const input = {
-    receiptId,
-    procedureId: "stalled_parcel",
-    stepId: "refunded",
-    expectedRevision: 0,
-    expectedProposalAt: view?.suggestedAt ?? undefined,
-  };
-  await expect(
-    f.shop.client.mutation(api.savPlaybook.setStep, { ...input, confirmed: false }),
-  ).rejects.toThrow("SavStepUnavailable");
-  await f.shop.client.mutation(api.savPlaybook.setStep, { ...input, confirmed: true });
-  const contextInput = JSON.parse((await context(f)).prompt);
-  expect(contextInput.playbook.selectedStep.verifiedAction).toContain("remboursement");
-  expect((await current(f))?.humanReview?.job).toBeDefined();
+  expect(await f.t.run((ctx) => ctx.db.query("automaticReplies").first())).toBeNull();
 });
 
 test("a recommendation cannot automatically put a ticket in waiting status without an outgoing message", async () => {
@@ -1189,7 +1068,7 @@ test.each([
   expect(await f.t.run((ctx) => ctx.db.query("automaticReplies").first())).toBeNull();
 });
 
-test("one approval records a simple SAV step and waits for the customer only after sending", async () => {
+test("one manual approval bypasses the automatic delay and waits for the customer only after sending", async () => {
   const f = await fixture();
   const receiptId = f.receiptId;
   const text = "Pouvez-vous confirmer votre adresse de livraison ?";
@@ -1204,14 +1083,13 @@ test("one approval records a simple SAV step and waits for the customer only aft
   model.mockResolvedValueOnce({
     ...proposal,
     version: REVIEW_VERSION,
-    procedureId: "returned_to_sender",
-    recommendation: { action: "reply", stepId: "address", afterReply: "waiting_customer" },
+    recommendation: { action: "reply", afterReply: "waiting_customer" },
     draftReply: text,
   });
   await f.t.action(internal.humanReviewProcessing.process, { receiptId, token: f.token });
   const reply = await f.shop.client.query(api.humanReviews.get, { receiptId });
   if (!reply?.sendTarget || !reply.review?.generatedAt) throw new Error("Missing approval target");
-  expect(reply).toMatchObject({ suggestedStepPending: true, stepRequiresConfirmation: false });
+  expect(reply).not.toHaveProperty("suggestedStepPending");
   expect(await f.shop.client.query(api.humanReviews.hasDraftToApprove, { receiptId })).toBe(true);
   await f.t.run(async (ctx) => {
     const row = await ctx.db.get(receiptId);
@@ -1242,14 +1120,9 @@ test("one approval records a simple SAV step and waits for the customer only aft
     status: "ready",
     approvedBy: f.shop.profileId,
     generatedDraft: true,
-    workflowRevision: 1,
     ticketStatusAfterReply: "waiting_customer",
   });
-  expect((await f.t.run((ctx) => ctx.db.get(queued.conversationId)))?.savWorkflow).toMatchObject({
-    procedureId: "returned_to_sender",
-    stepId: "address",
-    confirmed: false,
-  });
+  expect((await f.t.run((ctx) => ctx.db.get(queued.conversationId)))?.savWorkflow).toBeUndefined();
   expect((await current(f))?.humanReview?.status).toBe("open");
   expect(await f.shop.client.query(api.humanReviews.hasDraftToApprove, { receiptId })).toBe(false);
   const claimed = await f.t.mutation(internal.automaticReplies.claimSend, { id: queued._id });
