@@ -5,7 +5,7 @@ The Process SAV document is the editorial source. A document edit does not send 
 ## Activation and timing
 
 - Increment `PROCESS_VERSION` when rules change. Only a shop owner or administrator can activate a matching version. An empty set, global approval mode, an old version or a missing provider prevents activation.
-- Each new receipt records eligibility and shop revision. Never enable old mail retroactively. A rule must match category and priority. The planner selects its identifier and flags required action. Only a server renderer can supply customer text. Unknown rules, uncertainty, financial or other decisions, and incomplete context require human handling.
+- Each new receipt records eligibility and shop revision. Never enable old mail retroactively. A rule must match category. The planner selects its identifier and flags required action. Only a server renderer can supply customer text. Unknown rules, uncertainty, financial or other decisions, and incomplete context require human handling.
 - Prepare the reply after classification. Schedule dispatch for the receipt timestamp plus 15 minutes. A slow preparation can delay dispatch but cannot make it earlier. The send claim checks the same deadline independently. A staff-approved manual reply bypasses this timer.
 - Staff can cancel before dispatch. A newer message, changed context or loss of eligibility prevents sending. Unmatched requests stay with the team. Test-only rules and simulated clocks exercise the send path without authorizing live responses.
 
@@ -29,7 +29,7 @@ Real acceptance used an isolated manual QA shop with no commerce connection and 
 
 1. Gmail → Cloudflare intake → triage/classification/planner with GPT-6 Luna → Resend → Gmail Inbox. The reference request arrived in the original Gmail thread with SPF/DKIM passing, correct recipient and anti-loop/thread headers. One provider attempt was recorded.
 2. A real Gmail reply to the per-response alias returned to the same HandleFast conversation and created no second automatic send during cooldown.
-3. A real cancellation/refund request created an open human alert with summary/proposal; no send was attempted, despite all category/importance combinations being enabled in the isolated QA shop.
+3. A real cancellation/refund request created an open human alert with summary/proposal; no send was attempted, despite all categories being enabled in the isolated QA shop.
 4. Browser checks verified the matrix, saved a changed rule and disabled automation, then a new real Gmail SAV email created a human alert with no outbox send.
 5. Re-running the accepted send action twice was a no-op: its attempt count and provider ID stayed unchanged. The final QA run had four inbound messages, one accepted automatic reply and three human alerts. An earlier reference-reply run also verified delivery and exposed the provider Message-ID rewrite before the alias fix.
 

@@ -7,21 +7,12 @@ import {
   type Category,
   type Classification,
   categories,
-  type Priority,
-  priorities,
 } from "../../convex/lib/emailClassificationPolicy";
 
 import type { Attribution } from "../../convex/lib/ticketActivityPolicy";
 import { AttributionBadge } from "./attribution-badge";
 import { Button } from "./ui/button";
 import { NativeSelect, NativeSelectOption } from "./ui/native-select";
-
-const priorityStyle: Record<Priority, string> = {
-  low: "border-slate-500 bg-slate-50 text-slate-800",
-  normal: "border-blue-600 bg-blue-50 text-blue-900",
-  high: "border-amber-600 bg-amber-50 text-amber-900",
-  urgent: "border-red-600 bg-red-50 text-red-900",
-};
 
 export function ClassificationBadges({
   classification,
@@ -35,19 +26,11 @@ export function ClassificationBadges({
   showSource?: boolean;
 }) {
   return (
-    <fieldset
-      className="mt-3 flex flex-wrap gap-2 text-xs font-medium"
-      aria-label="Catégorie et importance"
-    >
+    <fieldset className="mt-3 flex flex-wrap gap-2 text-xs font-medium" aria-label="Catégorie">
       {classification ? (
         <>
           <span className="rounded-full border border-slate-500 px-2.5 py-1">
-            {categories[classification.category]}
-          </span>
-          <span
-            className={`rounded-full border px-2.5 py-1 ${priorityStyle[classification.priority]}`}
-          >
-            Importance {priorities[classification.priority].toLowerCase()}
+            {categories[classification.category] ?? categories.other}
           </span>
           {classification.needsReview && (
             <span className="rounded-full border border-amber-600 bg-amber-50 px-2.5 py-1 text-amber-900">
@@ -88,12 +71,12 @@ export function EmailClassification({ receiptId }: { receiptId: Id<"emailReceipt
   const value = useQuery(api.emailClassification.get, { receiptId });
   const fieldId = useId();
   const correct = useMutation(api.emailClassification.correct);
-  const [draft, setDraft] = useState<{ category: Category; priority: Priority } | null>(null);
+  const [draft, setDraft] = useState<{ category: Category } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   if (!value) return null;
 
-  async function save(values: { category: Category; priority: Priority }) {
+  async function save(values: { category: Category }) {
     setBusy(true);
     setError(false);
     try {
@@ -108,19 +91,18 @@ export function EmailClassification({ receiptId }: { receiptId: Id<"emailReceipt
 
   const { classification, pending, canCorrect, actor } = value;
   return (
-    <section className="rounded-xl border bg-card p-4" aria-label="Catégorie et importance">
+    <section className="rounded-xl border bg-card p-4" aria-label="Catégorie">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold">Catégorie et importance</h2>
+        <h2 className="text-sm font-semibold">Catégorie</h2>
         {canCorrect && !draft && (
           <Button
             type="button"
             variant="ghost"
             size="xs"
-            aria-label="Modifier la catégorie et l’importance"
+            aria-label="Modifier la catégorie"
             onClick={() =>
               setDraft({
                 category: classification?.category ?? "other",
-                priority: classification?.priority ?? "normal",
               })
             }
           >
@@ -145,21 +127,6 @@ export function EmailClassification({ receiptId }: { receiptId: Id<"emailReceipt
               onChange={(event) => setDraft({ ...draft, category: event.target.value as Category })}
             >
               {Object.entries(categories).map(([value, label]) => (
-                <NativeSelectOption key={value} value={value}>
-                  {label}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </label>
-          <label htmlFor={`${fieldId}-priority`} className="grid gap-1.5 text-xs font-medium">
-            Importance
-            <NativeSelect
-              id={`${fieldId}-priority`}
-              value={draft.priority}
-              className="w-full"
-              onChange={(event) => setDraft({ ...draft, priority: event.target.value as Priority })}
-            >
-              {Object.entries(priorities).map(([value, label]) => (
                 <NativeSelectOption key={value} value={value}>
                   {label}
                 </NativeSelectOption>

@@ -205,19 +205,6 @@ export default defineSchema({
       "classification.category",
       "receivedAt",
     ])
-    .index("by_shop_ticket_priority_date", [
-      "shopId",
-      "ticketVisible",
-      "classification.priority",
-      "receivedAt",
-    ])
-    .index("by_shop_ticket_category_priority_date", [
-      "shopId",
-      "ticketVisible",
-      "classification.category",
-      "classification.priority",
-      "receivedAt",
-    ])
     .index("by_org_ticket_date", ["organizationId", "ticketVisible", "receivedAt"])
     .index("by_org_ticket_status_date", [
       "organizationId",
@@ -229,19 +216,6 @@ export default defineSchema({
       "organizationId",
       "ticketVisible",
       "classification.category",
-      "receivedAt",
-    ])
-    .index("by_org_ticket_priority_date", [
-      "organizationId",
-      "ticketVisible",
-      "classification.priority",
-      "receivedAt",
-    ])
-    .index("by_org_ticket_category_priority_date", [
-      "organizationId",
-      "ticketVisible",
-      "classification.category",
-      "classification.priority",
       "receivedAt",
     ])
     .index("by_organizationId_and_triage_bucket_and_receivedAt", [
@@ -260,19 +234,6 @@ export default defineSchema({
       "shopId",
       "triage.bucket",
       "classification.category",
-      "receivedAt",
-    ])
-    .index("by_shop_bucket_priority_receivedAt", [
-      "shopId",
-      "triage.bucket",
-      "classification.priority",
-      "receivedAt",
-    ])
-    .index("by_shop_bucket_category_priority_receivedAt", [
-      "shopId",
-      "triage.bucket",
-      "classification.category",
-      "classification.priority",
       "receivedAt",
     ])
     .index("by_expiresAt", ["expiresAt"]),

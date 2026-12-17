@@ -2,7 +2,8 @@ import { v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { query } from "./_generated/server";
 import { requireShopMembership } from "./lib/authorization";
-import { categories, priorities } from "./lib/emailClassificationPolicy";
+import { categories } from "./lib/emailClassificationPolicy";
+import { currentClassification } from "./lib/emailReceiptValidators";
 import {
   type ActivityActor,
   activityAction,
@@ -67,7 +68,7 @@ export const list = query({
           key: _id,
           action,
           actor,
-          detail,
+          detail: action === "classification" ? detail?.split(" · ")[0] : detail,
           at,
         }));
         const legacy = (
@@ -91,8 +92,9 @@ export const list = query({
             item.triageUpdatedAt,
             triageLabels[item.triage.bucket],
           );
-        if (item.classification) {
-          const { category, priority, source } = item.classification;
+        const classification = currentClassification(item.classification);
+        if (classification) {
+          const { category, source } = classification;
           const actor =
             source === "ai"
               ? aiActor
@@ -100,12 +102,7 @@ export const list = query({
                 ? humanActor(item.classificationUpdatedBy)
                 : null;
           if (actor)
-            legacy(
-              "classification",
-              actor,
-              item.classificationUpdatedAt,
-              `${categories[category]} · Importance ${priorities[priority].toLowerCase()}`,
-            );
+            legacy("classification", actor, item.classificationUpdatedAt, categories[category]);
         }
         const review = item.humanReview;
         if (review?.proposal?.source === "ai")

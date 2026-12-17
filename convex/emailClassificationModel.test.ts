@@ -24,7 +24,6 @@ test("classification uses one stateless structured request with bounded output a
               type: "output_text",
               text: JSON.stringify({
                 category: "refund",
-                priority: "normal",
                 reasonCode: "refund_request",
                 confidence: 0.97,
                 needsReview: false,
@@ -47,7 +46,6 @@ test("classification uses one stateless structured request with bounded output a
   );
   expect(value).toMatchObject({
     category: "refund",
-    priority: "normal",
     source: "ai",
     needsReview: false,
     reason: "Le client demande un remboursement ou des nouvelles de son remboursement.",
@@ -59,6 +57,8 @@ test("classification uses one stateless structured request with bounded output a
     max_output_tokens: 1024,
     text: { format: { type: "json_schema", strict: true } },
   });
+  expect(JSON.stringify(body.text)).toContain("tracking_issue");
+  expect(JSON.stringify(body.text)).not.toContain("priority");
   expect(body.tools).toBeUndefined();
   expect(fetchMock).toHaveBeenCalledTimes(1);
 });

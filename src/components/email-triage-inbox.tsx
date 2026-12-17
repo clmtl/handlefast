@@ -12,12 +12,7 @@ import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
-import {
-  type Category,
-  categories,
-  type Priority,
-  priorities,
-} from "../../convex/lib/emailClassificationPolicy";
+import { type Category, categories } from "../../convex/lib/emailClassificationPolicy";
 import { AttributionBadge } from "./attribution-badge";
 import { SavTicketStatus } from "./sav-ticket-status";
 import { Button } from "./ui/button";
@@ -85,7 +80,6 @@ export function EmailTriageInbox({
   const scope = shopId ? { shopId } : { organizationId };
   const counts = useQuery(api.humanReviews.overview, { ...scope, asOf, ticketsOnly: true });
   const [category, setCategory] = useState<Category | "">("");
-  const [priority, setPriority] = useState<Priority | "">("");
   const other = view === "review" || view === "other";
   const tabs = other ? otherTabs : ticketTabs;
   const filters = view === "all";
@@ -171,7 +165,7 @@ export function EmailTriageInbox({
               aria-label="Filtrer par catégorie"
               value={category}
               onChange={(event) => setCategory(event.target.value as Category | "")}
-              className="max-w-48 bg-card"
+              className="max-w-full bg-card"
             >
               <NativeSelectOption value="">Toutes les catégories</NativeSelectOption>
               {Object.entries(categories).map(([value, label]) => (
@@ -180,36 +174,22 @@ export function EmailTriageInbox({
                 </NativeSelectOption>
               ))}
             </NativeSelect>
-            <NativeSelect
-              aria-label="Filtrer par importance"
-              value={priority}
-              onChange={(event) => setPriority(event.target.value as Priority | "")}
-              className="bg-card"
-            >
-              <NativeSelectOption value="">Toutes les importances</NativeSelectOption>
-              {Object.entries(priorities).map(([value, label]) => (
-                <NativeSelectOption key={value} value={value}>
-                  {label}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-            {(category || priority) && (
+            {category && (
               <Button
                 variant="ghost"
                 size="sm"
                 onClick={() => {
                   setCategory("");
-                  setPriority("");
                 }}
               >
-                Effacer les filtres
+                Effacer le filtre
               </Button>
             )}
           </div>
         )}
         <TabsContent value={view}>
           <TriageList
-            key={`${shopId ?? organizationId}:${view}:${filters ? category : ""}:${filters ? priority : ""}`}
+            key={`${shopId ?? organizationId}:${view}:${filters ? category : ""}`}
             scope={scope}
             shops={shopId ? undefined : shops}
             canCorrect={canCorrect}
@@ -217,7 +197,6 @@ export function EmailTriageInbox({
             view={view}
             openEmail={openEmail}
             category={filters ? category || undefined : undefined}
-            priority={filters ? priority || undefined : undefined}
           />
         </TabsContent>
       </Tabs>
@@ -242,7 +221,6 @@ function TriageList({
   asOf,
   view,
   category,
-  priority,
   openEmail,
 }: {
   scope: { shopId: Id<"shops"> } | { organizationId: Id<"organizations"> };
@@ -251,14 +229,13 @@ function TriageList({
   asOf: number;
   view: InboxView;
   category?: Category;
-  priority?: Priority;
   openEmail: OpenTicket;
 }) {
   const bucket = view === "review" || view === "other" ? view : "sav";
   const ticketStatus = view === "review" || view === "other" || view === "all" ? undefined : view;
   const { results, status, loadMore } = usePaginatedQuery(
     api.emailTriage.list,
-    { ...scope, bucket, asOf, category, priority, ticketStatus, ticketsOnly: true },
+    { ...scope, bucket, asOf, category, ticketStatus, ticketsOnly: true },
     { initialNumItems: 25 },
   );
   const shopNames = new Map(shops?.map(({ _id, name }) => [_id, name]));
@@ -337,7 +314,7 @@ function TriageList({
                   <span className="min-w-0 truncate">{email.from}</span>
                   {email.classification && (
                     <span className="max-w-full truncate">
-                      · {categories[email.classification.category]}
+                      · {categories[email.classification.category] ?? categories.other}
                     </span>
                   )}
                   {email.classificationPending && !email.classification && (
@@ -348,20 +325,6 @@ function TriageList({
                       Catégorie à vérifier
                     </span>
                   )}
-                  {email.classification &&
-                    (email.classification.priority === "high" ||
-                      email.classification.priority === "urgent") && (
-                      <span
-                        className={cn(
-                          "rounded px-1.5 py-0.5 font-medium",
-                          email.classification.priority === "urgent"
-                            ? "bg-red-50 text-red-800"
-                            : "bg-amber-50 text-amber-800",
-                        )}
-                      >
-                        {priorities[email.classification.priority]}
-                      </span>
-                    )}
                 </span>
                 {email.snippet && (
                   <span className="mt-1.5 block truncate text-sm text-muted-foreground">

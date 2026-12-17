@@ -3,6 +3,7 @@ import { env, type MutationCtx, type QueryCtx } from "../_generated/server";
 import { cachedOrderContext } from "../orderContext";
 import { effectiveReplyPolicy, matchesRule } from "./automaticReplyPolicy";
 import { emailOrderReferences } from "./commerceModel";
+import { currentClassification } from "./emailReceiptValidators";
 import { REVIEW_VERSION, type ReviewWarning, replyBlockReason } from "./humanReviewPolicy";
 import { carrierTrackingUrl, redactPrivateOrderLinks, reportedTrackingNumber } from "./savDelivery";
 import { shopifyContactAddress } from "./shopifyContact";
@@ -13,6 +14,7 @@ export async function humanReviewContext(
   ctx: MutationCtx | QueryCtx,
   receipt: Doc<"emailReceipts">,
 ) {
+  const classification = currentClassification(receipt.classification);
   const message = await ctx.db
     .query("supportMessages")
     .withIndex("by_receiptId", (q) => q.eq("receiptId", receipt._id))
@@ -38,9 +40,12 @@ export async function humanReviewContext(
   const trackingUrls = shipments.map((shipment) =>
     shipmentTrackingUrl(cached?.domain ?? "", shipment.number),
   );
-  const isDeliveryRequest = ["order_status", "delivery_issue"].includes(
-    receipt.classification?.category ?? "",
-  );
+  const isDeliveryRequest = [
+    "order_status",
+    "delivery_issue",
+    "tracking_issue",
+    "delivery_deadline",
+  ].includes(classification?.category ?? "");
   const reportedNumber = isDeliveryRequest && message ? reportedTrackingNumber(message) : undefined;
   const storefront = trackingUpdateShop(cached?.domain ?? "");
   const reportedTrackingUrl = reportedNumber
@@ -81,8 +86,7 @@ export async function humanReviewContext(
     warnings.push(
       cached?.selected && !cached.identityMatches ? "identity_mismatch" : "missing_order",
     );
-  if (!receipt.classification || receipt.classification.needsReview)
-    warnings.push("classification_uncertain");
+  if (!classification || classification.needsReview) warnings.push("classification_uncertain");
   if ((message?.attachmentCount ?? 0) > 0) warnings.push("attachments_not_read");
   if (
     body.length > 6000 ||
@@ -164,8 +168,8 @@ export async function humanReviewContext(
           env.REQUIRE_EMAIL_APPROVAL !== "true" &&
             policy.enabled &&
             Boolean(receipt.autoReplyEligibility?.eligible),
-          receipt.classification,
-          matchesRule(policy.rules, receipt.classification),
+          classification,
+          matchesRule(policy.rules, classification),
         );
   const replyLocale = await shopLocale(ctx, receipt.shopId);
   const reason = ruleReason;
@@ -245,11 +249,10 @@ export async function humanReviewContext(
       body: redactPrivateOrderLinks(body.slice(0, 6000)),
       previous: redactPrivateOrderLinks(previous),
     },
-    classification: receipt.classification
+    classification: classification
       ? {
-          category: receipt.classification.category,
-          priority: receipt.classification.priority,
-          needsReview: receipt.classification.needsReview,
+          category: classification.category,
+          needsReview: classification.needsReview,
         }
       : null,
     cachedOrder: usable
@@ -287,7 +290,7 @@ export async function humanReviewContext(
     replyLocale,
     customerLocale,
     history: history.map(({ id, at }) => [id, at]),
-    classification: receipt.classification ?? null,
+    classification: classification ?? null,
     classificationUpdatedAt: receipt.classificationUpdatedAt ?? null,
     reason,
     delivery: [deadlineExceeded, reportedNumber ?? null, preparingOrder, deliveryLinks],

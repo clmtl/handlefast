@@ -24,7 +24,6 @@ vi.mock("./lib/savProcess", async (importOriginal) => ({
     {
       id: "test-basic",
       category: "order_status",
-      priority: "normal",
       condition: "fixture",
       render: (language, facts) =>
         facts.missingOrder && !facts.hasReference
@@ -34,7 +33,6 @@ vi.mock("./lib/savProcess", async (importOriginal) => ({
     {
       id: "test-status",
       category: "order_status",
-      priority: "normal",
       condition: "fixture with parcel",
       render: (_language, facts) =>
         facts.orderName && facts.statuses[0] === "InTransit"
@@ -47,7 +45,6 @@ vi.mock("./lib/savProcess", async (importOriginal) => ({
 const modules = import.meta.glob(["./**/*.ts", "!./**/*.test.ts"]);
 const classification: Classification = {
   category: "order_status",
-  priority: "normal",
   needsReview: false,
   confidence: 0.99,
   reason: "Demande de suivi",
@@ -408,7 +405,7 @@ test.each([
   { classification: { ...classification, needsReview: true } },
   { classification: { ...classification, confidence: 0.89 } },
   { classification: { ...classification, source: "manual" as const } },
-  { classification: { ...classification, priority: "high" as const } },
+  { classification: { ...classification, category: "refund" as const } },
   { replyTo: "another@example.com" },
   { text: "x".repeat(6001) },
 ])("rejects ineligible input %j", async (options) => {
@@ -460,9 +457,9 @@ test("automation rejects unknown rules, low confidence and action requests", () 
     { ...plan, requiresAction: undefined },
     { ...plan, confidence: NaN },
   ])
-    expect(renderAutomaticReply(p, "fr", "order_status", "normal", facts, "Test")).toBeNull();
-  expect(renderAutomaticReply(plan, "fr", "refund", "normal", facts, "Test")).toBeNull();
-  expect(renderAutomaticReply(plan, "fr", "order_status", "urgent", facts, "Test")).toBeNull();
+    expect(renderAutomaticReply(p, "fr", "order_status", facts, "Test")).toBeNull();
+  expect(renderAutomaticReply(plan, "fr", "refund", facts, "Test")).toBeNull();
+  expect(renderAutomaticReply(plan, "fr", "cancellation", facts, "Test")).toBeNull();
 });
 
 test("uncertain or action-required plans hand off without sending", async () => {
@@ -648,7 +645,6 @@ test.each([
     await f.shop.client.mutation(api.emailClassification.correct, {
       receiptId: f.receiptId,
       category: "order_status",
-      priority: "normal",
     });
   if (change === "route") await f.t.run((ctx) => ctx.db.patch(f.route._id, { status: "disabled" }));
   if (change === "newer")

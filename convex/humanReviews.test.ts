@@ -20,7 +20,6 @@ const modules = import.meta.glob(["./**/*.ts", "!./**/*.test.ts"]);
 const model = vi.mocked(prepareHumanReview);
 const classification: Classification = {
   category: "delivery_issue",
-  priority: "high",
   needsReview: false,
   reason: "Retard signalé",
   source: "ai",
@@ -192,7 +191,7 @@ test("an unconfigured shop cannot activate automatic replies or reuse legacy rul
     if (!settings) throw new Error("Missing settings");
     await ctx.db.patch(settings._id, {
       autoReplyEnabled: true,
-      autoReplyRules: [{ category: "order_status", priority: "low" }],
+      autoReplyRules: [{ category: "order_status" }],
       savProcedures: [
         {
           id: "old",
@@ -474,7 +473,7 @@ test("human support suppresses a draft without customer language and ignores the
 
 test("the enable flag never grants a reply without an authorized rule", () => {
   expect(replyBlockReason(false, classification)).toBe("auto_reply_disabled");
-  expect(replyBlockReason(true, { ...classification, priority: "normal" })).toBe(
+  expect(replyBlockReason(true, { ...classification, category: "order_status" })).toBe(
     "no_authorized_rule",
   );
   expect(replyBlockReason(true, { ...classification, needsReview: true })).toBe(
@@ -681,7 +680,6 @@ test("changed cached order during generation discards its result; subsequent con
   await f.shop.client.mutation(api.emailClassification.correct, {
     receiptId: f.receiptId,
     category: "refund",
-    priority: "urgent",
   });
   expect((await f.shop.client.query(api.humanReviews.get, { receiptId: f.receiptId }))?.stale).toBe(
     true,

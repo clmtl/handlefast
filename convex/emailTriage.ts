@@ -6,11 +6,8 @@ import { cancelAutomaticReply, routeSupportReply } from "./automaticReplies";
 import { queueClassification } from "./emailClassification";
 import { getOrCreateConversationId } from "./inboundEmails";
 import { hasShopAccess, requireInboxScope, requireShopMembership } from "./lib/authorization";
-import {
-  categoryValidator,
-  classificationValidator,
-  priorityValidator,
-} from "./lib/emailClassificationPolicy";
+import { categoryValidator, classificationValidator } from "./lib/emailClassificationPolicy";
+import { currentClassification } from "./lib/emailReceiptValidators";
 import { TRIAGE_VERSION, triageBucket } from "./lib/emailTriagePolicy";
 import {
   hasAiDraftCandidate,
@@ -83,14 +80,13 @@ export const context = internalQuery({
 const inboxFilters = {
   bucket: triageBucket,
   category: v.optional(categoryValidator),
-  priority: v.optional(priorityValidator),
   ticketStatus: v.optional(storedReviewStatus),
 };
 
 function organizationInbox(
   ctx: QueryCtx,
   organizationId: Id<"organizations">,
-  { bucket, category, priority, ticketStatus }: ObjectType<typeof inboxFilters>,
+  { bucket, category, ticketStatus }: ObjectType<typeof inboxFilters>,
 ) {
   const receipts = ctx.db.query("emailReceipts");
   if (bucket !== "sav")
@@ -104,27 +100,12 @@ function organizationInbox(
         .eq("ticketVisible", true)
         .eq("humanReview.status", ticketStatus),
     );
-  if (category && priority)
-    return receipts.withIndex("by_org_ticket_category_priority_date", (q) =>
-      q
-        .eq("organizationId", organizationId)
-        .eq("ticketVisible", true)
-        .eq("classification.category", category)
-        .eq("classification.priority", priority),
-    );
   if (category)
     return receipts.withIndex("by_org_ticket_category_date", (q) =>
       q
         .eq("organizationId", organizationId)
         .eq("ticketVisible", true)
         .eq("classification.category", category),
-    );
-  if (priority)
-    return receipts.withIndex("by_org_ticket_priority_date", (q) =>
-      q
-        .eq("organizationId", organizationId)
-        .eq("ticketVisible", true)
-        .eq("classification.priority", priority),
     );
   return receipts.withIndex("by_org_ticket_date", (q) =>
     q.eq("organizationId", organizationId).eq("ticketVisible", true),
@@ -185,7 +166,7 @@ export const list = query({
     continueCursor: v.string(),
   }),
   handler: async (ctx, args) => {
-    const { bucket, category, priority, asOf, paginationOpts, ticketsOnly, ticketStatus } = args;
+    const { bucket, category, asOf, paginationOpts, ticketsOnly, ticketStatus } = args;
     const { shopId, organizationId, membership } = await requireInboxScope(ctx, args);
     const receipts = ctx.db.query("emailReceipts");
     const grouped = bucket === "sav" && ticketsOnly;
@@ -196,56 +177,26 @@ export const list = query({
             q.eq("shopId", shopId).eq("ticketVisible", true).eq("humanReview.status", ticketStatus),
           )
         : grouped
-          ? category && priority
-            ? receipts.withIndex("by_shop_ticket_category_priority_date", (q) =>
+          ? category
+            ? receipts.withIndex("by_shop_ticket_category_date", (q) =>
                 q
                   .eq("shopId", shopId)
                   .eq("ticketVisible", true)
-                  .eq("classification.category", category)
-                  .eq("classification.priority", priority),
+                  .eq("classification.category", category),
               )
-            : category
-              ? receipts.withIndex("by_shop_ticket_category_date", (q) =>
-                  q
-                    .eq("shopId", shopId)
-                    .eq("ticketVisible", true)
-                    .eq("classification.category", category),
-                )
-              : priority
-                ? receipts.withIndex("by_shop_ticket_priority_date", (q) =>
-                    q
-                      .eq("shopId", shopId)
-                      .eq("ticketVisible", true)
-                      .eq("classification.priority", priority),
-                  )
-                : receipts.withIndex("by_shop_ticket_date", (q) =>
-                    q.eq("shopId", shopId).eq("ticketVisible", true),
-                  )
-          : category && priority
-            ? receipts.withIndex("by_shop_bucket_category_priority_receivedAt", (q) =>
+            : receipts.withIndex("by_shop_ticket_date", (q) =>
+                q.eq("shopId", shopId).eq("ticketVisible", true),
+              )
+          : category
+            ? receipts.withIndex("by_shop_bucket_category_receivedAt", (q) =>
                 q
                   .eq("shopId", shopId)
                   .eq("triage.bucket", bucket)
-                  .eq("classification.category", category)
-                  .eq("classification.priority", priority),
+                  .eq("classification.category", category),
               )
-            : category
-              ? receipts.withIndex("by_shop_bucket_category_receivedAt", (q) =>
-                  q
-                    .eq("shopId", shopId)
-                    .eq("triage.bucket", bucket)
-                    .eq("classification.category", category),
-                )
-              : priority
-                ? receipts.withIndex("by_shop_bucket_priority_receivedAt", (q) =>
-                    q
-                      .eq("shopId", shopId)
-                      .eq("triage.bucket", bucket)
-                      .eq("classification.priority", priority),
-                  )
-                : receipts.withIndex("by_shopId_and_triage_bucket_and_receivedAt", (q) =>
-                    q.eq("shopId", shopId).eq("triage.bucket", bucket),
-                  );
+            : receipts.withIndex("by_shopId_and_triage_bucket_and_receivedAt", (q) =>
+                q.eq("shopId", shopId).eq("triage.bucket", bucket),
+              );
     const result = await filtered
       .order("desc")
       .paginate({ ...paginationOpts, numItems: Math.min(50, paginationOpts.numItems) });
@@ -304,7 +255,8 @@ export const list = query({
             )
           : undefined,
         receivedAt: receipt.receivedAt,
-        classification: bucket === "sav" ? (receipt.classification ?? null) : null,
+        classification:
+          bucket === "sav" ? (currentClassification(receipt.classification) ?? null) : null,
         ticketStatus:
           bucket === "sav" ? normalizeReviewStatus(receipt.humanReview?.status) : undefined,
         draftCandidate:

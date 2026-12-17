@@ -142,14 +142,12 @@ a test OpenAI key to evaluate the synthetic corpus through signed upload, storag
 and the scheduled action. It sends no emails and refuses non-local deployments.
 The script leaves synthetic fixtures locally and makes billable model requests.
 
-## SAV categories and importance (feature 5)
+## SAV categories (feature 5)
 
-SAV emails receive a category, importance and French explanation after ingestion.
-The inbox and reader support manual correction; the inbox also has combinable
-category/importance filters. Uncertain or failed analyses stay visible for review,
-and manual corrections take precedence over late AI results. Existing emails can
-be analysed individually on demand. Uses the existing `OPENAI_API_KEY` and makes
-no Shopify/17TRACK calls. See [behavior and staging acceptance](docs/email-classification.md).
+Each support email gets one of twelve customer intents or **Autre**. Staff can
+filter by category and correct the label in the reader. Uncertain results stay
+visible for review and manual corrections take precedence over late AI results.
+See [classification](docs/email-classification.md).
 
 ## Human support assistance (feature 6)
 
