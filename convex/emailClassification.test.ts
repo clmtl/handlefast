@@ -471,7 +471,8 @@ test("migration applies one category per email once and leaves replies and manua
   expect(await migrate()).toBe(0);
 });
 test("one choice per email with a catch-all and decision safeguards", () => {
-  expect(categoryKeys).toHaveLength(13);
+  expect(categoryKeys).toHaveLength(14);
+  expect(categoryKeys).toContain("closure");
   expect(categoryKeys).toContain("other");
   for (const key of categoryKeys) {
     const value = guardClassification({

@@ -23,6 +23,7 @@ import {
   spec,
   states,
 } from "./lib/claimPolicy";
+import { visibleTask } from "./lib/closureDesk";
 import { humanReviewContext } from "./lib/humanReviewContext";
 import { savLanguage, serviceSignature } from "./lib/savCopy";
 import { AUTO_REPLY_DELAY, PROCESS_VERSION } from "./lib/savProcess";
@@ -431,7 +432,7 @@ export const list = query({
       for (const c of rows) {
         if (!hasShopAccess(membership, c.shopId) || (state === "done" && c.choice !== "tracking"))
           continue;
-        const r = await ctx.db.get(c.receiptId);
+        const r = await visibleTask(ctx, c);
         if (
           !r ||
           r.expiresAt <= Date.now() ||
@@ -446,7 +447,7 @@ export const list = query({
           id: c._id,
           shopId: c.shopId,
           shop: shop.name,
-          receiptId: c.receiptId,
+          receiptId: r._id,
           at: c.updatedAt,
           reason: labels[c.kind],
           note: c.note,
@@ -455,7 +456,11 @@ export const list = query({
           item: c.item,
           reminders: c.reminders,
           canStop:
-            membership.role !== "viewer" && !c.effect && state !== "review" && state !== "done",
+            r._id === c.receiptId &&
+            membership.role !== "viewer" &&
+            !c.effect &&
+            state !== "review" &&
+            state !== "done",
           urgent: c.kind === "danger",
           alert: !!c.alert,
         });

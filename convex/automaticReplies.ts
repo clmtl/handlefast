@@ -40,6 +40,7 @@ import {
   trustedBuyer,
 } from "./lib/changePolicy";
 import { claimFor, claimSent, claimStop, registerClaim, validClaimSend } from "./lib/claimDesk";
+import { running, scheduleClosure, stopClosure, validClosureSend } from "./lib/closureDesk";
 import { emailOrderReferences } from "./lib/commerceModel";
 import { deadlineHint, decideDeadline, shopDate } from "./lib/deadlinePolicy";
 import { deliveryDeadline } from "./lib/deliveryPolicy";
@@ -593,6 +594,10 @@ export async function routeSupportReply(
     return;
   }
   if (receipt.autoReplyEligibility?.eligible && !receipt.classificationJob) {
+    if (receipt.classification?.category === "closure") {
+      if (!(await scheduleClosure(ctx, receipt))) await ensureHumanReview(ctx, receiptId);
+      return;
+    }
     if (await registerClaim(ctx, receipt)) return;
     if (await registerInquiry(ctx, receipt)) return;
     if (await registerRefund(ctx, receipt)) return;
@@ -647,7 +652,10 @@ export async function routeSupportReply(
 
 async function stop(ctx: MutationCtx, row: Doc<"automaticReplies">, reason: string) {
   if (row.status === "sent") return;
-  if (row.identification) await stopInquiry(ctx, row.identification.id);
+  if (row.closure) {
+    const r = await ctx.db.get(row.receiptId);
+    if (r) await stopClosure(ctx, r);
+  } else if (row.identification) await stopInquiry(ctx, row.identification.id);
   else if (row.claim) await claimStop(ctx, row.claim.id);
   else if (row.refund) await refundStop(ctx, row.refund.id);
   await ctx.db.patch(row._id, {
@@ -664,6 +672,8 @@ export async function cancelAutomaticReply(ctx: MutationCtx, receiptId: Id<"emai
     .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
     .order("desc")
     .first();
+  const closing = await ctx.db.get(receiptId);
+  if (closing && running(closing)) await stopClosure(ctx, closing);
   const inquiry = await inquiryFor(ctx, receiptId);
   if (inquiry && inquiry.state !== "review" && row?.status !== "sending")
     await stopInquiry(ctx, inquiry._id, "Reprise par l’équipe.");
@@ -691,6 +701,11 @@ export const cancel = mutation({
       .order("desc")
       .first();
     if (!row) {
+      if (running(receipt)) {
+        await stopClosure(ctx, receipt);
+        await ensureHumanReview(ctx, receiptId);
+        await recordTicketActivity(ctx, receipt, "reply_cancelled", humanActor(profile._id));
+      }
       const inquiry = await inquiryFor(ctx, receiptId);
       if (inquiry && ["new", "scheduled"].includes(inquiry.state)) {
         await stopInquiry(ctx, inquiry._id, "Réponse annulée par l’équipe.");
@@ -889,6 +904,18 @@ export const forEmail = query({
       .order("desc")
       .first();
     if (!row) {
+      if (receipt.closure && running(receipt))
+        return {
+          status: "ready" as const,
+          manual: false,
+          actor: await attribute(ctx, receipt.organizationId, aiActor),
+          text: null,
+          to: null,
+          sentAt: null,
+          scheduledAt: receipt.closure.due,
+          reason: "closure_check",
+          canCancel: membership.role !== "viewer",
+        };
       const c =
         (await inquiryFor(ctx, receiptId)) ??
         (await claimFor(ctx, receiptId)) ??
@@ -1473,7 +1500,12 @@ export const claimSend = internalMutation({
       await stop(ctx, row, "unsafe_link");
       return null;
     }
-    if (row.identification) {
+    if (row.closure) {
+      if (!connection || !(await validClosureSend(ctx, row))) {
+        await stop(ctx, row, "context_or_deadline_changed");
+        return null;
+      }
+    } else if (row.identification) {
       if (!connection || !(await validInquirySend(ctx, row))) {
         await stop(ctx, row, "context_or_deadline_changed");
         return null;
@@ -1657,7 +1689,18 @@ export const sent = internalMutation({
         );
       } else if (!row.refund || !receipt.humanReview?.updatedBy)
         await markTicketAnswered(ctx, receipt, row.approvedBy);
-      if (row.identification) await inquirySent(ctx, row);
+      if (row.closure && receipt.closure) {
+        await ctx.db.patch(receipt._id, {
+          closure: { ...receipt.closure, state: "done", key: undefined },
+        });
+        await recordTicketActivity(
+          ctx,
+          receipt,
+          "status_changed",
+          aiActor,
+          "Réponse de clôture · Process 10",
+        );
+      } else if (row.identification) await inquirySent(ctx, row);
       else if (row.claim) await claimSent(ctx, row);
       else if (row.refund) await refundSent(ctx, row);
       else if (accepted || row.change?.kind === "cancel") {
@@ -1671,7 +1714,7 @@ export const sent = internalMutation({
       (!conversation.ticketReceiptId || conversation.ticketReceiptId === row.receiptId)
     ) {
       const close =
-        (row.identification?.close || row.refund?.close) &&
+        (row.closure || row.identification?.close || row.refund?.close) &&
         receipt &&
         !receipt.humanReview?.updatedBy &&
         receipt.ticketVisible !== false;
@@ -1711,10 +1754,14 @@ export const sendFailed = internalMutation({
       (await ctx.db.get(row.gmailConnectionId))
     )
       await ctx.db.patch(row.gmailConnectionId, { sendProblem: problem });
-    if (row.identification) await stopInquiry(ctx, row.identification.id);
+    if (row.closure) {
+      const r = await ctx.db.get(row.receiptId);
+      if (r) await stopClosure(ctx, r);
+    } else if (row.identification) await stopInquiry(ctx, row.identification.id);
     else if (row.claim) await claimStop(ctx, row.claim.id);
     else if (row.refund) await refundStop(ctx, row.refund.id);
     const retry =
+      !row.closure &&
       !row.identification &&
       !row.claim &&
       !row.refund &&

@@ -117,6 +117,7 @@ type Route =
   | `order/${string}/refund`;
 type Operation = { urgent?: UrgentInquiry; before?: string } & (
   | { type: "open"; reason: IncidentReason }
+  | { type: "found"; reason: IncidentReason; ticketId: string; reminded: boolean }
   | { type: "remind"; ticketId: string; reason: IncidentReason }
 );
 type BoundCase = {
@@ -676,6 +677,27 @@ export async function readFlow(
                 (!op.before || (await conditionalState(op.urgent)) !== op.before))))
         )
           throw Error("OrderChanged");
+        if (
+          op.type === "found" &&
+          !op.urgent &&
+          activeId === op.ticketId &&
+          stage === "Shipped" &&
+          caseData.value &&
+          !caseData.value.unread &&
+          /^(pending|in ?process)$/i.test(caseData.value.status) &&
+          (await hasOnlyInitial(op.reason, op.reminded))
+        ) {
+          const ok = await request(
+            `refund/${activeId}/reply`,
+            undefined,
+            JSON.stringify({
+              textContent:
+                "The customer has confirmed receipt of the parcel. This is a delivery update only. No replacement, refund or order change is requested. Thank you.",
+            }),
+          );
+          if (ok === true) return activeId;
+          throw Error("ReceiptUpdateUnconfirmed");
+        }
         if (op.type === "open" && !activeId) {
           const data = await request(
             "refund",

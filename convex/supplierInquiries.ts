@@ -25,6 +25,41 @@ export const status = query({
     return c ? { note: c.note, remindAt: c.state === "open" ? c.remindAt : undefined } : null;
   },
 });
+// Only a verified acknowledgement of this exact tracking investigation can carry
+// its reminder forward. Changes, cancellations and urgent deadlines never inherit it.
+async function currentInquiryReceipt(
+  ctx: MutationCtx,
+  row: Doc<"automaticReplies">,
+  c: Doc<"supplierCases">,
+) {
+  const original = await ctx.db.get(row.receiptId);
+  if (
+    original?.ticketVisible !== false ||
+    c.change ||
+    c.urgent ||
+    original.humanReview?.updatedBy ||
+    original.humanReview?.status !== "open" ||
+    !original.humanReview.requiresTeamAction
+  )
+    return original;
+  const chat = await ctx.db.get(row.conversationId);
+  if (!chat?.ticketReceiptId || chat.shopId !== c.shopId) return original;
+  const latest = await ctx.db.get(chat.ticketReceiptId);
+  if (
+    latest?.closure?.state !== "pending" ||
+    latest.closure.supplier !== c._id ||
+    latest.shopId !== c.shopId ||
+    latest.triage?.bucket !== "sav" ||
+    latest.classification?.category !== "closure" ||
+    latest.classification.source !== "ai" ||
+    !latest.ticketVisible ||
+    latest.humanReview?.updatedBy ||
+    !latest.humanReview?.requiresTeamAction ||
+    latest.autoReplyEligibility?.revision !== row.revision
+  )
+    return original;
+  return latest;
+}
 async function end(
   ctx: MutationCtx,
   c: Doc<"supplierCases">,
@@ -40,7 +75,7 @@ async function end(
     Date.now() - c.openedAt < 14 * 86400000;
   await ctx.db.patch(c._id, { state, note, nextCheck: watch ? Date.now() + 3600000 : undefined });
   const row = await ctx.db.get(c.replyId);
-  const receipt = row && (await ctx.db.get(row.receiptId));
+  const receipt = row && (await currentInquiryReceipt(ctx, row, c));
   if (receipt && receipt.ticketVisible !== false) {
     if (c.change) {
       const latest = await ctx.db
@@ -152,7 +187,7 @@ export const checked = internalMutation({
     const now = Date.now();
     if (!c.ticketId || (!cancel && (c.remindedAt || !c.remindAt || now < c.remindAt))) return false;
     const reply = await ctx.db.get(c.replyId);
-    const receipt = reply && (await ctx.db.get(reply.receiptId));
+    const receipt = reply && (await currentInquiryReceipt(ctx, reply, c));
     const conversation = reply && (await ctx.db.get(reply.conversationId));
     const latest =
       reply &&

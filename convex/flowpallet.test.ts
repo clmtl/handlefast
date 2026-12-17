@@ -196,6 +196,16 @@ test("only mode other, fixed texts, verified order and no reminder on a changed 
     },
     { textContent: reminderText },
   ]);
+  const found = { type: "found", reason: 3, reminded: true, ticketId: "1234" } as const;
+  await expect(active.bound.perform({ ...found, ticketId: "7777" })).rejects.toThrow();
+  await expect(active.bound.perform({ ...found, reminded: false })).rejects.toThrow();
+  thread.push({ refundId: "1234", textContent: "Replacement pending" });
+  await expect(active.bound.perform(found)).rejects.toThrow();
+  thread.pop();
+  expect(await active.bound.perform(found)).toBe("1234");
+  expect(writes.at(-1)).toEqual({ textContent: expect.stringContaining("confirmed receipt") });
+  await expect(active.bound.perform(found)).rejects.toThrow();
+  expect(writes).toHaveLength(3);
 });
 test.each([
   false,
