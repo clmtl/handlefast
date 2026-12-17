@@ -2932,3 +2932,238 @@ test.each([439, 440])("07: accepted 02 offer must match exact cents (%i)", async
     expect(updated?.preview).not.toContain("5 à 10");
   }
 });
+
+const diagnosis = {
+  kind: "defect" as const,
+  locale: "fr",
+  confidence: 0.99,
+  line: 0,
+  extra: 0,
+  same: false,
+  wantsReplacement: false,
+  safeImage: false,
+  clear: false,
+  unsafe: false,
+  mixed: false,
+  asksRefund: false,
+};
+async function claimFixture(text = "Mon article de la commande #SYNTHETIC1001 est arrivé cassé.") {
+  const { f, id: old, now, o } = await refundFixture(text);
+  const id = await f.t.run(async (ctx) => {
+    const s = await ctx.db.query("shopSettings").first();
+    if (!s) throw Error();
+    await ctx.db.delete(old);
+    await ctx.db.patch(s._id, { claimsActivatedAt: now - 1 });
+    await ctx.db.patch(f.receiptId, {
+      expiresAt: now + 30 * day,
+      classification: { ...classification, category: "product_issue", version: 2 },
+    });
+    await routeSupportReply(ctx, f.receiptId);
+    await routeSupportReply(ctx, f.receiptId);
+    const c = await ctx.db.query("productClaims").unique();
+    if (!c) throw Error("Missing");
+    return c._id;
+  });
+  const lock = async () => {
+    await f.t.run(async (ctx) => {
+      const g = await ctx.db.query("gmailConnections").first();
+      if (g) await ctx.db.patch(g._id, { lastSync: Date.now() });
+      await ctx.db.patch(f.connectionId, { syncedAt: Date.now() });
+    });
+    return f.t.mutation(internal.claimCases.lock, { id });
+  };
+  const read = () => f.t.run((ctx) => ctx.db.get(id));
+  const prepare = async (action: "ask" | "refund" | "opened" = "ask") => {
+    const j = await lock();
+    if (!j) throw Error(`Missing lock ${(await read())?.note}`);
+    const a =
+      action === "refund"
+        ? { ...diagnosis, kind: "refund" as const, asksRefund: true }
+        : action === "opened"
+          ? { ...diagnosis, kind: "missing" as const }
+          : diagnosis;
+    const data = {
+      id,
+      token: j.token,
+      a,
+      action,
+      note: "Test",
+      cents: 2500,
+      s:
+        action === "opened"
+          ? {
+              item: "item",
+              quantity: 1 as const,
+              kind: "missing" as const,
+              key: "aaaabbbbccccdddd",
+            }
+          : undefined,
+      fingerprint: "fixed",
+    };
+    await f.t.mutation(internal.claimCases.finish, data);
+    return data;
+  };
+  return { f, id, lock, read, prepare, now, o };
+}
+test("08: 15 minute queue, Gmail only, sent once, photo follow-up", async () => {
+  const { f, lock, read, prepare, now } = await claimFixture();
+  const data = await prepare();
+  expect((await read())?.state).toBe("scheduled");
+  expect(await row(f)).toBeNull();
+  vi.setSystemTime(now + 899999);
+  expect(await lock()).toBeNull();
+  vi.setSystemTime(now + 900000);
+  const j = await lock();
+  if (!j) throw Error();
+  expect(await lock()).toBeNull();
+  await f.t.mutation(internal.claimCases.finish, { ...data, token: j.token });
+  const r = await requireRow(f);
+  const send = await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id });
+  expect(send?.payload.text).toContain("photo");
+  expect(send?.payload.text).not.toContain("numéro");
+  expect(send?.gmail?.strictThread).toBe(true);
+  if (!send) throw Error();
+  await f.t.mutation(internal.automaticReplies.sent, {
+    id: r._id,
+    token: send.token,
+    providerId: "provider",
+    gmailThreadId: "abcd",
+  });
+  expect((await read())?.state).toBe("photos");
+  expect((await receipt(f))?.humanReview?.status).toBe("waiting_customer");
+  expect(await lock()).toBeNull();
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id })).toBeNull();
+  vi.setSystemTime(now + 960000);
+  const next = await f.t.run(async (ctx) => {
+    const old = await ctx.db.get(f.receiptId);
+    const m = await ctx.db.query("supportMessages").first();
+    if (!old || !m?.conversationId) throw Error();
+    const { _id, _creationTime, ...base } = old;
+    const { _id: mid, _creationTime: mt, ...message } = m;
+    const nextId = await ctx.db.insert("emailReceipts", {
+      ...base,
+      key: "receipt-next",
+      humanReview: undefined,
+      receivedAt: Date.now(),
+      ticketVisible: true,
+    });
+    await ctx.db.patch(old._id, { ticketVisible: false });
+    await ctx.db.patch(m.conversationId, { ticketReceiptId: nextId, status: "open" });
+    await ctx.db.insert("supportMessages", {
+      ...message,
+      messageId: "<second@example.com>",
+      receivedAt: Date.now(),
+      receiptId: nextId,
+      attachmentCount: 1,
+      text: "Voici la photo de la commande #SYNTHETIC1001.",
+    });
+    await routeSupportReply(ctx, nextId);
+    return ctx.db
+      .query("productClaims")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", nextId))
+      .unique();
+  });
+  if (!next) throw Error("Missing photo follow-up");
+  const follow = await f.t.mutation(internal.claimCases.lock, { id: next._id });
+  expect(follow?.previous).toBe("defect");
+  expect(follow?.count).toBe(1);
+});
+test.each([
+  true,
+  false,
+])("08: new inbound or manual takeover veto a scheduled reply (%s)", async (manual) => {
+  const { f, id, lock, read, prepare, now } = await claimFixture();
+  await prepare();
+  if (manual) await f.shop.client.mutation(api.claimCases.takeover, { id });
+  else
+    await f.t.run(async (ctx) => {
+      const m = await ctx.db.query("supportMessages").first();
+      if (!m) throw Error();
+      const { _id, _creationTime, ...base } = m;
+      await ctx.db.insert("supportMessages", {
+        ...base,
+        receiptId: undefined,
+        receivedAt: now + 1,
+        messageId: "<new@example.com>",
+      });
+    });
+  vi.setSystemTime(now + 900000);
+  expect(await lock()).toBeNull();
+  expect((await read())?.state).toBe("review");
+  expect(await row(f)).toBeNull();
+});
+test("08: immediate safety alert without a send", async () => {
+  const { f, read, lock } = await claimFixture("Mon bébé s’est blessé, je contacte la DGCCRF.");
+  expect((await read())?.kind).toBe("danger");
+  expect((await read())?.state).toBe("review");
+  expect(await lock()).toBeNull();
+  expect(await row(f)).toBeNull();
+  expect(
+    (await f.shop.client.query(api.claimCases.list, { organizationId: f.shop.organizationId }))[0]
+      ?.urgent,
+  ).toBe(true);
+});
+test("08: reserve supplier side effects only once, reminders at 6 and 24 hours then human takeover", async () => {
+  const { f, id, read, lock, prepare, now } = await claimFixture();
+  const data = await prepare("opened");
+  vi.setSystemTime(now + 900000);
+  const j = await lock();
+  if (!j) throw Error();
+  const open = { id, token: j.token, effect: "open" as const, photos: [] };
+  expect(await f.t.mutation(internal.claimCases.reserve, open)).toBe(true);
+  expect(await f.t.mutation(internal.claimCases.reserve, open)).toBe(false);
+  await f.t.mutation(internal.claimCases.finish, { ...data, token: j.token, ticketId: "123" });
+  const r = await requireRow(f);
+  const send = await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id });
+  if (!send) throw Error("Send");
+  await f.t.mutation(internal.automaticReplies.sent, {
+    id: r._id,
+    token: send.token,
+    providerId: "provider",
+    gmailThreadId: "abcd",
+  });
+  expect((await read())?.state).toBe("open");
+  for (const [h, effect] of [
+    [6, "six"],
+    [24, "day"],
+  ] as const) {
+    vi.setSystemTime(now + 900000 + h * 3600000);
+    const poll = await lock();
+    if (!poll) throw Error(`Poll ${h} ${(await read())?.note}`);
+    const op = { id, token: poll.token, effect };
+    expect(await f.t.mutation(internal.claimCases.reserve, op)).toBe(true);
+    expect(await f.t.mutation(internal.claimCases.reserve, op)).toBe(false);
+    await f.t.mutation(internal.claimCases.finish, {
+      id,
+      token: poll.token,
+      a: data.a,
+      poll: true,
+      note: "Test",
+    });
+  }
+  expect((await read())?.state).toBe("review");
+  expect((await read())?.reminders).toBe(2);
+  expect(await lock()).toBeNull();
+});
+test("08: refund acknowledged but never performed", async () => {
+  const { f, lock, prepare, now } = await claimFixture();
+  const data = await prepare("refund");
+  vi.setSystemTime(now + 900000);
+  const j = await lock();
+  if (!j) throw Error();
+  await f.t.mutation(internal.claimCases.finish, { ...data, token: j.token });
+  const r = await requireRow(f);
+  const send = await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id });
+  if (!send) throw Error();
+  expect(send.payload.text).toContain("demande de remboursement");
+  await f.t.mutation(internal.automaticReplies.sent, {
+    id: r._id,
+    token: send.token,
+    providerId: "provider",
+    gmailThreadId: "abcd",
+  });
+  const c = await f.t.run((ctx) => ctx.db.query("refundCases").unique());
+  expect(c?.approvedBy).toBeUndefined();
+  expect(c?.cents).toBe(2500);
+  expect(c?.eligible).toBe(false);
+});

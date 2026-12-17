@@ -230,6 +230,28 @@ function jsonResponse(body: unknown, status: number) {
   });
 }
 
+http.route({
+  pathPrefix: "/claim-photo/",
+  method: "GET",
+  handler: httpAction(async (ctx, req) => {
+    const key = new URL(req.url).pathname.match(/^\/claim-photo\/([a-f0-9]{64})\.jpg$/)?.[1];
+    if (!key) return new Response(null, { status: 404 });
+    const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
+    const hash = Array.from(new Uint8Array(bytes), (n) => n.toString(16).padStart(2, "0")).join("");
+    const id = await ctx.runQuery(internal.claimCases.photo, { hash });
+    const photo = id ? await ctx.storage.get(id) : null;
+    if (!photo) return new Response(null, { status: 404 });
+    return new Response(photo, {
+      headers: {
+        "Content-Type": "image/jpeg",
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Referrer-Policy": "no-referrer",
+      },
+    });
+  }),
+});
 export default http;
 
 function isReservation(

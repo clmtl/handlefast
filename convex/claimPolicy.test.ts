@@ -1,0 +1,114 @@
+import { expect, test } from "vitest";
+import { message } from "./lib/claimCopy";
+import { cleanJpeg } from "./lib/claimEvidence";
+import {
+  type Analysis,
+  agreement,
+  choices,
+  escalation,
+  extraAllowed,
+  hour,
+  nextStep,
+} from "./lib/claimPolicy";
+import { copy, type SavLanguage } from "./lib/savCopy";
+
+test("08: value is the total retail price in euro cents for identical extra units", () => {
+  const a: Analysis = {
+    extra: 1,
+    same: true,
+    kind: "extra",
+    locale: "fr",
+    confidence: 0.99,
+    line: 0,
+    clear: true,
+    safeImage: true,
+    mixed: false,
+    unsafe: false,
+    asksRefund: false,
+    wantsReplacement: false,
+  };
+  expect(extraAllowed(a, 5000)).toBe(true);
+  expect(extraAllowed(a, 5001)).toBe(false);
+  expect(extraAllowed({ ...a, extra: 2 }, 2501)).toBe(false);
+  expect(extraAllowed({ ...a, same: false }, 100)).toBe(false);
+  expect(extraAllowed({ ...a, extra: 0 }, 100)).toBe(false);
+  expect(extraAllowed(a, 0)).toBe(false);
+});
+test("08: no conditional replacements", () => {
+  for (const t of [
+    "D’accord si c’est gratuit, j’accepte le remplacement",
+    "oui mais je refuse le renvoi",
+    "I agree if the replacement arrives tomorrow",
+    "Non merci",
+    "No acepto el reemplazo",
+    "oui",
+    "Oui pour le remplacement mais à une autre adresse",
+  ])
+    expect(agreement(t), t).toBe(false);
+  for (const t of [
+    "J’accepte le remplacement",
+    "Sí, acepto el reemplazo",
+    "Yes, I accept the replacement",
+  ])
+    expect(agreement(t), t).toBe(true);
+});
+test("08: safety and disputes", () => {
+  for (const t of [
+    "accident",
+    "DGCCRF",
+    "Consumo",
+    "d’étouffement",
+    "Verletzung",
+    "brûlure",
+    "Allergy",
+    "surriscaldamento pericoloso",
+  ])
+    expect(escalation(t), t).toBe(true);
+});
+test("08: two reminders at distinct times", () => {
+  expect(nextStep(6 * hour - 1, 0)).toBe("wait");
+  expect(nextStep(6 * hour, 0)).toBe("six");
+  expect(nextStep(6 * hour, 1)).toBe("wait");
+  expect(nextStep(24 * hour, 1)).toBe("day");
+  expect(nextStep(24 * hour, 2)).toBe("manual");
+});
+test("08: all approved templates localized and free of private logistics", () => {
+  for (const lang of Object.keys(copy) as SavLanguage[])
+    for (const choice of choices)
+      if (choice !== "manual") {
+        const text = message(lang, choice);
+        expect(text.length).toBeGreaterThan(45);
+        expect(text).not.toMatch(/flowpallet|17track|chine|china|fournisseur|supplier|undefined/i);
+      }
+});
+test("08: remove metadata and reject polyglots or truncated images", () => {
+  const segment = [255, 225, 0, 6, 69, 88, 73, 70];
+  const src = [
+    255,
+    216,
+    ...segment,
+    255,
+    192,
+    0,
+    8,
+    8,
+    0,
+    10,
+    0,
+    20,
+    1,
+    255,
+    218,
+    0,
+    2,
+    1,
+    2,
+    3,
+    ...segment,
+    255,
+    217,
+  ];
+  expect(cleanJpeg(new Uint8Array(src).buffer).toString()).not.toContain("EXIF");
+  expect(() => cleanJpeg(new Uint8Array([...src, 0]).buffer)).toThrow();
+  expect(() => cleanJpeg(new Uint8Array(src.slice(0, -2)).buffer)).toThrow();
+});
