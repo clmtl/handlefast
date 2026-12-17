@@ -339,3 +339,29 @@ export const checkChange = internalAction({
     });
   },
 });
+
+import { catalogCheck } from "./lib/flowReader";
+export const productStatus = internalAction({
+  args: {
+    shopId: v.id("shops"),
+    domain: v.string(),
+    title: v.string(),
+    product: v.string(),
+    variants: v.array(v.string()),
+  },
+  returns: v.union(
+    v.null(),
+    v.object({
+      matched: v.boolean(),
+      connected: v.array(v.string()),
+      blocked: v.array(v.string()),
+    }),
+  ),
+  handler: async (_ctx, args) => {
+    try {
+      return env.FLOWPALLET_SAV ? await catalogCheck(env.FLOWPALLET_SAV, args) : null;
+    } catch {
+      return null;
+    }
+  },
+});

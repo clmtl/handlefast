@@ -4,6 +4,7 @@ import { env, internalAction } from "./_generated/server";
 import { planAutomaticReply, planChange, planDeadline } from "./lib/automaticReplyModel";
 import { deliverEmail } from "./lib/emailTransport";
 import { type DeliveryResult, sendGmail } from "./lib/gmailApi";
+import { planProduct, validateProduct } from "./lib/productPlanner";
 import { fetchReturnQuote } from "./lib/savReturnOrder";
 
 export const prepare = internalAction({
@@ -14,6 +15,21 @@ export const prepare = internalAction({
     if (!input) return null;
     try {
       if (!env.OPENAI_API_KEY) throw new Error("ModelUnavailable");
+      if (input.product) {
+        const result = await planProduct({
+          ctx,
+          ...input.product,
+          prompt: input.prompt,
+          receiptId: input.receiptId,
+        });
+        await ctx.runMutation(internal.automaticReplies.prepared, {
+          id,
+          token: input.token,
+          contextKey: input.contextKey,
+          ...result,
+        });
+        return null;
+      }
       const change = input.change
         ? await planChange(ctx, env.OPENAI_API_KEY, input.prompt, input.receiptId)
         : undefined;
@@ -70,6 +86,12 @@ export const send = internalAction({
   args: { id: v.id("automaticReplies") },
   returns: v.null(),
   handler: async (ctx, { id }): Promise<null> => {
+    const product = await ctx.runQuery(internal.automaticReplies.dueProduct, { id });
+    if (product) {
+      const valid = await validateProduct(ctx, product.shopId, product.step);
+      await ctx.runMutation(internal.automaticReplies.checkedProduct, { id, valid });
+      if (!valid) return null;
+    }
     const pending = await ctx.runQuery(internal.automaticReplies.dueChange, { id });
     if (pending && !(await ctx.runAction(internal.flowpallet.checkChange, { id, step: pending })))
       return null;

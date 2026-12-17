@@ -50,6 +50,7 @@ import { reviewFallback, storedReviewStatus } from "./lib/humanReviewPolicy";
 import { replyAlias } from "./lib/inboundEmailRoutes";
 import { incidentStep } from "./lib/incidentModel";
 import { manualReplyTarget } from "./lib/manualReply";
+import { productDecision, productStep, sensitiveProduct } from "./lib/productPolicy";
 import { savLanguage, serviceSignature } from "./lib/savCopy";
 import { containsPrivateOrderLink, hasDirectTrackingLink } from "./lib/savDelivery";
 import { requiresSavApproval } from "./lib/savGate";
@@ -68,6 +69,7 @@ import {
   recordTicketActivity,
   replyActor,
 } from "./lib/ticketActivity";
+import { knowledge, remember } from "./productKnowledge";
 import { markTicketAnswered } from "./savTickets";
 
 async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision: number) {
@@ -122,6 +124,12 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     settings.deadlinesActivatedAt &&
     receipt.receivedAt >= settings.deadlinesActivatedAt
   );
+  const productCandidate = !!(
+    deadlinesOn &&
+    settings?.productsActivatedAt &&
+    receipt.receivedAt >= settings.productsActivatedAt &&
+    ["product_question", "presales", "other"].includes(classification?.category ?? "")
+  );
   const candidate =
     deadlinesOn &&
     [
@@ -132,7 +140,7 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
       "tracking_issue",
       "delivery_issue",
     ].includes(classification?.category ?? "");
-  if (receipt.triage.reason === "presales" && !candidate)
+  if (receipt.triage.reason === "presales" && !candidate && !productCandidate)
     return { blocked: "email_unavailable" } as const;
   const changeEnabled = !!(
     incidentsOn &&
@@ -157,6 +165,7 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     (classification.confidence ?? 0) < 0.9 ||
     (classification.confidence ?? 0) > 1 ||
     (!changeEnabled &&
+      !productCandidate &&
       !candidate &&
       !isReturn &&
       !(incidentsOn && classification.category === "tracking_issue") &&
@@ -221,11 +230,12 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
   const deadline = !!(
     candidate &&
     (classification.category === "delivery_deadline" ||
-      classification.category === "presales" ||
+      (classification.category === "presales" && !productCandidate) ||
       deadlineHint(original))
   );
+  const product = productCandidate && !deadline;
   const change = changeEnabled && !deadline;
-  if (receipt.triage.reason === "presales" && !deadline)
+  if (receipt.triage.reason === "presales" && !deadline && !product)
     return { blocked: "email_unavailable" } as const;
   const context = await humanReviewContext(ctx, receipt);
   const selected = context.cached?.selected;
@@ -255,7 +265,7 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
             primary?.status === "Exception" ||
             primary?.status === "DeliveryFailure")),
     );
-  if (!deadline && !change && !isReturn && !incident && context.deadlineExceeded) {
+  if (!product && !deadline && !change && !isReturn && !incident && context.deadlineExceeded) {
     if (["order_status", "order_confirmation"].includes(classification.category))
       await ctx.db.patch(receipt._id, {
         classification: {
@@ -268,7 +278,11 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
       });
     return { blocked: "delivery_overdue" } as const;
   }
-  if (context.orderSyncedAt !== null && context.orderSyncedAt < Date.now() - 24 * 3600_000)
+  if (
+    !product &&
+    context.orderSyncedAt !== null &&
+    context.orderSyncedAt < Date.now() - 24 * 3600_000
+  )
     return { blocked: "stale_order" } as const;
   if (
     context.empty ||
@@ -283,6 +297,72 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     )
   )
     return { blocked: "incomplete_context" } as const;
+  let continuation = false;
+  if (product) {
+    const domain = context.cached?.domain;
+    if (
+      !original ||
+      !message.text ||
+      !domain ||
+      !trackingUpdateShop(domain) ||
+      !(await gmailConnection(ctx, receipt.shopId)) ||
+      sensitiveProduct(`${original} ${message.subject ?? ""}`)
+    )
+      return { blocked: "human_required" } as const;
+    const conversationId = message.conversationId;
+    const last = await ctx.db
+      .query("automaticReplies")
+      .withIndex("by_conversationId_and_status", (q) =>
+        q.eq("conversationId", conversationId).eq("status", "sent"),
+      )
+      .order("desc")
+      .first();
+    let history = "";
+    if (
+      last?.product?.clarification &&
+      last.shopId === shop._id &&
+      last.payload?.to[0] === sender &&
+      last.sentAt &&
+      last.sentAt <= receipt.receivedAt &&
+      last.sentAt >= receipt.receivedAt - 7 * 86400000 &&
+      last.revision === revision &&
+      !last.approvedBy
+    ) {
+      const inbound = await ctx.db
+        .query("supportMessages")
+        .withIndex("by_conversationId_and_direction_and_receivedAt", (q) =>
+          q.eq("conversationId", conversationId).eq("direction", "inbound"),
+        )
+        .order("desc")
+        .take(2);
+      const older = await ctx.db.get(last.receiptId);
+      if (
+        inbound[1]?.receiptId === last.receiptId &&
+        older?.humanReview?.status === "waiting_customer" &&
+        !older.humanReview.updatedBy
+      ) {
+        continuation = true;
+        history =
+          "Question précédente et précision demandée\n" +
+          (inbound[1].text ?? "").slice(0, 1600) +
+          "\n" +
+          last.payload.text.slice(0, 1300) +
+          "\n";
+      }
+    }
+    if (
+      !continuation &&
+      (classification.category === "other" || (classification.confidence ?? 0) < 0.95)
+    )
+      return { blocked: "human_required" } as const;
+    context.automaticPrompt = `${history}Dernier message\n${message.subject ?? ""}\n${original}`;
+    context.contextKey = JSON.stringify([
+      context.contextKey,
+      settings?.productsActivatedAt,
+      domain,
+      continuation,
+    ]);
+  }
   if (deadline) {
     if (
       !original ||
@@ -451,6 +531,8 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     classification,
     context,
     isReturn,
+    product,
+    continuation,
     deadline,
     change,
     trusted,
@@ -503,6 +585,7 @@ export async function routeSupportReply(
       if (
         conversation &&
         (info.previous ||
+          info.continuation ||
           (info.change &&
             info.trusted &&
             info.context.firstContact === false &&
@@ -750,6 +833,7 @@ export const claimPreparation = internalMutation({
       token: v.string(),
       receiptId: v.id("emailReceipts"),
       change: v.optional(v.boolean()),
+      product: v.optional(v.object({ domain: v.string(), shopId: v.id("shops") })),
       deadline: v.optional(v.boolean()),
       incidentInput: v.optional(flowInput),
       returnOrder: v.optional(
@@ -792,6 +876,10 @@ export const claimPreparation = internalMutation({
     const selected = info.context.cached?.selected;
     return {
       change: info.change || undefined,
+      product:
+        info.product && info.context.cached
+          ? { domain: info.context.cached.domain, shopId: receipt.shopId }
+          : undefined,
       deadline: info.deadline || undefined,
       incidentInput:
         (info.incident || info.change || info.deadline) && selected && info.context.cached
@@ -826,12 +914,13 @@ export const prepared = internalMutation({
     token: v.string(),
     contextKey: v.string(),
     plan: planValidator,
+    product: v.optional(productDecision),
     target: v.optional(changeTarget),
     flow: v.optional(flowResult),
     quote: v.optional(returnQuote),
   },
   returns: v.null(),
-  handler: async (ctx, { id, token, contextKey, plan, quote, flow, target }) => {
+  handler: async (ctx, { id, token, contextKey, plan, quote, flow, target, product }) => {
     const row = await ctx.db.get(id);
     if (row?.status !== "generating" || row.token !== token) return null;
     const receipt = await ctx.db.get(row.receiptId);
@@ -854,7 +943,48 @@ export const prepared = internalMutation({
       return null;
     }
     const cached = info.context.cached,
-      order = cached?.identityMatches ? cached.selected : null;
+      order = !info.product && cached?.identityMatches ? cached.selected : null;
+    if (
+      !!product !== info.product ||
+      (product &&
+        (!cached ||
+          product.step.refs.some((r) => r.domain !== cached.domain) ||
+          plan.confidence < 0.95 ||
+          plan.confidence > 1 ||
+          !plan.intent.startsWith("product_")))
+    ) {
+      await stop(ctx, row, "product_context");
+      return null;
+    }
+    if (product) {
+      for (const ref of product.step.refs) {
+        const note = await knowledge(ctx, row.shopId, ref.product, ref.variant, ref.hash);
+        if (note.noteAt !== ref.noteAt) {
+          await stop(ctx, row, "product_changed");
+          return null;
+        }
+        await remember(ctx, row.shopId, ref);
+      }
+      if (product.step.question) {
+        await stop(ctx, row, "product_supplier");
+        await ctx.db.patch(id, { product: product.step });
+        await flagInquiry(
+          ctx,
+          receipt,
+          "Information produit à confirmer avant de répondre.",
+          "Vérifier la question dans la fiche produit ci-dessous et la transmettre manuellement. Aucun message envoyé au fournisseur. Enregistrer uniquement les faits confirmés puis répondre au client.",
+        );
+        return null;
+      }
+      if (
+        plan.requiresAction !== false ||
+        !product.body ||
+        (!product.step.refs.length && !product.step.clarification)
+      ) {
+        await stop(ctx, row, "human_required");
+        return null;
+      }
+    }
     const preparing = Boolean(order && info.context.preparingOrder);
     if (
       order &&
@@ -884,19 +1014,20 @@ export const prepared = internalMutation({
     const refs = emailOrderReferences(info.message);
     if (
       !cached ||
-      (!info.change &&
-        shopifyContactAddress(info.message) &&
-        order &&
-        !["tracking", "reference"].includes(cached.matchedBy ?? "")) ||
-      cached.mode === "manual" ||
-      refs.length > 1 ||
-      (!info.change && !order && (cached.limited || cached.candidates.length > 1)) ||
-      (!info.incident && reported && reported !== shipment?.number.toUpperCase()) ||
-      (order &&
-        !preparing &&
-        (shipments.length !== 1 ||
-          trackingUrls.length !== 1 ||
-          order.fulfillmentStatus !== "FULFILLED"))
+      (!product &&
+        ((!info.change &&
+          shopifyContactAddress(info.message) &&
+          order &&
+          !["tracking", "reference"].includes(cached.matchedBy ?? "")) ||
+          cached.mode === "manual" ||
+          refs.length > 1 ||
+          (!info.change && !order && (cached.limited || cached.candidates.length > 1)) ||
+          (!info.incident && reported && reported !== shipment?.number.toUpperCase()) ||
+          (order &&
+            !preparing &&
+            (shipments.length !== 1 ||
+              trackingUrls.length !== 1 ||
+              order.fulfillmentStatus !== "FULFILLED"))))
     ) {
       await stop(ctx, row, "tracking_unavailable");
       return null;
@@ -1064,62 +1195,67 @@ export const prepared = internalMutation({
                 : undefined,
           })
         : null;
-    const text = info.deadline
-      ? deadline
-        ? signSupportReply(deadline.text, serviceSignature(info.shop, language))
-        : null
-      : info.change
-        ? changeText
-        : info.incident && !isDeliveredFirst
-          ? delivery
-            ? signSupportReply(delivery.text, serviceSignature(info.shop, language))
-            : null
-          : info.isReturn
-            ? decision
-              ? signSupportReply(
-                  renderReturn(
-                    language,
-                    decision,
-                    env.SAV_RETURN_CHINA,
-                    firstName &&
+    const text = product
+      ? signSupportReply(product.body, serviceSignature(info.shop, language))
+      : info.deadline
+        ? deadline
+          ? signSupportReply(deadline.text, serviceSignature(info.shop, language))
+          : null
+        : info.change
+          ? changeText
+          : info.incident && !isDeliveredFirst
+            ? delivery
+              ? signSupportReply(delivery.text, serviceSignature(info.shop, language))
+              : null
+            : info.isReturn
+              ? decision
+                ? signSupportReply(
+                    renderReturn(
+                      language,
+                      decision,
+                      env.SAV_RETURN_CHINA,
+                      firstName &&
+                        order?.recipientName
+                          ?.toLowerCase()
+                          .split(" ")
+                          .includes(firstName.toLowerCase())
+                        ? firstName
+                        : undefined,
+                    ) ?? "",
+                    serviceSignature(info.shop, language),
+                  )
+                : null
+              : renderAutomaticReply(
+                  plan,
+                  language,
+                  info.classification.category,
+                  {
+                    orderName: order?.name,
+                    trackingUrls,
+                    statuses: shipments.map((shipment) => shipment.status),
+                    preparing,
+                    missingOrder: !order,
+                    hasReference: refs.length > 0,
+                    hasEmail: /\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/i.test(original),
+                    firstContact: info.context.firstContact,
+                    firstName:
+                      firstName &&
                       order?.recipientName
                         ?.toLowerCase()
                         .split(" ")
                         .includes(firstName.toLowerCase())
-                      ? firstName
-                      : undefined,
-                  ) ?? "",
+                        ? firstName
+                        : undefined,
+                    explicitChina,
+                    confirmedOrigin,
+                    domain: cached.domain,
+                    number: shipment?.number,
+                    local: Boolean(shipment?.milestones?.localCourier),
+                    deliveredAt: shipment?.milestones?.delivered ?? shipment?.eventAt,
+                    timezone: info.context.timezone,
+                  },
                   serviceSignature(info.shop, language),
-                )
-              : null
-            : renderAutomaticReply(
-                plan,
-                language,
-                info.classification.category,
-                {
-                  orderName: order?.name,
-                  trackingUrls,
-                  statuses: shipments.map((shipment) => shipment.status),
-                  preparing,
-                  missingOrder: !order,
-                  hasReference: refs.length > 0,
-                  hasEmail: /\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/i.test(original),
-                  firstContact: info.context.firstContact,
-                  firstName:
-                    firstName &&
-                    order?.recipientName?.toLowerCase().split(" ").includes(firstName.toLowerCase())
-                      ? firstName
-                      : undefined,
-                  explicitChina,
-                  confirmedOrigin,
-                  domain: cached.domain,
-                  number: shipment?.number,
-                  local: Boolean(shipment?.milestones?.localCourier),
-                  deliveredAt: shipment?.milestones?.delivered ?? shipment?.eventAt,
-                  timezone: info.context.timezone,
-                },
-                serviceSignature(info.shop, language),
-              );
+                );
     if (!text || hasDirectTrackingLink(text)) {
       await stop(ctx, row, "human_required");
       return null;
@@ -1154,6 +1290,7 @@ export const prepared = internalMutation({
     const scheduledAt = Math.max(Date.now(), receipt.receivedAt + AUTO_REPLY_DELAY);
     await ctx.db.patch(id, {
       status: "ready",
+      product: product?.step,
       change,
       incident: deadline?.step ?? delivery?.step,
       expiresAt: deadline ? Math.min(row.expiresAt, deadline.cutoff) : row.expiresAt,
@@ -1250,8 +1387,21 @@ export const claimSend = internalMutation({
       }
     } else {
       const info = await inspect(ctx, receipt, row.revision);
+      for (const ref of row.product?.refs ?? []) {
+        const note = await knowledge(ctx, row.shopId, ref.product, ref.variant, ref.hash);
+        if (note.noteAt !== ref.noteAt) {
+          await stop(ctx, row, "product_changed");
+          return null;
+        }
+      }
       if (
         info.blocked !== null ||
+        info.product !== !!row.product ||
+        (row.product &&
+          (!connection ||
+            !row.product.verifiedAt ||
+            Date.now() - row.product.verifiedAt > 60000 ||
+            row.product.question)) ||
         info.deadline !== !!row.plan?.datePhrase ||
         info.change !== !!row.change ||
         (row.change &&
@@ -1461,6 +1611,7 @@ export async function flagInquiry(
   ctx: MutationCtx,
   receipt: Doc<"emailReceipts">,
   summary: string,
+  solution?: string,
 ) {
   if (
     receipt.expiresAt <= Date.now() ||
@@ -1481,6 +1632,7 @@ export async function flagInquiry(
       proposal: {
         ...reviewFallback(summary),
         solution:
+          solution ??
           "Consulter le dossier Flowpallet dans Commande et suivi. Vérifier la dernière réponse logistique avant de recontacter le client. Aucun remboursement ni renvoi automatique.",
         missingInformation: [],
       },
@@ -2043,5 +2195,34 @@ export const claimConfirmation = internalMutation({
       gmail: { id: gmail._id, threadId: row.gmailThreadId, after: row.sentAt },
       payload,
     };
+  },
+});
+
+export const dueProduct = internalQuery({
+  args: { id: v.id("automaticReplies") },
+  returns: v.union(v.null(), v.object({ shopId: v.id("shops"), step: productStep })),
+  handler: async (ctx, { id }) => {
+    const row = await ctx.db.get(id);
+    return row?.product &&
+      ["ready", "retrying"].includes(row.status) &&
+      row.nextAttemptAt <= Date.now()
+      ? { shopId: row.shopId, step: row.product }
+      : null;
+  },
+});
+export const checkedProduct = internalMutation({
+  args: { id: v.id("automaticReplies"), valid: v.boolean() },
+  returns: v.null(),
+  handler: async (ctx, { id, valid }) => {
+    const row = await ctx.db.get(id);
+    if (
+      !row?.product ||
+      !["ready", "retrying"].includes(row.status) ||
+      row.nextAttemptAt > Date.now()
+    )
+      return null;
+    if (!valid) await stop(ctx, row, "product_changed");
+    else await ctx.db.patch(id, { product: { ...row.product, verifiedAt: Date.now() } });
+    return null;
   },
 });
