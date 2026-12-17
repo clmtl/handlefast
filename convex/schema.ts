@@ -11,6 +11,7 @@ import {
 import { noticeFields, policyFields, versionFields } from "./lib/deliveryPolicy";
 import { receiptFields } from "./lib/emailReceiptValidators";
 import { translation } from "./lib/emailTranslationPolicy";
+import { inquiryFields } from "./lib/identificationPolicy";
 import { supplierCaseFields } from "./lib/incidentModel";
 import { savProcedureOverride, savProfileValidator, savWorkflow } from "./lib/legacySavFields";
 import { knowledgeFields } from "./lib/productPolicy";
@@ -179,6 +180,11 @@ export default defineSchema({
     .index("by_replyId", ["replyId"])
     .index("by_shopId_and_gid", ["shopId", "gid"])
     .index("by_nextCheck", ["nextCheck"]),
+  orderInquiries: defineTable(inquiryFields)
+    .index("by_receiptId", ["receiptId"])
+    .index("by_conversationId", ["conversationId"])
+    .index("by_nextCheck", ["nextCheck"])
+    .index("by_organizationId_and_state_and_updatedAt", ["organizationId", "state", "updatedAt"]),
   productClaims: defineTable(claimFields)
     .index("by_receiptId", ["receiptId"])
     .index("by_orderId", ["orderId"])
@@ -399,6 +405,7 @@ export default defineSchema({
     autoReplyRules: v.optional(v.array(replyRule)),
     autoReplyRevision: v.optional(v.number()),
     autoReplyActivatedAt: v.optional(v.number()),
+    identificationActivatedAt: v.optional(v.number()),
     claimsActivatedAt: v.optional(v.number()),
     refundsActivatedAt: v.optional(v.number()),
     productsActivatedAt: v.optional(v.number()),
