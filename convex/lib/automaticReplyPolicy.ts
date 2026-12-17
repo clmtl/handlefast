@@ -92,7 +92,11 @@ export const emailPayload = v.object({
 });
 export type EmailPayload = Infer<typeof emailPayload>;
 export const emailSendProvider = v.union(v.literal("resend"), v.literal("ses"), v.literal("gmail"));
+export const qualityVerdict = v.union(v.literal("correct"), v.literal("incorrect"));
 export const automaticReplyFields = {
+  qualityReview: v.optional(
+    v.object({ verdict: qualityVerdict, reviewer: v.id("profiles"), at: v.number() }),
+  ),
   closure: v.optional(v.boolean()),
   identification: v.optional(inquiryMarker),
   claim: v.optional(marker),

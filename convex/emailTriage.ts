@@ -118,6 +118,7 @@ async function conversationReplyAuthors(
   shopId: Id<"shops">,
 ) {
   const authors = new Set<Id<"profiles">>();
+  let aiReplied = false;
   const replies = ctx.db
     .query("automaticReplies")
     .withIndex("by_conversationId_and_status", (q) =>
@@ -125,9 +126,11 @@ async function conversationReplyAuthors(
     )
     .order("desc");
   for await (const reply of replies) {
-    if (reply.shopId === shopId && reply.sentAt && reply.approvedBy) authors.add(reply.approvedBy);
+    if (reply.shopId !== shopId || !reply.sentAt) continue;
+    if (reply.approvedBy) authors.add(reply.approvedBy);
+    else if (replyActor(reply).type === "ai") aiReplied = true;
   }
-  return authors;
+  return { authors, aiReplied };
 }
 
 export const list = query({
@@ -154,6 +157,7 @@ export const list = query({
         classification: v.union(classificationValidator, v.null()),
         classificationPending: v.boolean(),
         replyBy: v.optional(attribution),
+        aiReplied: v.optional(v.boolean()),
         replyAuthors: v.optional(
           v.array(v.object({ profileId: v.id("profiles"), actor: attribution })),
         ),
@@ -246,9 +250,10 @@ export const list = query({
                 ? attributeAuthor(reply.approvedBy)
                 : attribute(ctx, organizationId, replyActor(reply)))
             : undefined,
+        aiReplied: authorIds?.aiReplied || undefined,
         replyAuthors: authorIds
           ? await Promise.all(
-              Array.from(authorIds, async (profileId) => ({
+              Array.from(authorIds.authors, async (profileId) => ({
                 profileId,
                 actor: await attributeAuthor(profileId),
               })),

@@ -3,6 +3,7 @@ import { useMutation, useQuery } from "convex/react";
 import {
   Banknote,
   Bot,
+  ChartColumn,
   ChevronRight,
   FileSearch,
   Inbox,
@@ -21,6 +22,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { LoadingScreen, RequireAuth } from "@/components/auth-layout";
 import { AutomaticReplySettings } from "@/components/automatic-replies";
+import { AutomationDashboard } from "@/components/automation-dashboard";
 import { Claims } from "@/components/claims";
 import { DeliveryMonitoring } from "@/components/delivery-monitoring";
 import { EmailConversationPage } from "@/components/email-conversation-page";
@@ -77,6 +79,7 @@ const sections = {
   inbox: { label: "Tickets SAV", icon: Inbox },
   team: { label: "Équipe", icon: UsersRound },
   playbook: { label: "Paramètres SAV", icon: Settings2 },
+  automation: { label: "Suivi de l’automatisation", icon: ChartColumn },
   deliveries: { label: "Retards de livraison", icon: Truck },
   shopify: { label: "Shopify et suivi", icon: ShoppingBag },
 } as const;
@@ -86,7 +89,7 @@ const groups: { label: string; items: Section[] }[] = [
     label: "Espace de travail",
     items: ["inbox", "identification", "claims", "returns", "refunds"],
   },
-  { label: "Automatisations", items: ["deliveries"] },
+  { label: "Automatisations", items: ["automation", "deliveries"] },
   { label: "Paramètres", items: ["playbook", "team"] },
   { label: "Connexions", items: ["shopify"] },
 ];
@@ -273,6 +276,7 @@ function Dashboard() {
               section !== "inbox" &&
               section !== "identification" &&
               section !== "claims" &&
+              section !== "automation" &&
               section !== "returns" &&
               section !== "refunds" &&
               (viewer.shops.length > 1 ? (
@@ -338,7 +342,9 @@ function Dashboard() {
               key={search.email}
               receiptId={search.email}
               shopId={ticketShop._id}
-              shopName={section === "inbox" ? ticketShop.name : undefined}
+              shopName={
+                section === "inbox" || section === "automation" ? ticketShop.name : undefined
+              }
               backLabel={section === "inbox" ? "Retour aux tickets" : "Retour"}
               onBack={closeEmail}
             />
@@ -355,7 +361,16 @@ function Dashboard() {
                   <ImportShop organizationId={organizationId} />
                 )}
             </div>
-            {section === "team" && organizationId ? (
+            {section === "automation" && organizationId ? (
+              <AutomationDashboard
+                key={organizationId}
+                organizationId={organizationId}
+                shops={viewer.shops}
+                settings={viewer.shopSettings}
+                openEmail={openEmail}
+                canReview={Boolean(role && role !== "viewer")}
+              />
+            ) : section === "team" && organizationId ? (
               <TeamSettings key={organizationId} organizationId={organizationId} />
             ) : section === "identification" && organizationId ? (
               <OrderInquiries
@@ -394,6 +409,7 @@ function Dashboard() {
               section !== "claims" &&
               section !== "returns" &&
               section !== "refunds" &&
+              section !== "automation" &&
               section !== "inbox" &&
               section !== "team" ? (
               <DashboardView
@@ -565,7 +581,10 @@ function DashboardView({
   onSettingsViewChange,
   openEmail,
 }: {
-  section: Exclude<Section, "inbox" | "team" | "identification" | "claims" | "refunds" | "returns">;
+  section: Exclude<
+    Section,
+    "inbox" | "team" | "identification" | "claims" | "refunds" | "returns" | "automation"
+  >;
   shopId: Id<"shops">;
   settings?: SavSettingsView;
   onSettingsViewChange: (settings: SavSettingsView) => void;

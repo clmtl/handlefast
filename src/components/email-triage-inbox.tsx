@@ -342,6 +342,9 @@ function TriageList({
                     ))}
                   </span>
                 )}
+                {email.aiReplied && email.replyBy?.type !== "ai" && (
+                  <AttributionBadge actor={{ type: "ai" }} kind="reply" />
+                )}
                 {email.replyBy &&
                   (email.replyBy.type !== "human" || !email.replyAuthors?.length) && (
                     <AttributionBadge actor={email.replyBy} kind="reply" />
