@@ -21,6 +21,7 @@ import {
   validMessageId,
 } from "./lib/automaticReplyPolicy";
 import { emailOrderReferences } from "./lib/commerceModel";
+import { currentClassification } from "./lib/emailReceiptValidators";
 import { replyTarget, sendClaim } from "./lib/gmailApi";
 import { humanReviewContext } from "./lib/humanReviewContext";
 import { storedReviewStatus } from "./lib/humanReviewPolicy";
@@ -76,7 +77,7 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     return { blocked: "reception_disabled" } as const;
   const from = await shopSender(ctx, shop);
   if (!env.OPENAI_API_KEY || !from) return { blocked: "provider_unavailable" } as const;
-  const classification = receipt.classification;
+  const classification = currentClassification(receipt.classification);
   if (
     classification?.source !== "ai" ||
     classification.needsReview ||
@@ -514,7 +515,6 @@ export const prepared = internalMutation({
       plan,
       language,
       info.classification.category,
-      info.classification.priority,
       {
         orderName: order?.name,
         trackingUrls,

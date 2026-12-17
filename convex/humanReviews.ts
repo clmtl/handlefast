@@ -12,7 +12,8 @@ import {
 import { cancelAutomaticReply } from "./automaticReplies";
 import { hasShopAccess, requireInboxScope, requireShopMembership } from "./lib/authorization";
 import { activeAutoReply, signSupportReply, supportSignature } from "./lib/automaticReplyPolicy";
-import { categoryValidator, priorityValidator } from "./lib/emailClassificationPolicy";
+import { categoryValidator } from "./lib/emailClassificationPolicy";
+import { currentClassification } from "./lib/emailReceiptValidators";
 import { humanReviewContext } from "./lib/humanReviewContext";
 import {
   blockReason,
@@ -73,7 +74,7 @@ export async function ensureHumanReview(
     updatedAt: now,
   };
   if (review.job && review.job.requestedAt + REVIEW_TIMEOUT > now && !replaceJob) return;
-  // Keep the alert visible while category/importance is prepared; its completion calls us again.
+  // Keep the alert visible while category is prepared; its completion calls us again.
   if (!receipt.classificationJob && (!review.proposal || regenerate)) {
     const token = crypto.randomUUID();
     review = { ...review, reason: context.reason, job: { token, requestedAt: now } };
@@ -399,7 +400,6 @@ export const list = query({
         summary: v.union(v.string(), v.null()),
         pending: v.boolean(),
         category: v.union(categoryValidator, v.null()),
-        priority: v.union(priorityValidator, v.null()),
       }),
     ),
     isDone: v.boolean(),
@@ -426,8 +426,7 @@ export const list = query({
         receivedAt: receipt.receivedAt,
         summary: receipt.humanReview?.proposal?.summary ?? null,
         pending: Boolean(receipt.humanReview?.job || receipt.classificationJob),
-        category: receipt.classification?.category ?? null,
-        priority: receipt.classification?.priority ?? null,
+        category: currentClassification(receipt.classification)?.category ?? null,
       });
     }
     return { page, isDone: result.isDone, continueCursor: result.continueCursor };

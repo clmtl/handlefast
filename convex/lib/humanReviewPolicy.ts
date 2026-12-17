@@ -1,6 +1,6 @@
 import type { Infer } from "convex/values";
 import { v } from "convex/values";
-import type { Classification } from "./emailClassificationPolicy";
+import { type Classification, requiresDecision } from "./emailClassificationPolicy";
 import { normalizeCustomerLocale } from "./shopLanguage";
 
 export const REVIEW_MODEL = "gpt-6-luna";
@@ -33,7 +33,7 @@ export const blockReasons = {
   automatic_unavailable: "La réponse automatique nécessite une vérification humaine.",
   auto_reply_disabled: "La réponse automatique est désactivée pour cette boutique.",
   classification_review: "Le classement nécessite une vérification humaine.",
-  sensitive_request: "L’importance de cet email nécessite une validation humaine.",
+  sensitive_request: "Cette demande nécessite une validation humaine.",
   no_authorized_rule: "Aucune règle n’autorise actuellement une réponse automatique.",
 } as const;
 export const blockReason = v.union(
@@ -51,7 +51,7 @@ export const reviewWarnings = {
   stale_tracking: "Suivi absent, incomplet ou ancien : vérifier l’état réel avant de répondre.",
   truncated_input: "Le contenu est partiel : lire l’email original avant de répondre.",
   attachments_not_read: "Les pièces jointes n’ont pas été analysées.",
-  classification_uncertain: "Catégorie ou importance à vérifier.",
+  classification_uncertain: "Catégorie à vérifier.",
   uncertain_output: "La proposition manque de certitude : préparer une réponse manuellement.",
 } as const;
 export type ReviewWarning = keyof typeof reviewWarnings;
@@ -138,7 +138,7 @@ export function hasAiDraftCandidate(review: typeof humanReviewValidator.type | u
   );
 }
 
-// The enable flag alone is not permission; an explicit category/importance rule is required.
+// The enable flag alone is not permission; an explicit category rule is required.
 export function replyBlockReason(
   enabled: boolean,
   classification?: Classification,
@@ -146,9 +146,8 @@ export function replyBlockReason(
 ): Infer<typeof blockReason> {
   if (!enabled) return "auto_reply_disabled";
   if (!classification || classification.needsReview) return "classification_review";
+  if (requiresDecision(classification.category)) return "sensitive_request";
   if (hasRule) return "automatic_rule";
-  if (classification.priority === "urgent" || classification.priority === "high")
-    return "sensitive_request";
   return "no_authorized_rule";
 }
 
