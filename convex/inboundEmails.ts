@@ -393,7 +393,7 @@ export const ingestFromWorker = internalMutation({
         if (
           ticket &&
           ticket.receivedAt < latest.receivedAt &&
-          // Gmail can import our own acknowledgement before a refund has been issued.
+          // Gmail can import our own acknowledgement while a team action is still pending.
           !(
             ticket.humanReview?.requiresTeamAction &&
             (
@@ -402,7 +402,7 @@ export const ingestFromWorker = internalMutation({
                 .withIndex("by_receiptId", (q) => q.eq("receiptId", ticket._id))
                 .order("desc")
                 .first()
-            )?.returnStep?.action === "accepted"
+            )?.ticketStatusAfterReply === "open"
           ) &&
           (!ticket.humanReview ||
             ticket.humanReview.updatedAt <= latest.receivedAt ||

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { expect, test, vi } from "vitest";
 import type { Id } from "./_generated/dataModel";
 import { flowReview } from "./lib/flowLogistics";
-import { parseProvider, readFlow } from "./lib/flowReader";
+import { parseProvider, readFlow, verifiedFlow } from "./lib/flowReader";
 
 const domain = "example.myshopify.com";
 const input = {
@@ -113,4 +113,87 @@ test("provider failures are not an empty case history or successful tracking", a
         : page([order]),
   );
   expect(result).toMatchObject({ ticketUnavailable: true, trackingUnavailable: true, parcels: [] });
+});
+
+import { caseText, reminderText } from "./lib/incidentModel";
+import { reminderDue } from "./lib/savIncidents";
+
+test("48 business hours exclude weekends and configured holidays", () => {
+  expect(
+    reminderDue(Date.parse("2026-12-18T16:30:00Z"), {
+      timezone: "Europe/Madrid",
+      holidays: ["2026-12-21"],
+    }),
+  ).toBe(Date.parse("2026-12-23T16:30:00Z"));
+});
+test("only mode other, fixed texts, verified order and no reminder on a changed thread", async () => {
+  const writes: unknown[] = [];
+  const thread: { refundId: string; textContent: string }[] = [];
+  const transport: typeof fetch = async (url, options) => {
+    const path = new URL(String(url)).pathname;
+    if (options?.method === "POST") {
+      const payload = JSON.parse(String(options.body));
+      writes.push(payload);
+      if (path.endsWith("/refund")) {
+        thread.push({ refundId: "1234", textContent: payload.initialMessage.textContent });
+        return respond("1234");
+      }
+      if (path.endsWith("/refund/1234/reply")) {
+        thread.push({ refundId: "1234", textContent: payload.textContent });
+        return respond(true);
+      }
+      throw Error("Unexpected POST");
+    }
+    if (path.endsWith("/order/list")) return page([order]);
+    if (path.endsWith("/tracking"))
+      return respond({
+        orderId: order.orderId,
+        items: [
+          {
+            originTrackingNo: "TEST",
+            status: "InTransit",
+            lastEventTimeUtc: "2025-01-03T00:00:00Z",
+            cached: true,
+            cachedAt: new Date().toISOString(),
+          },
+        ],
+      });
+    if (path.endsWith(`/order/${order.orderId}`))
+      return respond({
+        ...order,
+        payStatus: "Paid",
+        processingRefundId: thread.length ? "1234" : null,
+      });
+    if (path.endsWith("/refund/1234/reply/list")) return respond(thread);
+    if (path.endsWith("/refund"))
+      return respond(
+        thread.length
+          ? { id: "1234", orderId: order.orderId, storeId: "123", refundStatus: "Pending" }
+          : null,
+      );
+    throw Error("Unexpected GET");
+  };
+  const initial = await verifiedFlow(config, input, transport);
+  expect(initial?.data.parcels[0].degraded).toBe(false);
+  expect(await initial?.bound.perform({ type: "open", reason: 3 })).toBe("1234");
+  const active = await verifiedFlow(config, input, transport);
+  if (!active) throw Error("Missing");
+  await expect(active.bound.perform({ type: "open", reason: 3 })).rejects.toThrow();
+  const op = { type: "remind", ticketId: "1234", reason: 3 } as const;
+  await expect(active.bound.perform({ ...op, ticketId: "12" })).rejects.toThrow();
+  thread.push({ refundId: "1234", textContent: "On the way." });
+  await expect(active.bound.perform(op)).rejects.toThrow();
+  thread.pop();
+  expect(await active.bound.perform(op)).toBe("1234");
+  expect(await active.bound.hasOnlyInitial(3, true)).toBe(true);
+  await expect(active.bound.perform(op)).rejects.toThrow();
+  expect(writes).toEqual([
+    {
+      orderId: order.orderId,
+      applyReason: 3,
+      refundMode: 2,
+      initialMessage: { textContent: caseText(3) },
+    },
+    { textContent: reminderText },
+  ]);
 });

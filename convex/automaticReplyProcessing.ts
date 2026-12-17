@@ -14,12 +14,26 @@ export const prepare = internalAction({
     if (!input) return null;
     try {
       if (!env.OPENAI_API_KEY) throw new Error("ModelUnavailable");
-      const plan = await planAutomaticReply(ctx, env.OPENAI_API_KEY, input.prompt, input.receiptId);
+      const plan = await planAutomaticReply(
+        ctx,
+        env.OPENAI_API_KEY,
+        input.prompt,
+        input.receiptId,
+        !!input.incidentInput,
+      );
+      const flow =
+        input.incidentInput &&
+        !plan.requiresAction &&
+        plan.intent !== "handoff" &&
+        plan.intent !== "delivered"
+          ? await ctx.runAction(internal.flowpallet.forOrder, { input: input.incidentInput })
+          : undefined;
       const quote =
         input.returnOrder && !plan.requiresAction && plan.intent.startsWith("return_")
           ? await fetchReturnQuote(ctx, input.returnOrder)
           : undefined;
       await ctx.runMutation(internal.automaticReplies.prepared, {
+        flow: flow ?? undefined,
         quote,
         id,
         token: input.token,
@@ -39,6 +53,8 @@ export const send = internalAction({
   args: { id: v.id("automaticReplies") },
   returns: v.null(),
   handler: async (ctx, { id }): Promise<null> => {
+    const incident = await ctx.runQuery(internal.automaticReplies.dueIncident, { id });
+    if (incident && !(await ctx.runAction(internal.flowpallet.dispatch, { id }))) return null;
     const input = await ctx.runMutation(internal.automaticReplies.claimSend, { id });
     if (!input) return null;
     const result: DeliveryResult = input.gmail
@@ -179,5 +195,45 @@ export const checkReturnQuote = internalAction({
       current: quote.updatedAt === sourceUpdatedAt,
       weight: quote.grams > 0,
     };
+  },
+});
+
+export const checkIncidents = internalAction({
+  args: {},
+  returns: v.array(
+    v.object({ intent: v.string(), requiresAction: v.boolean(), confidence: v.number() }),
+  ),
+  handler: async (ctx) => {
+    const key = env.OPENAI_API_KEY;
+    if (!key) throw Error("ModelUnavailable");
+    return Promise.all(
+      [
+        "Bonjour, le suivi de ma commande ne bouge plus depuis huit jours. Pouvez-vous vérifier ?",
+        "Ya ha pasado el plazo de entrega y el paquete sigue en tránsito. ¿Qué ocurre?",
+        "Die Sendungsverfolgung funktioniert nicht. Können Sie mir den Link schicken?",
+        "Mon colis est indiqué livré. J’ai déjà vérifié chez mes voisins et dans ma boîte, il n’y est pas.",
+        "Ha tardado demasiado. Quiero un reembolso.",
+      ].map(async (body, i) => {
+        const { intent, confidence, requiresAction } = await planAutomaticReply(
+          ctx,
+          key,
+          JSON.stringify({
+            incidentEnabled: true,
+            email: { subject: "", body, previous: "" },
+            history: [],
+            classification: {
+              category: i === 0 || i === 2 ? "tracking_issue" : "delivery_issue",
+              needsReview: false,
+            },
+            hasOrder: true,
+            shipmentStatuses: [i === 3 ? "Delivered" : "InTransit"],
+            deadlineExceeded: i === 1,
+          }),
+          `incident-test-${i}`,
+          true,
+        );
+        return { intent, confidence, requiresAction };
+      }),
+    );
   },
 });

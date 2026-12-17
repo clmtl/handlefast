@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { FlowInput, FlowResult } from "./flowLogistics";
+import { caseText, type IncidentReason, reminderText } from "./incidentModel";
 
 const account = z.object({ apiKey: z.string().min(1), apiSecret: z.string().min(1) });
 const id = z
@@ -52,6 +53,7 @@ const tracking = z.object({
         status: label,
         lastEventTimeUtc: label,
         cached: z.boolean().nullish(),
+        cachedAt: label,
         warning: label,
       }),
     )
@@ -81,11 +83,26 @@ export function parseProvider(text: string): unknown {
   });
 }
 
-type Route = "order/list" | `order/${string}/tracking` | `order/${string}/refund`;
+type Route =
+  | `order/${string}`
+  | "order/list"
+  | `order/${string}/tracking`
+  | `order/${string}/refund`;
+type Operation =
+  | { type: "open"; reason: IncidentReason }
+  | { type: "remind"; ticketId: string; reason: IncidentReason };
+type BoundCase = {
+  orderId: string;
+  activeId: string | null;
+  matchesDetail: () => Promise<boolean>;
+  hasOnlyInitial: (reason: IncidentReason, reminded?: boolean) => Promise<boolean>;
+  perform: (operation: Operation) => Promise<string>;
+};
 export async function readFlow(
   raw: string,
   input: FlowInput,
   transport: typeof fetch = fetch,
+  capture?: (bound: BoundCase) => void,
 ): Promise<FlowResult | null> {
   const settings = config.parse(JSON.parse(raw));
   const shop = settings.shops[input.shopId];
@@ -97,7 +114,11 @@ export async function readFlow(
   )
     return null;
   const { apiKey, apiSecret } = settings.accounts[shop.scope];
-  async function get(route: Route, params?: Record<string, string>) {
+  async function request(
+    route: Route | "refund" | `refund/${string}/reply` | `refund/${string}/reply/list`,
+    params?: Record<string, string>,
+    body?: string,
+  ) {
     const url = new URL(`https://app.flowpallet.com/open-api/v1/${route}`);
     if (params) url.search = new URLSearchParams(params).toString();
     const stamp = String(Date.now());
@@ -105,14 +126,21 @@ export async function readFlow(
       .update(apiKey + stamp + apiSecret)
       .digest("hex");
     const res = await transport(url.href, {
-      method: "GET",
+      method: body ? "POST" : "GET",
+      body,
       redirect: "error",
       signal: AbortSignal.timeout(10000),
-      headers: { "X-API-KEY": apiKey, "X-TIMESTAMP": stamp, "X-SIGN": sign },
+      headers: {
+        "X-API-KEY": apiKey,
+        "X-TIMESTAMP": stamp,
+        "X-SIGN": sign,
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
     });
     if (!res.ok) throw Error("ReadUnavailable");
     return envelope.parse(parseProvider(await res.text())).data;
   }
+  const get = (route: Route, params?: Record<string, string>) => request(route, params);
   // Despite its name, thirdOrderId filters on the *prefix* of the displayed order number.
   const list = orders.parse(
     await get("order/list", {
@@ -140,6 +168,12 @@ export async function readFlow(
         ? Date.parse(item.lastEventTimeUtc)
         : NaN;
       const lastScan = Number.isFinite(at) && at > 0 && at <= Date.now() ? at : null;
+      const snapshot = /(Z|[+-]\d\d:\d\d)$/i.test(item.cachedAt) ? Date.parse(item.cachedAt) : NaN;
+      const recent =
+        !!lastScan &&
+        snapshot >= lastScan &&
+        snapshot <= Date.now() &&
+        Date.now() - snapshot <= 6 * 3600000;
       return {
         number: item.originTrackingNo || item.trackingNo,
         localNumber:
@@ -151,14 +185,16 @@ export async function readFlow(
         localCarrier: item.localCarrier,
         status: item.status,
         lastScan,
-        degraded: !!(item.cached || item.warning || !lastScan || !item.status),
+        degraded: !!((item.cached && !recent) || item.warning || !lastScan || !item.status),
       };
     });
   }
+  let activeId: string | null = null;
   async function activeTicket() {
     const t = ticket.parse(await get(`order/${orderId}/refund`));
     if (!t) return null;
     if (t.orderId !== orderId || t.storeId !== shop.storeId) throw Error("TicketMismatch");
+    activeId = t.id;
     const messages = (t.replyList ?? [])
       .filter((r) => r.refundId === t.id && r.textContent?.trim())
       .map((r) => ({ date: r.replyTime, text: r.textContent?.trim().slice(0, 1000) ?? "" }))
@@ -167,6 +203,90 @@ export async function readFlow(
     return { status: t.refundStatus, unread: !!t.unReadReply, messages };
   }
   const [parcels, caseData] = await Promise.allSettled([packages(), activeTicket()]);
+  if (capture && caseData.status === "fulfilled") {
+    const hasOnlyInitial = async (reason: IncidentReason, reminded = false) => {
+      if (!activeId) return false;
+      const replies = z
+        .array(
+          z.object({
+            refundId: id,
+            textContent: z.string().nullish(),
+            card: z.unknown().optional(),
+            video: z.unknown().optional(),
+            imgList: z.array(z.unknown()).nullish(),
+          }),
+        )
+        .parse(await request(`refund/${activeId}/reply/list`));
+      if (!replies.length) throw Error("EmptyThread");
+      const expected = new Set([caseText(reason), ...(reminded ? [reminderText] : [])]);
+      return (
+        replies.every(
+          (r) =>
+            r.refundId === activeId &&
+            !r.card &&
+            !r.video &&
+            !r.imgList?.length &&
+            expected.delete(r.textContent?.trim() ?? ""),
+        ) && expected.size === 0
+      );
+    };
+    const matchesDetail = async () => {
+      const detail = z
+        .object({
+          storeId: id,
+          orderId: id,
+          thirdOrderId: id,
+          thirdOrderNo: z.string(),
+          processStatus: z.string(),
+          payStatus: z.string(),
+          processingRefundId: id.nullish(),
+        })
+        .parse(await get(`order/${orderId}`));
+      return (
+        detail.storeId === shop.storeId &&
+        detail.orderId === orderId &&
+        detail.thirdOrderNo === input.name &&
+        `gid://shopify/Order/${detail.thirdOrderId}` === input.gid &&
+        detail.processStatus === stage &&
+        ["Processing", "Shipped"].includes(stage) &&
+        detail.payStatus.toLowerCase() === "paid" &&
+        (detail.processingRefundId && detail.processingRefundId !== "0"
+          ? detail.processingRefundId
+          : null) === activeId
+      );
+    };
+    capture({
+      matchesDetail,
+      orderId,
+      activeId,
+      hasOnlyInitial,
+      perform: async (op) => {
+        if (!(await matchesDetail())) throw Error("OrderChanged");
+        if (op.type === "open" && !activeId) {
+          const data = await request(
+            "refund",
+            undefined,
+            JSON.stringify({
+              orderId,
+              applyReason: op.reason,
+              refundMode: 2,
+              initialMessage: { textContent: caseText(op.reason) },
+            }),
+          );
+          return id.parse(data);
+        }
+        if (op.type === "remind" && activeId === op.ticketId && (await hasOnlyInitial(op.reason))) {
+          const done = await request(
+            `refund/${activeId}/reply`,
+            undefined,
+            JSON.stringify({ textContent: reminderText }),
+          );
+          if (done === true) return activeId;
+        }
+        throw Error("InquiryNotConfirmed");
+      },
+    });
+  }
   return {
     stage,
     checkedAt: Date.now(),
@@ -176,4 +296,10 @@ export async function readFlow(
     ticket: caseData.status === "fulfilled" ? caseData.value : null,
     ticketUnavailable: caseData.status === "rejected",
   };
+}
+
+export async function verifiedFlow(raw: string, input: FlowInput, transport: typeof fetch = fetch) {
+  const bound: BoundCase[] = [];
+  const data = await readFlow(raw, input, transport, (c) => bound.push(c));
+  return data && bound[0] ? { data, bound: bound[0] } : null;
 }

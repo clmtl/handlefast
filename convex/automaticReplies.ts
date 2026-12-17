@@ -1,7 +1,14 @@
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { env, internalMutation, type MutationCtx, mutation, query } from "./_generated/server";
+import {
+  env,
+  internalMutation,
+  internalQuery,
+  type MutationCtx,
+  mutation,
+  query,
+} from "./_generated/server";
 import { ensureHumanReview } from "./humanReviews";
 import { requireShopMembership } from "./lib/authorization";
 import {
@@ -21,15 +28,19 @@ import {
   validMessageId,
 } from "./lib/automaticReplyPolicy";
 import { emailOrderReferences } from "./lib/commerceModel";
+import { deliveryDeadline } from "./lib/deliveryPolicy";
 import { currentClassification } from "./lib/emailReceiptValidators";
+import { flowInput, flowResult } from "./lib/flowLogistics";
 import { replyTarget, sendClaim } from "./lib/gmailApi";
 import { confirmedChinaDispatch, humanReviewContext } from "./lib/humanReviewContext";
 import { reviewFallback, storedReviewStatus } from "./lib/humanReviewPolicy";
 import { replyAlias } from "./lib/inboundEmailRoutes";
+import { incidentStep } from "./lib/incidentModel";
 import { manualReplyTarget } from "./lib/manualReply";
 import { savLanguage, serviceSignature } from "./lib/savCopy";
 import { containsPrivateOrderLink, hasDirectTrackingLink } from "./lib/savDelivery";
 import { requiresSavApproval } from "./lib/savGate";
+import { decideIncident, flowFingerprint, incidentRisk, reminderDue } from "./lib/savIncidents";
 import { AUTO_REPLY_DELAY, PROCESS_VERSION } from "./lib/savProcess";
 import { renderReturn } from "./lib/savReturnCopy";
 import { decideReturn, returnQuote, returnRisk } from "./lib/savReturns";
@@ -87,6 +98,12 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
       return { blocked: "provider_unavailable" } as const;
   }
   const classification = currentClassification(receipt.classification);
+  const incidentsOn = Boolean(
+    settings?.incidentsActivatedAt &&
+      receipt.receivedAt >= settings.incidentsActivatedAt &&
+      env.FLOWPALLET_SAV &&
+      from.endsWith("@gmail.com"),
+  );
   const isReturn = classification?.category === "return_exchange";
   if (
     isReturn &&
@@ -103,7 +120,9 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     !Number.isFinite(classification.confidence) ||
     (classification.confidence ?? 0) < 0.9 ||
     (classification.confidence ?? 0) > 1 ||
-    (!isReturn && !matchesRule(policy.rules, classification))
+    (!isReturn &&
+      !(incidentsOn && classification.category === "tracking_issue") &&
+      !matchesRule(policy.rules, classification))
   )
     return { blocked: "classification_or_rule" } as const;
   if (receipt.classificationJob) return { blocked: "classification_pending" } as const;
@@ -157,7 +176,33 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     .first();
   if (latest?._id !== message._id) return { blocked: "newer_message" } as const;
   const context = await humanReviewContext(ctx, receipt);
-  if (!isReturn && context.deadlineExceeded) {
+  const selected = context.cached?.selected;
+  const active = context.cached?.shipments.filter((s) => s.active) ?? [];
+  const primary = active[0];
+  const overduePrep =
+    selected &&
+    context.preparingOrder &&
+    Date.now() >
+      deliveryDeadline(selected.placedAt, {
+        calendar: "business",
+        maxDays: 3,
+        holidays: context.holidays,
+        timezone: context.timezone,
+      });
+  const noMovement = primary?.eventAt && Date.now() - primary.eventAt >= 5 * 86400000;
+  const incident =
+    incidentsOn &&
+    Boolean(
+      classification.category === "delivery_issue" ||
+        classification.category === "tracking_issue" ||
+        (classification.category === "order_status" &&
+          (context.deadlineExceeded ||
+            overduePrep ||
+            noMovement ||
+            primary?.status === "Exception" ||
+            primary?.status === "DeliveryFailure")),
+    );
+  if (!isReturn && !incident && context.deadlineExceeded) {
     if (["order_status", "order_confirmation"].includes(classification.category))
       await ctx.db.patch(receipt._id, {
         classification: {
@@ -190,6 +235,29 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
       /(?:\n>|-----|On .+ wrote:|Le .+ écrit\s?:|El .+ escribió:|Am .+ schrieb|Op .+ schreef|Il .+ ha scritto|Em .+ escreveu)/i,
     )[0]
     .trim();
+  if (incident) {
+    if (
+      !selected ||
+      !context.cached?.identityMatches ||
+      context.cached.mode !== "automatic" ||
+      active.length > 1 ||
+      !trackingUpdateShop(context.cached.domain) ||
+      !context.orderSyncedAt ||
+      !original ||
+      incidentRisk(`${original} ${message.subject ?? ""}`) ||
+      !(await gmailConnection(ctx, receipt.shopId))
+    )
+      return { blocked: "human_required" } as const;
+    context.automaticPrompt = JSON.stringify({
+      ...JSON.parse(context.automaticPrompt),
+      incidentEnabled: true,
+    });
+    context.contextKey = JSON.stringify([
+      context.contextKey,
+      settings?.incidentsActivatedAt,
+      context.holidays,
+    ]);
+  }
   if (isReturn && returnRisk(`${original} ${message.subject ?? ""}`))
     return { blocked: "human_required" } as const;
   const order = context.cached?.selected;
@@ -283,6 +351,7 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     classification,
     context,
     isReturn,
+    incident,
     previous,
     original,
   };
@@ -557,6 +626,7 @@ export const claimPreparation = internalMutation({
     v.object({
       token: v.string(),
       receiptId: v.id("emailReceipts"),
+      incidentInput: v.optional(flowInput),
       returnOrder: v.optional(
         v.object({
           connectionId: v.id("shopifyConnections"),
@@ -596,6 +666,15 @@ export const claimPreparation = internalMutation({
     });
     const selected = info.context.cached?.selected;
     return {
+      incidentInput:
+        info.incident && selected && info.context.cached
+          ? {
+              shopId: selected.shopId,
+              domain: info.context.cached.domain,
+              gid: selected.gid,
+              name: selected.name,
+            }
+          : undefined,
       returnOrder:
         info.isReturn && selected
           ? {
@@ -620,10 +699,11 @@ export const prepared = internalMutation({
     token: v.string(),
     contextKey: v.string(),
     plan: planValidator,
+    flow: v.optional(flowResult),
     quote: v.optional(returnQuote),
   },
   returns: v.null(),
-  handler: async (ctx, { id, token, contextKey, plan, quote }) => {
+  handler: async (ctx, { id, token, contextKey, plan, quote, flow }) => {
     const row = await ctx.db.get(id);
     if (row?.status !== "generating" || row.token !== token) return null;
     const receipt = await ctx.db.get(row.receiptId);
@@ -682,7 +762,7 @@ export const prepared = internalMutation({
       cached.mode === "manual" ||
       refs.length > 1 ||
       (!order && (cached.limited || cached.candidates.length > 1)) ||
-      (reported && reported !== shipment?.number.toUpperCase()) ||
+      (!info.incident && reported && reported !== shipment?.number.toUpperCase()) ||
       (order &&
         !preparing &&
         (shipments.length !== 1 ||
@@ -726,49 +806,103 @@ export const prepared = internalMutation({
             body: info.original,
           })
         : null;
-    const text = info.isReturn
-      ? decision
-        ? signSupportReply(
-            renderReturn(
-              language,
-              decision,
-              env.SAV_RETURN_CHINA,
-              firstName &&
-                order?.recipientName?.toLowerCase().split(" ").includes(firstName.toLowerCase())
-                ? firstName
-                : undefined,
-            ) ?? "",
-            serviceSignature(info.shop, language),
+    const isDeliveredFirst =
+      info.incident &&
+      plan.intent === "delivered" &&
+      info.context.firstContact &&
+      !info.context.deadlineExceeded;
+    const priorIncident = info.incident
+      ? await ctx.db
+          .query("automaticReplies")
+          .withIndex("by_conversationId_and_status", (q) =>
+            q.eq("conversationId", row.conversationId).eq("status", "sent"),
           )
-        : null
-      : renderAutomaticReply(
-          plan,
-          language,
-          info.classification.category,
-          {
-            orderName: order?.name,
-            trackingUrls,
-            statuses: shipments.map((shipment) => shipment.status),
-            preparing,
-            missingOrder: !order,
-            hasReference: refs.length > 0,
-            hasEmail: /\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/i.test(original),
-            firstContact: info.context.firstContact,
+          .order("desc")
+          .first()
+      : null;
+    const delivery =
+      info.incident &&
+      !isDeliveredFirst &&
+      order &&
+      flow &&
+      !explicitChina &&
+      plan.requiresAction === false &&
+      plan.confidence >= 0.95 &&
+      plan.confidence <= 1 &&
+      (!plan.originQuestion || plan.originQuestion === "none")
+        ? decideIncident({
+            order,
+            shipment,
+            flow,
+            previousScan:
+              priorIncident?.incident?.input.gid === order.gid
+                ? priorIncident.incident.lastScan
+                : undefined,
+            domain: cached.domain,
+            calendar: { holidays: info.context.holidays, timezone: info.context.timezone },
+            language,
+            intent:
+              plan.intent === "status" && info.classification.category === "order_status"
+                ? "incident"
+                : plan.intent,
             firstName:
               firstName &&
-              order?.recipientName?.toLowerCase().split(" ").includes(firstName.toLowerCase())
+              order.recipientName?.toLowerCase().split(" ").includes(firstName.toLowerCase())
                 ? firstName
                 : undefined,
-            explicitChina,
-            confirmedOrigin,
-            domain: cached.domain,
-            number: shipment?.number,
-            local: Boolean(shipment?.milestones?.localCourier),
-            deliveredAt: shipment?.milestones?.delivered ?? shipment?.eventAt,
-            timezone: info.context.timezone,
-          },
-          serviceSignature(info.shop, language),
-        );
+            reported,
+            now: Date.now(),
+            policy: !!plan.mentionPolicy,
+          })
+        : null;
+    const text =
+      info.incident && !isDeliveredFirst
+        ? delivery
+          ? signSupportReply(delivery.text, serviceSignature(info.shop, language))
+          : null
+        : info.isReturn
+          ? decision
+            ? signSupportReply(
+                renderReturn(
+                  language,
+                  decision,
+                  env.SAV_RETURN_CHINA,
+                  firstName &&
+                    order?.recipientName?.toLowerCase().split(" ").includes(firstName.toLowerCase())
+                    ? firstName
+                    : undefined,
+                ) ?? "",
+                serviceSignature(info.shop, language),
+              )
+            : null
+          : renderAutomaticReply(
+              plan,
+              language,
+              info.classification.category,
+              {
+                orderName: order?.name,
+                trackingUrls,
+                statuses: shipments.map((shipment) => shipment.status),
+                preparing,
+                missingOrder: !order,
+                hasReference: refs.length > 0,
+                hasEmail: /\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/i.test(original),
+                firstContact: info.context.firstContact,
+                firstName:
+                  firstName &&
+                  order?.recipientName?.toLowerCase().split(" ").includes(firstName.toLowerCase())
+                    ? firstName
+                    : undefined,
+                explicitChina,
+                confirmedOrigin,
+                domain: cached.domain,
+                number: shipment?.number,
+                local: Boolean(shipment?.milestones?.localCourier),
+                deliveredAt: shipment?.milestones?.delivered ?? shipment?.eventAt,
+                timezone: info.context.timezone,
+              },
+              serviceSignature(info.shop, language),
+            );
     if (!text || hasDirectTrackingLink(text)) {
       await stop(ctx, row, "human_required");
       return null;
@@ -803,6 +937,7 @@ export const prepared = internalMutation({
     const scheduledAt = Math.max(Date.now(), receipt.receivedAt + AUTO_REPLY_DELAY);
     await ctx.db.patch(id, {
       status: "ready",
+      incident: delivery?.step,
       returnStep: decision?.step,
       plan,
       payload,
@@ -889,6 +1024,12 @@ export const claimSend = internalMutation({
       if (
         info.blocked !== null ||
         info.isReturn !== Boolean(row.returnStep) ||
+        (row.incident &&
+          (!info.incident ||
+            !connection ||
+            !row.incident.verifiedAt ||
+            Date.now() - row.incident.verifiedAt > 60000)) ||
+        (info.incident && !row.incident && row.plan?.intent !== "delivered") ||
         (info.isReturn && !connection) ||
         info.context.contextKey !== row.contextKey ||
         info.from !== row.payload.from ||
@@ -930,13 +1071,14 @@ export const sent = internalMutation({
     if (row.token !== token) return null;
     if (row.gmailConnectionId && (await ctx.db.get(row.gmailConnectionId)))
       await ctx.db.patch(row.gmailConnectionId, { sendProblem: undefined });
+    const inquiry = Boolean(row.incident?.reason);
     const accepted = row.returnStep?.action === "accepted" ? row.returnStep : null;
     await ctx.db.patch(id, {
       gmailThreadId,
       status: "sent",
       providerId,
       sentAt: Date.now(),
-      ticketStatusAfterReply: accepted ? "open" : "waiting_customer",
+      ticketStatusAfterReply: accepted || inquiry ? "open" : "waiting_customer",
       token: undefined,
       reason: undefined,
     });
@@ -975,6 +1117,12 @@ export const sent = internalMutation({
             },
           },
         });
+      } else if (inquiry) {
+        await flagInquiry(
+          ctx,
+          receipt,
+          "Demande de vérification envoyée à l’équipe logistique. Relance automatique prévue en l’absence de réponse ou de mouvement.",
+        );
       } else await markTicketAnswered(ctx, receipt, row.approvedBy);
     }
     const conversation = await ctx.db.get(row.conversationId);
@@ -983,7 +1131,7 @@ export const sent = internalMutation({
       (!conversation.ticketReceiptId || conversation.ticketReceiptId === row.receiptId)
     ) {
       await ctx.db.patch(conversation._id, {
-        status: accepted ? "open" : "pending",
+        status: accepted || inquiry ? "open" : "pending",
         updatedAt: Date.now(),
       });
     }
@@ -1057,5 +1205,182 @@ export const recover = internalMutation({
       }
     }
     return null;
+  },
+});
+
+// A supplier investigation is deliberately kept in the team's queue after the acknowledgement.
+export async function flagInquiry(
+  ctx: MutationCtx,
+  receipt: Doc<"emailReceipts">,
+  summary: string,
+) {
+  if (
+    receipt.expiresAt <= Date.now() ||
+    receipt.humanReview?.updatedBy ||
+    receipt.humanReview?.editedDraft !== undefined ||
+    receipt.humanReview?.status === "resolved"
+  )
+    return;
+  const now = Date.now();
+  await ctx.db.patch(receipt._id, {
+    humanReview: {
+      status: "open",
+      reason: "sensitive_request",
+      requiresTeamAction: true,
+      createdAt: receipt.humanReview?.createdAt ?? now,
+      updatedAt: now,
+      contextKey: (await humanReviewContext(ctx, receipt)).contextKey,
+      proposal: {
+        ...reviewFallback(summary),
+        solution:
+          "Consulter le dossier Flowpallet dans Commande et suivi. Vérifier la dernière réponse logistique avant de recontacter le client. Aucun remboursement ni renvoi automatique.",
+        missingInformation: [],
+      },
+    },
+  });
+}
+
+export const dueIncident = internalQuery({
+  args: { id: v.id("automaticReplies") },
+  returns: v.union(v.null(), incidentStep),
+  handler: async (ctx, { id }) => {
+    const row = await ctx.db.get(id);
+    return row?.incident &&
+      ["ready", "retrying"].includes(row.status) &&
+      row.nextAttemptAt <= Date.now()
+      ? row.incident
+      : null;
+  },
+});
+
+// Revalidate after the 15 minute intervention window. Claim a single durable supplier write
+// keyed by shop + order, even if the customer used two email threads or a worker was retried.
+export const reserveIncident = internalMutation({
+  args: {
+    id: v.id("automaticReplies"),
+    flow: v.union(flowResult, v.null()),
+    activeId: v.union(v.string(), v.null()),
+  },
+  returns: v.union(v.null(), v.object({ open: v.optional(v.id("supplierCases")) })),
+  handler: async (ctx, { id, flow, activeId }) => {
+    const row = await ctx.db.get(id);
+    const step = row?.incident,
+      now = Date.now();
+    if (
+      !row ||
+      !step ||
+      row.approvedBy ||
+      !["ready", "retrying"].includes(row.status) ||
+      row.nextAttemptAt > now
+    )
+      return null;
+    const receipt = await ctx.db.get(row.receiptId);
+    if (!receipt) return null;
+    const info = await inspect(ctx, receipt, row.revision);
+    if (
+      info.blocked !== null ||
+      !info.incident ||
+      info.context.contextKey !== row.contextKey ||
+      info.context.cached?.selected?.gid !== step.input.gid ||
+      info.context.cached?.domain !== step.input.domain ||
+      step.input.shopId !== row.shopId ||
+      row.processVersion !== PROCESS_VERSION ||
+      row.expiresAt <= now ||
+      now < receipt.receivedAt + AUTO_REPLY_DELAY ||
+      row.attempts >= 3 ||
+      row.plan?.requiresAction !== false ||
+      !row.payload ||
+      hasDirectTrackingLink(row.payload.text) ||
+      hasDirectTrackingLink(row.payload.subject) ||
+      info.message.conversationId !== row.conversationId ||
+      info.sender !== row.payload?.to[0] ||
+      info.from !== row.payload?.from
+    ) {
+      await stop(ctx, row, info.blocked ?? "context_or_deadline_changed");
+      return null;
+    }
+    const current = await ctx.db
+      .query("supplierCases")
+      .withIndex("by_shopId_and_gid", (q) => q.eq("shopId", row.shopId).eq("gid", step.input.gid))
+      .unique();
+    if (current?.state === "opening" && current.replyId === row._id) return null;
+    if (
+      !flow ||
+      flow.ticketUnavailable ||
+      flow.trackingUnavailable ||
+      flow.checkedAt > now ||
+      now - flow.checkedAt > 60000 ||
+      flowFingerprint(flow) !== step.fingerprint ||
+      ((!!activeId || !!flow.ticket || current) &&
+        !(
+          step.reason &&
+          current?.state === "open" &&
+          current.replyId === id &&
+          current.ticketId === activeId &&
+          !!flow.ticket
+        ))
+    ) {
+      await stop(ctx, row, "incident_changed");
+      return null;
+    }
+    if (step.reason && !current) {
+      const open = await ctx.db.insert("supplierCases", {
+        shopId: row.shopId,
+        gid: step.input.gid,
+        input: step.input,
+        fingerprint: step.fingerprint,
+        replyId: id,
+        reason: step.reason,
+        state: "opening",
+        nextCheck: now + 120000,
+        note: "Ouverture en cours",
+      });
+      return { open };
+    }
+    await ctx.db.patch(id, { incident: { ...step, verifiedAt: now } });
+    return {};
+  },
+});
+
+export const finishInquiry = internalMutation({
+  args: { caseId: v.id("supplierCases"), ticketId: v.union(v.null(), v.string()) },
+  returns: v.boolean(),
+  handler: async (ctx, { caseId, ticketId }) => {
+    const item = await ctx.db.get(caseId);
+    if (item?.state !== "opening") return false;
+    const row = await ctx.db.get(item.replyId),
+      now = Date.now();
+    const receipt = row && (await ctx.db.get(row.receiptId));
+    const calendar = await ctx.db
+      .query("deliveryPolicies")
+      .withIndex("by_shopId", (q) => q.eq("shopId", item.shopId))
+      .unique();
+    const eligible =
+      !!ticketId && row?.status === "ready" && !!row.incident && !!receipt && row.expiresAt > now;
+    const note = eligible
+      ? "Demande de vérification ouverte."
+      : ticketId
+        ? "Dossier ouvert après une reprise manuelle. Vérifier avant toute réponse."
+        : "Ouverture Flowpallet non confirmée. Vérifier le dossier avant toute nouvelle demande.";
+    await ctx.db.patch(caseId, {
+      ticketId: ticketId ?? undefined,
+      state: eligible ? "open" : "review",
+      note,
+      openedAt: ticketId ? now : undefined,
+      nextCheck: eligible ? now + 3600000 : undefined,
+      remindAt: eligible
+        ? reminderDue(now, {
+            timezone: calendar?.timezone ?? "Europe/Paris",
+            holidays: calendar?.holidays ?? [],
+          })
+        : undefined,
+    });
+    if (!eligible || !row?.incident) {
+      if (row?.status === "ready") await stop(ctx, row, "supplier_unconfirmed");
+      if (receipt) await flagInquiry(ctx, receipt, note);
+      return false;
+    }
+    await ctx.db.patch(row._id, { incident: { ...row.incident, verifiedAt: now } });
+    return true;
   },
 });
