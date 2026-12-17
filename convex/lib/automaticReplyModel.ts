@@ -4,6 +4,7 @@ import { z } from "zod";
 import { components } from "../_generated/api";
 import type { ActionCtx } from "../_generated/server";
 import { AUTO_REPLY_MODEL, plannerInstructions } from "./automaticReplyPolicy";
+import { deadlinePrompt } from "./deadlinePolicy";
 import { incidentPrompt } from "./incidentModel";
 
 export async function planAutomaticReply(
@@ -110,4 +111,47 @@ export async function planChange(ctx: ActionCtx, key: string, prompt: string, re
     },
   );
   return object;
+}
+
+export async function planDeadline(ctx: ActionCtx, key: string, prompt: string, receiptId: string) {
+  const agent = new Agent(components.agent, {
+    name: "SAV 05",
+    instructions: deadlinePrompt,
+    languageModel: createOpenAI({ apiKey: key }).responses(AUTO_REPLY_MODEL),
+  });
+  const result = await agent.generateObject(
+    ctx,
+    { userId: receiptId },
+    {
+      prompt,
+      schema: z.object({
+        intent: z.enum(["before_order", "deadline", "conditional_cancel", "handoff"]),
+        datePhrase: z.string().max(80),
+        exclusive: z.boolean(),
+
+        requiresAction: z.boolean(),
+        confidence: z.number().min(0).max(1),
+        customerLocale: z.string().max(64).nullable(),
+      }),
+      maxOutputTokens: 1024,
+      maxRetries: 0,
+      abortSignal: AbortSignal.timeout(30_000),
+      providerOptions: {
+        openai: {
+          forceReasoning: true,
+          reasoningEffort: "low",
+          store: false,
+          serviceTier: "default",
+        },
+      },
+    },
+    {
+      storageOptions: { saveMessages: "none" },
+      contextOptions: {
+        recentMessages: 0,
+        searchOptions: { limit: 0, textSearch: false, vectorSearch: false },
+      },
+    },
+  );
+  return result.object;
 }

@@ -395,3 +395,121 @@ test("04: address outcome requires exact match including all other lines and rec
   shipping = { ...shipping, consignee: before.shipping.consignee };
   expect(await verified.bound.applied(meta)).toBe(true);
 });
+
+import { cancelText, impossibleText } from "./lib/incidentModel";
+
+test("05: exact dated acknowledgement by another role is required, no financial request", async () => {
+  const urgent = {
+    conditional: true,
+    by: "2027-01-19",
+    lines: spec.items,
+    updated: Date.now(),
+    cutoff: Date.now() + 86400000,
+  };
+  const writes: Record<string, unknown>[] = [];
+  const thread: {
+    replyRole: number;
+    replyUserId: number;
+    refundId: string;
+    textContent: string;
+  }[] = [];
+  const transport = async (url: RequestInfo | URL, options?: RequestInit) => {
+    const u = String(url);
+    if (options?.method === "POST") {
+      const payload = JSON.parse(String(options.body));
+      writes.push(payload);
+      thread.push({
+        replyRole: 1,
+        replyUserId: 10,
+        refundId: "432",
+        textContent: payload.initialMessage?.textContent ?? payload.textContent,
+      });
+      return respond(u.endsWith("/refund") ? "432" : true);
+    }
+    if (u.includes("order/list")) return page([before]);
+    if (u.endsWith("/refund"))
+      return respond(
+        thread.length
+          ? {
+              id: "432",
+              storeId: "123",
+              orderId: before.orderId,
+              refundStatus: "Pending",
+              unReadReply: true,
+            }
+          : null,
+      );
+    if (u.endsWith("/reply/list")) return respond(thread);
+    return respond({ ...before, processingRefundId: thread.length ? "432" : null });
+  };
+  const first = await verifiedFlow(config, input, transport);
+  const hash = await first?.bound.conditionalState(urgent);
+  if (!first || !hash) throw Error("unverified");
+  await first.bound.perform({ type: "open", reason: 7, urgent, before: hash });
+  expect(writes[0]).toEqual({
+    orderId: before.orderId,
+    refundMode: 2,
+    applyReason: 7,
+    initialMessage: { textContent: caseText(7, urgent) },
+  });
+  const active = await verifiedFlow(config, input, transport);
+  if (!active) throw Error("unverified");
+  expect(await active.bound.hasOnlyInitial(7, false, urgent)).toBe(true);
+  expect(await active.bound.hasOnlyInitial(7)).toBe(false);
+  const cancel = () => active.bound.cancelVerified(7, urgent, false, hash);
+  expect(await cancel()).toBe(false);
+  const response = {
+    replyRole: 2,
+    replyUserId: 20,
+    refundId: "432",
+    textContent: "Probably impossible, not guaranteed",
+  };
+  thread.push(response);
+  expect(await cancel()).toBe(false);
+  response.textContent = impossibleText({ ...urgent, by: "2027-01-18" });
+  expect(await cancel()).toBe(false);
+  response.textContent = impossibleText(urgent);
+  response.replyRole = 1;
+  expect(await cancel()).toBe(false);
+  response.replyRole = 2;
+  expect(await active.bound.cancelVerified(7, urgent, false, "changed")).toBe(false);
+  expect(await cancel()).toBe(true);
+  expect(await cancel()).toBe(false);
+  expect(writes.slice(1)).toEqual([{ textContent: cancelText }]);
+});
+test("05: carrier ETA is accepted only for the same shipment", async () => {
+  const stamp = new Date(Date.now() - 60000).toISOString();
+  let number = "TEST";
+  const v = await verifiedFlow(config, input, async (u) => {
+    const url = String(u);
+    if (url.includes("order/list")) return page([order]);
+    if (url.endsWith("refund")) return respond(null);
+    if (url.endsWith("tracking"))
+      return respond({
+        orderId: order.orderId,
+        items: [{ originTrackingNo: "TEST", status: "InTransit", lastEventTimeUtc: stamp }],
+      });
+    if (url.includes("/shipments?"))
+      return respond({
+        items: [
+          {
+            storeUrl: domain,
+            order: {
+              flowpalletOrderId: order.orderId,
+              thirdOrderId: order.thirdOrderId,
+              thirdOrderNo: order.thirdOrderNo,
+            },
+            shipment: {
+              trackingNumbers: [{ number }],
+              tracking: { updatedAt: stamp, status: "InTransit" },
+              expectedDeliveryDate: "2027-02-02",
+            },
+          },
+        ],
+      });
+    throw Error("unexpected");
+  });
+  expect(await v?.bound.expected()).toBe("2027-02-02");
+  number = "REPLACED";
+  expect(await v?.bound.expected()).toBeUndefined();
+});

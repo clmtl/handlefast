@@ -2194,3 +2194,250 @@ test.each([
   const { reply } = await requestFixture(text, undefined, intent);
   expect(reply.change).toBeUndefined();
 });
+
+async function deadlineFixture(
+  mode:
+    | "pre"
+    | "prep"
+    | "late"
+    | "condition"
+    | "transit"
+    | "local"
+    | "today"
+    | "eta"
+    | "threat"
+    | "negated"
+    | "spoof"
+    | "old",
+) {
+  vi.setSystemTime(Date.UTC(2027, 0, 29, 18));
+  const pre = mode === "pre",
+    shipped = ["transit", "local", "today", "eta"].includes(mode),
+    conditional = ["condition", "transit", "spoof", "negated"].includes(mode);
+  const text = pre
+    ? "Si je commande aujourd’hui, arrivera-t-elle avant le 24 février ?"
+    : conditional
+      ? "Si je ne peux pas recevoir ma commande avant jeudi, " +
+        (mode === "negated"
+          ? "je ne souhaite pas annuler."
+          : "je préfère l’annuler et être remboursé.")
+      : "J’ai besoin de ma commande avant jeudi." +
+        (mode === "threat" ? " Je vais saisir la DGCCRF." : "");
+  const f = await fixture({
+    text,
+    headers: [
+      {
+        name: "authentication-results",
+        value: mode === "spoof" ? "" : "mx.google.com; dmarc=pass header.from=example.com",
+      },
+    ],
+  });
+  googleMock();
+  const gmail = await link(f);
+  const o = pre ? null : await seedOrder(f);
+  vi.stubEnv("REQUIRE_EMAIL_APPROVAL", "true");
+  vi.stubEnv("SAV_GMAIL_PROCESS_VERSION", String(PROCESS_VERSION));
+  vi.stubEnv("FLOWPALLET_SAV", "test");
+  const now = Date.now(),
+    status = mode === "today" ? "OutForDelivery" : "InTransit";
+  await f.t.run(async (ctx) => {
+    const settings = await ctx.db.query("shopSettings").first();
+    if (!settings) throw Error("missing");
+    await ctx.db.patch(settings._id, {
+      incidentsActivatedAt: now - 1,
+      changesActivatedAt: now - 1,
+      deadlinesActivatedAt: mode === "old" ? now + 1 : now - 1,
+    });
+    await ctx.db.patch(gmail._id, { lastSync: now, scanSince: undefined });
+    await ctx.db.patch(f.connectionId, { domain: "8vvazz-uj.myshopify.com", syncedAt: now });
+    await ctx.db.patch(f.receiptId, {
+      expiresAt: now + 30 * day,
+      triage: {
+        bucket: "sav",
+        reason: pre ? "presales" : "post_purchase",
+        source: "ai",
+        version: 1,
+      },
+      classification: {
+        ...classification,
+        category: pre ? "presales" : conditional ? "cancellation" : "delivery_deadline",
+        version: 2,
+      },
+    });
+    if (o) {
+      await ctx.db.patch(o.orderId, {
+        fulfillmentStatus: shipped ? "FULFILLED" : "UNFULFILLED",
+        placedAt: now - (mode === "late" ? 9 : 1) * day,
+      });
+      await ctx.db.patch(o.shipmentId, {
+        active: shipped,
+        eventAt: now,
+        status,
+        milestones: mode === "local" ? { localCourier: now } : undefined,
+      });
+    }
+  });
+  const id = (await requireRow(f))._id;
+  const claim = await f.t.mutation(internal.automaticReplies.claimPreparation, { id });
+  const flow = {
+    stage: shipped ? "Shipped" : "Processing",
+    checkedAt: now,
+    parcels: shipped
+      ? [
+          {
+            number: "SYNTHETIC-NEVER-REGISTER",
+            status,
+            lastScan: now,
+            localNumber: "",
+            carrier: "",
+            localCarrier: "",
+            degraded: false,
+            expected: mode === "eta" ? "2027-02-02" : undefined,
+          },
+        ]
+      : [],
+    trackingUnavailable: false,
+    ticketUnavailable: false,
+    ticket: null,
+  };
+  if (mode !== "old") {
+    if (!claim?.deadline) throw Error(`No 05: ${(await requireRow(f)).reason}`);
+    await f.t.mutation(internal.automaticReplies.prepared, {
+      id,
+      token: claim.token,
+      contextKey: claim.contextKey,
+      flow: pre ? undefined : flow,
+      plan: {
+        ...plan,
+        intent: pre ? "before_order" : conditional ? "conditional_cancel" : "deadline",
+        datePhrase: pre ? "avant le 24 février" : "avant jeudi",
+        exclusive: true,
+        customerLocale: "fr",
+      },
+    });
+  }
+  const reply = await requireRow(f);
+  const advance = async (ms: number) => {
+    vi.setSystemTime(now + ms);
+    await f.t.run((ctx) => ctx.db.patch(gmail._id, { lastSync: Date.now() }));
+  };
+  const reserve = () =>
+    f.t.mutation(internal.automaticReplies.reserveIncident, {
+      id,
+      flow: { ...flow, checkedAt: Date.now() },
+      activeId: null,
+      before: conditional ? "orderhash" : undefined,
+    });
+  return { f, id, now, reply, advance, reserve };
+}
+test.each(["old", "spoof", "negated", "threat"] as const)("05: stop %s", async (mode) => {
+  const { reply } = await deadlineFixture(mode);
+  expect(reply.status).toBe("cancelled");
+  expect(reply.incident).toBeUndefined();
+});
+test.each([
+  ["pre", "devriez"],
+  ["prep", "préparation"],
+  ["local", "votre pays"],
+  ["today", "livraison"],
+  ["eta", "2 février"],
+  ["transit", "retour"],
+] as const)("05: %s waits 15 minutes without supplier write", async (mode, word) => {
+  const { f, id, reply, advance, reserve } = await deadlineFixture(mode);
+  expect([reply.status, reply.reason]).toEqual(["ready", undefined]);
+  expect(reply.payload?.text).toContain(word);
+  expect(reply.payload?.text).not.toMatch(/17track|Flowpallet|fournisseur/i);
+  expect(reply.incident?.reason).toBeUndefined();
+  await advance(899999);
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id })).toBeNull();
+  await advance(900000);
+  if (mode !== "pre") expect(await reserve()).toEqual({});
+  expect((await f.t.mutation(internal.automaticReplies.claimSend, { id }))?.gmail).toBeDefined();
+});
+async function openedDeadline(mode: "late" | "condition") {
+  const data = await deadlineFixture(mode);
+  const { f, id, reply, advance, reserve } = data;
+  expect([reply.status, reply.reason]).toEqual(["ready", undefined]);
+  expect(reply.incident?.urgent?.conditional).toBe(mode === "condition");
+  expect(await reserve()).toBeNull();
+  await advance(900000);
+  const caseId = (await reserve())?.open;
+  if (!caseId) throw Error(`missing case: ${(await requireRow(f)).reason}`);
+  expect(await reserve()).toBeNull();
+  expect(
+    await f.t.mutation(internal.automaticReplies.finishInquiry, { caseId, ticketId: "123" }),
+  ).toBe(true);
+  const send = await f.t.mutation(internal.automaticReplies.claimSend, { id });
+  if (!send?.gmail) throw Error("no gmail");
+  await f.t.mutation(internal.automaticReplies.sent, {
+    id,
+    token: send.token,
+    providerId: "1",
+    gmailThreadId: "thread",
+  });
+  const check = (result: "quiet" | "answered" | "impossible") =>
+    f.t.mutation(internal.supplierInquiries.checked, { caseId, result, ticketId: "123" });
+  return { ...data, caseId, check };
+}
+test("05: one reminder after 6 hours even on Saturday and no cancellation for a simple inquiry", async () => {
+  const { f, now, advance, caseId, check } = await openedDeadline("late");
+  expect(await check("impossible")).toBe(false);
+  const ms = 900000 + 6 * 3600000;
+  expect((await f.t.run((ctx) => ctx.db.get(caseId)))?.remindAt).toBe(now + ms);
+  await advance(ms - 1);
+  expect(await check("quiet")).toBe(false);
+  await advance(ms);
+  expect(await check("quiet")).toBe(true);
+  await f.t.mutation(internal.supplierInquiries.reminded, { caseId, ok: true });
+  expect(await check("quiet")).toBe(false);
+});
+test("05: definite impossibility hands a single cancellation over to 04 and still requires a human refund", async () => {
+  const { f, id, caseId, check } = await openedDeadline("condition");
+  expect(await check("quiet")).toBe(false);
+  expect(await check("impossible")).toBe(true);
+  expect(await check("impossible")).toBe(false);
+  await f.t.mutation(internal.supplierInquiries.cancellationRequested, { caseId, ok: true });
+  expect((await requireRow(f)).change?.kind).toBe("cancel");
+  expect((await receipt(f))?.humanReview?.requiresTeamAction).toBe(true);
+  expect(
+    await f.t.query(internal.automaticReplies.changeSource, { id, refunded: true }),
+  ).toBeNull();
+  expect(await check("impossible")).toBe(false);
+});
+test("05: a human draft prevents supplier cancellation", async () => {
+  const { f, check } = await openedDeadline("condition");
+  const review = (await receipt(f))?.humanReview;
+  if (!review) throw Error("review");
+  await f.t.run((ctx) =>
+    ctx.db.patch(f.receiptId, { humanReview: { ...review, editedDraft: "Team" } }),
+  );
+  expect(await check("impossible")).toBe(false);
+});
+
+test("05: a changed tracking status during the delay suppresses the outgoing message", async () => {
+  const { f, id, advance } = await deadlineFixture("prep");
+  await advance(900000);
+  expect(
+    await f.t.mutation(internal.automaticReplies.reserveIncident, {
+      id,
+      flow: {
+        stage: "Shipped",
+        checkedAt: Date.now(),
+        parcels: [],
+        trackingUnavailable: false,
+        ticketUnavailable: false,
+        ticket: null,
+      },
+      activeId: null,
+    }),
+  ).toBeNull();
+  expect((await requireRow(f)).status).toBe("cancelled");
+});
+test("05: uncertainty after a conditional write never causes a retry", async () => {
+  const { f, caseId, check } = await openedDeadline("condition");
+  expect(await check("impossible")).toBe(true);
+  await f.t.mutation(internal.supplierInquiries.cancellationRequested, { caseId, ok: false });
+  expect(await check("impossible")).toBe(false);
+  expect((await f.t.run((ctx) => ctx.db.get(caseId)))?.state).toBe("review");
+  expect((await requireRow(f)).change).toBeUndefined();
+});

@@ -148,7 +148,7 @@ export function gmailMime(payload: EmailPayload) {
   return base64(lines.join("\r\n")).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
-async function currentThread(access: string, target: Target, payload: EmailPayload) {
+export async function currentThread(access: string, target: Target, payload: EmailPayload) {
   let threadId = target.threadId;
   const parent = payload.headers["In-Reply-To"];
   if (!threadId && validMessageId(parent)) {
