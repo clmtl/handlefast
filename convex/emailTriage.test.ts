@@ -129,6 +129,88 @@ async function fixture(bucket: "sav" | "review" | "other" = "review") {
 }
 
 describe("SAV triage", () => {
+  test("automation counts live mail once, separates reviews from ticket actions and checks access", async () => {
+    const f = await fixture("sav");
+    const { client, organizationId, shopId, profileId } = f.workspace;
+    if (f.result.status !== "received" || !f.result.conversationId)
+      throw new Error("Missing ticket");
+    const conversationId = f.result.conversationId;
+    const now = Date.now();
+    const args = {
+      organizationId,
+      from: now - 60000,
+      paginationOpts: { cursor: null, numItems: 10 },
+    };
+    const base = {
+      receiptId: f.receiptId,
+      shopId,
+      conversationId,
+      plan: { intent: "status", confidence: 1 },
+      revision: 1,
+      attempts: 1,
+      createdAt: now,
+      expiresAt: now + 60000,
+      nextAttemptAt: now,
+    };
+    const failed = await f.t.run(async (ctx) => {
+      const r = await ctx.db.get(f.receiptId);
+      if (!r?.humanReview) throw new Error("Missing review");
+      const fields = {
+        humanReview: { ...r.humanReview, status: "resolved" as const },
+        autoReplyEligibility: { eligible: true, revision: 1 },
+      };
+      await ctx.db.patch(f.receiptId, fields);
+      await ctx.db.insert("emailReceipts", {
+        ...f.receiptFields,
+        ...fields,
+        key: "archive",
+        status: "processed",
+        triage: r.triage,
+        source: "gmail",
+      });
+      await ctx.db.insert("emailReceipts", {
+        ...f.receiptFields,
+        ...fields,
+        key: "outbound",
+        status: "processed",
+        triage: r.triage,
+        gmail: { sent: true, threadId: "sent" },
+      });
+      return ctx.db.insert("automaticReplies", { ...base, status: "failed" });
+    });
+    const load = async () => (await client.query(api.automationMetrics.list, args)).page;
+    expect(await load()).toMatchObject([
+      { outcome: "blocked", reason: "failed", replies: [], resolution: "other" },
+    ]);
+    await expect(
+      client.mutation(api.automationMetrics.review, { id: failed, verdict: "incorrect" }),
+    ).rejects.toThrow();
+    const sent = { ...base, status: "sent" as const, sentAt: now };
+    const id = await f.t.run(async (ctx) => {
+      await ctx.db.insert("automaticReplies", sent);
+      return ctx.db.insert("automaticReplies", sent);
+    });
+    expect(await load()).toMatchObject([
+      { outcome: "ai", resolution: "automatic", replies: [{ id }, { followUp: false }] },
+    ]);
+    const outside = await createWorkspace(f.t, "outside-automation");
+    await expect(outside.client.query(api.automationMetrics.list, args)).rejects.toThrow();
+    await expect(
+      outside.client.mutation(api.automationMetrics.review, { id, verdict: "correct" }),
+    ).rejects.toThrow();
+    await client.mutation(api.automationMetrics.review, { id, verdict: "incorrect" });
+    expect((await load())[0].replies[0].verdict).toBe("incorrect");
+    await client.mutation(api.automationMetrics.review, { id, verdict: null });
+    expect((await load())[0].replies[0].verdict).toBeUndefined();
+    const human = await f.t.run((ctx) =>
+      ctx.db.insert("automaticReplies", { ...sent, approvedBy: profileId, generatedDraft: true }),
+    );
+    await expect(
+      client.mutation(api.automationMetrics.review, { id: human, verdict: "correct" }),
+    ).rejects.toThrow();
+    expect((await load())[0].resolution).toBe("other");
+    expect((await load())[0].replies).toHaveLength(2);
+  });
   test("combines shop queues inside one organization without mixing workspaces", async () => {
     const f = await fixture("sav");
     const { client, organizationId, shopId } = f.workspace;
@@ -331,6 +413,10 @@ describe("SAV triage", () => {
       const sent = { ...base, status: "sent" as const, sentAt: now };
       await ctx.db.insert("automaticReplies", { ...sent, approvedBy: profileId });
       await ctx.db.insert("automaticReplies", { ...sent, approvedBy: profileId });
+      await ctx.db.insert("automaticReplies", {
+        ...sent,
+        plan: { intent: "status", confidence: 1 },
+      });
       await ctx.db.insert("automaticReplies", { ...sent, receiptId: followUpId });
       return await ctx.db.insert("automaticReplies", {
         ...base,
@@ -349,7 +435,7 @@ describe("SAV triage", () => {
     const clement = { profileId, actor: { type: "human", name: "Clément" } };
     const before = await client.query(api.emailTriage.list, args);
     expect(before.page).toMatchObject([
-      { id: followUpId, replyBy: { type: "system" }, replyAuthors: [clement] },
+      { id: followUpId, aiReplied: true, replyBy: { type: "system" }, replyAuthors: [clement] },
     ]);
 
     await f.t.mutation(internal.automaticReplies.sent, {
@@ -359,6 +445,7 @@ describe("SAV triage", () => {
     });
     const after = await client.query(api.emailTriage.list, args);
     expect(after.page[0].id).toBe(followUpId);
+    expect(after.page[0].aiReplied).toBe(true);
     expect(after.page[0].replyAuthors).toEqual([
       { profileId: nicoId, actor: { type: "human", name: "Nico" } },
       clement,
