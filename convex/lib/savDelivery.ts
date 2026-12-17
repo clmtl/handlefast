@@ -28,6 +28,6 @@ export function reportedTrackingNumber(message: { text?: string; html?: string }
   return numbers.size === 1 ? [...numbers][0] : undefined;
 }
 
-export function carrierTrackingUrl(number: string) {
-  return `https://t.17track.net/en#nums=${encodeURIComponent(number)}`;
+export function hasDirectTrackingLink(text: string) {
+  return /(?:^|[^a-z0-9-])(?:[a-z0-9-]+\.)*17track\.(?:net|com|cn)\b/i.test(text);
 }

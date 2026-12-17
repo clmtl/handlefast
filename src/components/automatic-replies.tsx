@@ -4,6 +4,7 @@ import { useState } from "react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { autoReplyStatuses } from "../../convex/lib/automaticReplyPolicy";
+import { PROCESS_VERSION } from "../../convex/lib/savProcess";
 import { AttributionBadge } from "./attribution-badge";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -15,6 +16,9 @@ const button =
 
 export function AutomaticReplySettings({ shopId }: { shopId: Id<"shops"> }) {
   const settings = useQuery(api.automaticReplySettings.get, { shopId });
+  const setMode = useMutation(api.automaticReplySettings.save);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
   const saveSignature = useMutation(api.automaticReplySettings.saveSignature);
   const [signature, setSignature] = useState<string | null>(null);
   const [signatureStatus, setSignatureStatus] = useState("");
@@ -92,7 +96,7 @@ export function AutomaticReplySettings({ shopId }: { shopId: Id<"shops"> }) {
               <h2 className="font-semibold">Réponses automatiques</h2>
               <p className="text-sm text-muted-foreground">
                 {active
-                  ? "Les réponses couvertes par une règle validée partent 15 minutes après réception. Tu peux reprendre la main avant l’envoi."
+                  ? "Process 01 · Où est ma commande ? Les réponses couvertes partent 15 minutes après réception. Tu peux reprendre la main avant l’envoi."
                   : !hasRules
                     ? "Aucune règle validée. Les réponses restent manuelles. Le délai de 15 minutes s’appliquera uniquement aux demandes couvertes par une règle active."
                     : "L’équipe doit valider chaque réponse avant l’envoi."}
@@ -100,6 +104,27 @@ export function AutomaticReplySettings({ shopId }: { shopId: Id<"shops"> }) {
             </div>
           </div>
           <Badge variant="secondary">{active ? "Actif" : "Envoi manuel"}</Badge>
+          {canManage && hasRules && (enabled || (!approvalRequired && configured)) && (
+            <Button
+              variant="outline"
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setFailed(false);
+                try {
+                  await setMode({ shopId, enabled: !enabled, version: PROCESS_VERSION });
+                } catch {
+                  setFailed(true);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              {enabled ? "Mettre en pause" : "Activer le process de suivi"}
+            </Button>
+          )}
+          {failed && <p role="alert">Impossible de modifier le mode d’envoi.</p>}
         </CardHeader>
       </Card>
     </div>

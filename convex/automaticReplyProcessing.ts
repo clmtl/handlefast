@@ -54,3 +54,49 @@ export const send = internalAction({
     return null;
   },
 });
+
+// Synthetic rollout probe. No receipt access, no outbox mutation and no transport call.
+export const checkProcess = internalAction({
+  args: {},
+  returns: v.array(
+    v.object({
+      intent: v.string(),
+      safe: v.boolean(),
+      locale: v.union(v.string(), v.null()),
+      mentionPolicy: v.boolean(),
+    }),
+  ),
+  handler: async (ctx) => {
+    const key = env.OPENAI_API_KEY;
+    if (!key) throw new Error("ModelUnavailable");
+    return await Promise.all(
+      [
+        "Bonjour, où est ma commande ? Je suis étonnée du délai. Où est-il indiqué ?",
+        "Hola, ¿dónde está mi pedido? Quiero cancelar y que me devuelvan el dinero.",
+        "Guten Tag, wo ist meine Bestellung?",
+      ].map(async (body, index) => {
+        const plan = await planAutomaticReply(
+          ctx,
+          key,
+          JSON.stringify({
+            email: { subject: "", body, previous: "" },
+            history: [],
+            classification: { category: "order_status", needsReview: false },
+            hasOrder: true,
+            hasReference: false,
+            shipmentStatuses: ["InTransit"],
+            preparing: false,
+            deadlineExceeded: false,
+          }),
+          `process-test-${index}`,
+        );
+        return {
+          intent: plan.intent,
+          safe: !plan.requiresAction && plan.confidence >= 0.95 && plan.intent === "status",
+          locale: plan.customerLocale,
+          mentionPolicy: plan.mentionPolicy,
+        };
+      }),
+    );
+  },
+});
