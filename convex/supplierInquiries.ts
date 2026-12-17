@@ -6,6 +6,7 @@ import { flagInquiry } from "./automaticReplies";
 import { requireShopMembership } from "./lib/authorization";
 import { effectiveReplyPolicy } from "./lib/automaticReplyPolicy";
 import { deliveryBusinessDay } from "./lib/deliveryPolicy";
+import { registerRefund } from "./lib/refundDesk";
 import { requiresSavApproval } from "./lib/savGate";
 import { gmailConnection, shopSender } from "./lib/shopSender";
 
@@ -320,6 +321,7 @@ export const reminded = internalMutation({
 });
 
 // From this point on the ticket is monitored by process 04, without a second reminder.
+
 export const cancellationRequested = internalMutation({
   args: { caseId: v.id("supplierCases"), ok: v.boolean() },
   returns: v.null(),
@@ -347,6 +349,9 @@ export const cancellationRequested = internalMutation({
       remindAt: undefined,
     });
     await ctx.db.patch(row._id, { change: { kind: "cancel", input: c.input } });
+    const saved = await ctx.db.get(row._id);
+    const source = await ctx.db.get(row.receiptId);
+    if (saved && source) await registerRefund(ctx, source, saved);
     const receipt = await ctx.db.get(row.receiptId);
     if (receipt && receipt.ticketVisible !== false) await flagInquiry(ctx, receipt, note);
     return null;

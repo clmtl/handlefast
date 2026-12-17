@@ -2585,3 +2585,350 @@ test("06 supplier review, single internal reminder and scoped knowledge", async 
   vi.setSystemTime(Date.now() + 91 * day);
   expect((await f.t.query(internal.productKnowledge.lookup, key)).note).toBe("");
 });
+
+async function refundFixture(text = "Où en est le remboursement de ma commande #SYNTHETIC1001 ?") {
+  vi.setSystemTime(Date.UTC(2027, 1, 1, 12));
+  const f = await fixture({
+    text,
+    headers: [
+      {
+        name: "authentication-results",
+        value: "mx.google.com; dmarc=pass header.from=example.com",
+      },
+    ],
+  });
+  googleMock();
+  const gmail = await link(f);
+  const o = await seedOrder(f);
+  vi.stubEnv("REQUIRE_EMAIL_APPROVAL", "true");
+  vi.stubEnv("SAV_GMAIL_PROCESS_VERSION", String(PROCESS_VERSION));
+  vi.stubEnv("FLOWPALLET_SAV", "test");
+  const now = Date.now(),
+    queued = await requireRow(f);
+  const id = await f.t.run(async (ctx) => {
+    const s = await ctx.db.query("shopSettings").first();
+    const m = await ctx.db.query("supportMessages").first();
+    if (!s || !m) throw Error("Setup");
+    await ctx.db.delete(queued._id);
+    await ctx.db.patch(s._id, {
+      returnsActivatedAt: now - 1,
+      incidentsActivatedAt: now - 1,
+      changesActivatedAt: now - 1,
+      deadlinesActivatedAt: now - 1,
+      productsActivatedAt: now - 1,
+      refundsActivatedAt: now - 1,
+    });
+    await ctx.db.patch(gmail._id, { lastSync: now, scanSince: undefined });
+    await ctx.db.patch(f.connectionId, { domain: "8vvazz-uj.myshopify.com", syncedAt: now });
+    await ctx.db.patch(m._id, { gmailThreadId: "abcd" });
+    await ctx.db.patch(f.receiptId, {
+      classification: { ...classification, category: "refund", version: 2 },
+    });
+    await routeSupportReply(ctx, f.receiptId);
+    await routeSupportReply(ctx, f.receiptId);
+    const c = await ctx.db.query("refundCases").unique();
+    if (!c) throw Error("No case");
+    return c._id;
+  });
+  const payment = {
+    state: "full" as const,
+    total: 2500,
+    subtotal: 2500,
+    discounted: false,
+    cancelled: false,
+    at: now - 3600000,
+    cents: 2500,
+    tx: "transaction",
+    card: true,
+    placed: now - day,
+  };
+  const base = {
+    kind: "status" as const,
+    locale: "fr",
+    confidence: 0.99,
+    codeText: "",
+    missingError: false,
+    missingProof: false,
+    alreadyChased: false,
+    payment,
+  };
+  const claim = async () => {
+    await f.t.run((ctx) => ctx.db.patch(gmail._id, { lastSync: Date.now() }));
+    return f.t.mutation(internal.refundCases.claim, { id });
+  };
+  const read = () => f.t.run((ctx) => ctx.db.get(id));
+  const list = () =>
+    f.shop.client.query(api.refundCases.list, { organizationId: f.shop.organizationId });
+  return { f, o, id, now, claim, read, list, base };
+}
+test("07: verify at receipt and at 15 min, send once and resolve only with proof", async () => {
+  const { f, id, now, claim, read, list, base } = await refundFixture();
+  const first = await claim();
+  expect(first?.order?.gid).toBe("gid://shopify/Order/1");
+  if (!first) throw Error("Claim");
+  expect(await claim()).toBeNull();
+  await f.t.mutation(internal.refundCases.finish, { id, token: first.token, a: base });
+  expect((await read())?.state).toBe("ready");
+  expect((await list()).items[0].scheduled).toBe(now + 900000);
+  expect(await row(f)).toBeNull();
+  vi.setSystemTime(now + 899999);
+  expect(await claim()).toBeNull();
+  vi.setSystemTime(now + 900000);
+  const recheck = await claim();
+  if (!recheck) throw Error("No recheck");
+  await f.t.mutation(internal.refundCases.finish, { id, token: recheck.token, a: base });
+  const r = await requireRow(f);
+  expect(r.refund?.close).toBe(true);
+  const send = await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id });
+  expect(send?.payload.text).toContain("25,00");
+  expect(send?.payload.text).toContain("5 à 10");
+  expect(send?.gmail?.strictThread).toBe(true);
+  if (!send) throw Error("No send");
+  await f.t.mutation(internal.automaticReplies.sent, {
+    id: r._id,
+    token: send.token,
+    providerId: "provider",
+    gmailThreadId: "abcd",
+  });
+  expect((await receipt(f))?.humanReview?.status).toBe("resolved");
+  expect((await read())?.state).toBe("done");
+  expect(await claim()).toBeNull();
+});
+test.each([
+  "dispute",
+  "gesture",
+  "forgot",
+  "manual",
+] as const)("07: %s never sends automatically", async (kind) => {
+  const { f, id, claim, read, base } = await refundFixture();
+  const job = await claim();
+  if (!job) throw Error("Claim");
+  await f.t.mutation(internal.refundCases.finish, {
+    id,
+    token: job.token,
+    a: {
+      ...base,
+      kind,
+      payment: { ...base.payment, state: "paid", tx: "", at: 0, cents: 0 },
+      promo: { reason: "estimate", amount: 220 },
+    },
+  });
+  const c = await read();
+  expect(c?.state).toBe("review");
+  if (kind === "gesture") expect(c?.cents).toBe(500);
+  if (kind === "forgot") expect(c?.cents).toBe(220);
+  expect(await row(f)).toBeNull();
+});
+test.each([
+  "withdrawn",
+  "human",
+  "different",
+  "bank",
+] as const)("07: suppress changed or disputed reply (%s)", async (mode) => {
+  const { f, id, now, claim, read, base } = await refundFixture();
+  const job = await claim();
+  if (!job) throw Error("Claim");
+  await f.t.mutation(internal.refundCases.finish, {
+    id,
+    token: job.token,
+    a: { ...base, alreadyChased: mode === "bank" },
+  });
+  if (mode === "human")
+    await f.shop.client.mutation(api.refundCases.decideCase, {
+      id,
+      updated: (await read())?.updatedAt ?? 0,
+      action: "dismiss",
+    });
+  vi.setSystemTime(now + 900000);
+  const next = await claim();
+  if (next)
+    await f.t.mutation(internal.refundCases.finish, {
+      id,
+      token: next.token,
+      a: {
+        ...base,
+        payment: {
+          ...base.payment,
+          state: mode === "withdrawn" ? "review" : "partial",
+          cents: 1000,
+        },
+      },
+    });
+  expect(await row(f)).toBeNull();
+  expect((await read())?.state).toBe(mode === "human" ? "dismissed" : "review");
+});
+
+test("07: cancellation acknowledgement, human decision, live proof and exact same thread", async () => {
+  const { f, id, now, claim, list, read, base } = await refundFixture(
+    "J'attends le remboursement après annulation de ma commande #SYNTHETIC1001.",
+  );
+  const request = {
+    ...base,
+    kind: "cancelled" as const,
+    payment: { ...base.payment, state: "paid" as const, cancelled: true, cents: 0, at: 0, tx: "" },
+  };
+  vi.setSystemTime(now + 900000);
+  const first = await claim();
+  if (!first) throw Error("Claim");
+  await f.t.mutation(internal.refundCases.finish, { id, token: first.token, a: request });
+  const r = await requireRow(f);
+  expect(r.refund?.wait).toBe(true);
+  const send = await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id });
+  if (!send) throw Error("Send");
+  await f.t.mutation(internal.automaticReplies.sent, {
+    id: r._id,
+    token: send.token,
+    providerId: "provider",
+    gmailThreadId: "abcd",
+  });
+  expect((await receipt(f))?.humanReview?.status).toBe("open");
+  const entry = (await list()).items[0];
+  expect(entry.approve).toBe(true);
+  await expect(
+    f.shop.client.mutation(api.refundCases.decideCase, {
+      id,
+      updated: entry.updated,
+      action: "approve",
+      amount: 99,
+    }),
+  ).rejects.toThrow();
+  await f.shop.client.mutation(api.refundCases.decideCase, {
+    id,
+    updated: entry.updated,
+    action: "approve",
+    amount: 2500,
+  });
+  expect((await read())?.state).toBe("watch");
+  expect((await requireRow(f)).status).toBe("sent");
+  vi.setSystemTime(now + 1200000);
+  const next = await claim();
+  if (!next) throw Error("No recheck");
+  await f.t.mutation(internal.refundCases.finish, {
+    id,
+    token: next.token,
+    a: { ...request, payment: { ...base.payment, cancelled: true, at: now + 1100000 } },
+  });
+  const follow = (await read())?.replyId;
+  if (!follow) throw Error("Missing confirmation");
+  const proof = await f.t.mutation(internal.automaticReplies.claimSend, { id: follow });
+  expect(proof?.gmail?.ignoreSentId).toBe("provider");
+  expect(proof?.payload.text).toContain("25,00");
+});
+test.each([
+  "returned",
+  "original",
+  "accept",
+  "code",
+  "late",
+  "risk",
+  "expired",
+] as const)("07: %s decision and safe draft", async (mode) => {
+  const { f, o, id, now, claim, read, base } = await refundFixture(
+    mode === "risk"
+      ? "Débit en double. Je saisis la DGCCRF."
+      : "Je souhaite un remboursement plutôt qu’un avoir.",
+  );
+  vi.stubEnv("SAV_RETURN_CHINA", "Test depot");
+  await f.t.run(async (ctx) => {
+    await ctx.db.patch(o.orderId, { destination: { country: "FR", zip: "75001", city: "Paris" } });
+    await ctx.db.patch(o.shipmentId, {
+      status: "Delivered",
+      eventAt: now - 3600000,
+      milestones: { delivered: now - 3600000 },
+    });
+  });
+  const first = await claim();
+  if (!first) throw Error("Claim");
+  const kind = mode === "risk" || mode === "late" ? "status" : mode === "expired" ? "code" : mode;
+  await f.t.mutation(internal.refundCases.finish, {
+    id,
+    token: first.token,
+    a: {
+      ...base,
+      kind,
+      missingProof: true,
+      missingError: true,
+      quote: { updatedAt: now, grams: 400, cents: 2199 },
+      promo: mode === "expired" ? { reason: "expired", amount: 0 } : undefined,
+      payment:
+        kind === "status"
+          ? { ...base.payment, at: now - 22 * day, placed: now - 24 * day }
+          : { ...base.payment, state: "paid", tx: "", at: 0, cents: 0 },
+    },
+  });
+  const c = await read();
+  if (mode === "risk" || mode === "accept") expect(c?.state).toBe("review");
+  else
+    expect(c?.preview).toContain(
+      {
+        returned: "preuve",
+        code: "capture",
+        expired: "validité",
+        late: "contacter votre banque",
+        original: "préférence",
+      }[mode],
+    );
+  expect(await row(f)).toBeNull();
+});
+
+test.each([439, 440])("07: accepted 02 offer must match exact cents (%i)", async (cents) => {
+  const data = await returnFixture("Quelles sont mes options pour un retour ?");
+  await prepareReturn(data, "return_options");
+  await sendReturn(data);
+  await followReturn(data, "Oui, j’accepte les 20 %.");
+  const { f, now, gmail } = data;
+  await f.t.run(async (ctx) => {
+    const s = await ctx.db.query("shopSettings").first();
+    const m = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", f.receiptId))
+      .unique();
+    if (!s || !m) throw Error("Setup");
+    await ctx.db.patch(s._id, { productsActivatedAt: now, refundsActivatedAt: now });
+    await ctx.db.patch(m._id, {
+      headers: [
+        {
+          name: "authentication-results",
+          value: "mx.google.com; dmarc=pass header.from=example.com",
+        },
+      ],
+      gmailThreadId: "abcd",
+    });
+  });
+  await prepareReturn(data, "return_accept");
+  await sendReturn(data);
+  const c = await f.t.run((ctx) => ctx.db.query("refundCases").unique());
+  expect(c?.state).toBe("watch");
+  if (!c) throw Error("No case");
+  expect(c.cents).toBe(440);
+  vi.setSystemTime(Date.now() + 300000);
+  await f.t.run((ctx) => ctx.db.patch(gmail._id, { lastSync: Date.now() }));
+  const job = await f.t.mutation(internal.refundCases.claim, { id: c._id });
+  if (!job?.saved) throw Error("Claim");
+  await f.t.mutation(internal.refundCases.finish, {
+    id: c._id,
+    token: job.token,
+    a: {
+      ...job.saved,
+      payment: {
+        state: "partial",
+        total: 2500,
+        subtotal: 2500,
+        discounted: false,
+        cancelled: false,
+        at: Date.now(),
+        cents,
+        tx: "transaction",
+        card: false,
+        placed: now - 35 * day,
+      },
+    },
+  });
+  const updated = await f.t.run((ctx) => ctx.db.get(c._id));
+  expect(updated?.state).toBe(cents === 440 ? "ready" : "review");
+  if (cents === 440) {
+    expect(updated?.preview).toContain("4,40");
+    expect(updated?.preview).toContain("conserver");
+    expect(updated?.preview).not.toContain("5 à 10");
+  }
+});

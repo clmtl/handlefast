@@ -7,6 +7,7 @@ import { shopSender } from "./shopSender";
 export async function manualReplyTarget(
   ctx: QueryCtx | MutationCtx,
   receipt: Doc<"emailReceipts">,
+  knownSent?: { mailbox: string; id: string },
 ) {
   if (
     receipt.expiresAt <= Date.now() ||
@@ -49,7 +50,23 @@ export async function manualReplyTarget(
     )
     .order("desc")
     .first();
-  if (latest?._id !== message._id) return null;
+  if (latest?._id !== message._id) {
+    if (!knownSent || latest?.direction !== "outbound" || !latest.receiptId) return null;
+    const copy = await ctx.db.get(latest.receiptId);
+    if (
+      !copy?.gmail?.sent ||
+      copy.key !== `gmail:${receipt.shopId}:${knownSent.mailbox}:${knownSent.id}`
+    )
+      return null;
+    const pair = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_conversationId_and_receivedAt", (q) =>
+        q.eq("conversationId", message.conversationId),
+      )
+      .order("desc")
+      .take(2);
+    if (pair[1]?._id !== message._id) return null;
+  }
   const from = await shopSender(ctx, shop);
   if (!from || to === from) return null;
   return {
