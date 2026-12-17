@@ -8,6 +8,7 @@ export const flowInput = v.object({
 });
 export type FlowInput = Infer<typeof flowInput>;
 const parcel = v.object({
+  expected: v.optional(v.string()),
   number: v.string(),
   localNumber: v.string(),
   carrier: v.string(),

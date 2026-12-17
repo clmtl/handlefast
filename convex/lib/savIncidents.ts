@@ -131,6 +131,7 @@ export function decideIncident(opts: {
   now: number;
   policy: boolean;
   reported?: string;
+  allowSourcing?: boolean;
   previousScan?: number | null;
   firstName?: string;
 }) {
@@ -162,7 +163,7 @@ export function decideIncident(opts: {
     url: string | null = null;
   if (!s) {
     if (
-      flow.stage !== "Processing" ||
+      (flow.stage !== "Processing" && !(opts.allowSourcing && flow.stage === "Sourcing")) ||
       order.fulfillmentStatus !== "UNFULFILLED" ||
       p ||
       opts.reported ||

@@ -96,13 +96,15 @@ export function AutomaticReplySettings({ shopId }: { shopId: Id<"shops"> }) {
               <h2 className="font-semibold">Réponses automatiques</h2>
               <p className="text-sm text-muted-foreground">
                 {active
-                  ? settings.changesEnabled
-                    ? "Suivi, retours, incidents et demandes de modification ou d’annulation. Flowpallet reçoit les demandes vérifiées sans attendre. Une relance après 6 h pour les modifications et annulations, 48 h ouvrées pour les enquêtes. Réponse au client après 15 min. Remboursements manuels."
-                    : settings.incidentsEnabled
-                      ? "Suivi, retours et incidents de livraison · Envoi après 15 minutes. Flowpallet reçoit les demandes de vérification et une relance après 48 h ouvrées sans réponse. Remboursements et échanges restent manuels."
-                      : settings.returnsEnabled
-                        ? "Suivi de commande et retours · Envoi 15 minutes après réception. Les échanges de taille, remboursements et avoirs sont à traiter par l’équipe."
-                        : "Process 01 · Où est ma commande ? Les réponses couvertes partent 15 minutes après réception. Tu peux reprendre la main avant l’envoi."
+                  ? settings.deadlinesEnabled
+                    ? "Process 01 à 05 · Réponse après 15 min. Livraison avant une date précise, suivi, retours, incidents et modifications. Relance Flowpallet après 6 h pour les urgences et modifications, 48 h ouvrées pour les enquêtes ordinaires. Annulation conditionnelle sur confirmation. Remboursements manuels."
+                    : settings.changesEnabled
+                      ? "Suivi, retours, incidents et demandes de modification ou d’annulation. Flowpallet reçoit les demandes vérifiées sans attendre. Une relance après 6 h pour les modifications et annulations, 48 h ouvrées pour les enquêtes. Réponse au client après 15 min. Remboursements manuels."
+                      : settings.incidentsEnabled
+                        ? "Suivi, retours et incidents de livraison · Envoi après 15 minutes. Flowpallet reçoit les demandes de vérification et une relance après 48 h ouvrées sans réponse. Remboursements et échanges restent manuels."
+                        : settings.returnsEnabled
+                          ? "Suivi de commande et retours · Envoi 15 minutes après réception. Les échanges de taille, remboursements et avoirs sont à traiter par l’équipe."
+                          : "Process 01 · Où est ma commande ? Les réponses couvertes partent 15 minutes après réception. Tu peux reprendre la main avant l’envoi."
                   : !hasRules
                     ? "Aucune règle validée. Les réponses restent manuelles. Le délai de 15 minutes s’appliquera uniquement aux demandes couvertes par une règle active."
                     : "L’équipe doit valider chaque réponse avant l’envoi."}

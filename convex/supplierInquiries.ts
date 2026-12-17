@@ -7,6 +7,7 @@ import { requireShopMembership } from "./lib/authorization";
 import { effectiveReplyPolicy } from "./lib/automaticReplyPolicy";
 import { deliveryBusinessDay } from "./lib/deliveryPolicy";
 import { requiresSavApproval } from "./lib/savGate";
+import { gmailConnection, shopSender } from "./lib/shopSender";
 
 export const status = query({
   args: { orderId: v.id("shopifyOrders") },
@@ -62,7 +63,7 @@ export const scan = internalMutation({
       .withIndex("by_nextCheck", (q) => q.gt("nextCheck", 0).lte("nextCheck", now))
       .take(8);
     for (const c of due) {
-      if (c.state === "opening" || c.state === "reminding") {
+      if (c.state === "opening" || c.state === "reminding" || c.state === "cancelling") {
         await end(
           ctx,
           c,
@@ -75,9 +76,12 @@ export const scan = internalMutation({
         await end(ctx, c, "review", "Vérifier manuellement la suite de l’enquête.");
         continue;
       }
-      const next = now + 3600000;
+      const next = now + (c.urgent?.conditional ? 300000 : 3600000);
       await ctx.db.patch(c._id, {
-        nextCheck: c.change && c.remindAt && c.remindAt > now ? Math.min(next, c.remindAt) : next,
+        nextCheck:
+          (c.change || c.urgent) && c.remindAt && c.remindAt > now
+            ? Math.min(next, c.remindAt)
+            : next,
       });
       await ctx.scheduler.runAfter(0, internal.flowpallet.monitor, {
         caseId: c._id,
@@ -85,7 +89,9 @@ export const scan = internalMutation({
         ticketId: c.ticketId,
         reason: c.reason,
         change: c.change,
-        replyId: c.change ? c.replyId : undefined,
+        urgent: c.urgent,
+        before: c.before,
+        replyId: c.change || c.urgent ? c.replyId : undefined,
         fingerprint: c.fingerprint,
         reminded: !!c.remindedAt,
       });
@@ -97,7 +103,9 @@ export const scan = internalMutation({
 export const checked = internalMutation({
   args: {
     caseId: v.id("supplierCases"),
+    ticketId: v.optional(v.string()),
     result: v.union(
+      v.literal("impossible"),
       v.literal("changed"),
       v.literal("closed"),
       v.literal("quiet"),
@@ -106,9 +114,13 @@ export const checked = internalMutation({
     ),
   },
   returns: v.boolean(),
-  handler: async (ctx, { caseId, result }) => {
+  handler: async (ctx, { caseId, result, ticketId }) => {
     const c = await ctx.db.get(caseId);
     if (!c || !["open", "reminded"].includes(c.state)) return false;
+    const cancel = result === "impossible";
+    if (ticketId && ticketId !== c.ticketId) return false;
+    if (cancel && (!ticketId || !c.urgent?.conditional || !c.before || ![7, 8].includes(c.reason)))
+      return false;
     if (result === "unavailable") {
       if (c.remindAt && Date.now() >= c.remindAt && !c.remindedAt)
         await ctx.db.patch(caseId, {
@@ -137,7 +149,7 @@ export const checked = internalMutation({
       return false;
     }
     const now = Date.now();
-    if (c.remindedAt || !c.remindAt || now < c.remindAt || !c.ticketId) return false;
+    if (!c.ticketId || (!cancel && (c.remindedAt || !c.remindAt || now < c.remindAt))) return false;
     const reply = await ctx.db.get(c.replyId);
     const receipt = reply && (await ctx.db.get(reply.receiptId));
     const conversation = reply && (await ctx.db.get(reply.conversationId));
@@ -188,6 +200,28 @@ export const checked = internalMutation({
       conn.error ||
       !conn.syncedAt ||
       now - conn.syncedAt > 86400000 ||
+      (c.urgent &&
+        (!receipt ||
+          !settings.deadlinesActivatedAt ||
+          !settings.changesActivatedAt ||
+          receipt.receivedAt < settings.deadlinesActivatedAt ||
+          !reply?.incident?.urgent ||
+          reply.incident.urgent.by !== c.urgent.by ||
+          reply.incident.urgent.conditional !== c.urgent.conditional ||
+          c.urgent.updated !== order.sourceUpdatedAt ||
+          c.urgent.cutoff <= now ||
+          reply.payload?.to[0] !== order.email ||
+          (await gmailConnection(ctx, c.shopId))?._id !== reply.gmailConnectionId ||
+          (await shopSender(ctx, shop)) !== reply.payload?.from ||
+          !receipt.humanReview?.requiresTeamAction ||
+          receipt.humanReview.job ||
+          (
+            await ctx.db
+              .query("automaticReplies")
+              .withIndex("by_receiptId", (q) => q.eq("receiptId", receipt._id))
+              .order("desc")
+              .first()
+          )?._id !== reply._id)) ||
       (c.change &&
         (!settings.changesActivatedAt ||
           !receipt ||
@@ -242,6 +276,7 @@ export const checked = internalMutation({
     }
     if (
       !c.change &&
+      !c.urgent &&
       !deliveryBusinessDay(now, {
         calendar: "business",
         timezone: calendar?.timezone ?? "Europe/Paris",
@@ -250,9 +285,11 @@ export const checked = internalMutation({
     )
       return false;
     await ctx.db.patch(caseId, {
-      state: "reminding",
+      state: cancel ? "cancelling" : "reminding",
       nextCheck: now + 120000,
-      note: "Relance en cours.",
+      note: cancel
+        ? "Date impossible confirmée. Demande d’annulation en cours."
+        : "Relance en cours.",
     });
     return true;
   },
@@ -275,9 +312,43 @@ export const reminded = internalMutation({
       await ctx.db.patch(caseId, {
         state: "reminded",
         remindedAt: Date.now(),
-        nextCheck: Date.now() + 3600000,
+        nextCheck: Date.now() + (c.urgent?.conditional ? 300000 : 3600000),
         note: "Relance envoyée. Aucune autre relance automatique.",
       });
+    return null;
+  },
+});
+
+// From this point on the ticket is monitored by process 04, without a second reminder.
+export const cancellationRequested = internalMutation({
+  args: { caseId: v.id("supplierCases"), ok: v.boolean() },
+  returns: v.null(),
+  handler: async (ctx, { caseId, ok }) => {
+    const c = await ctx.db.get(caseId);
+    if (!c?.urgent?.conditional || c.state !== "cancelling" || !c.before) return null;
+    const row = await ctx.db.get(c.replyId);
+    if (!ok || !row?.incident || row.status !== "sent") {
+      await end(
+        ctx,
+        c,
+        "review",
+        "Annulation non confirmée. Relire le ticket Flowpallet avant toute autre action.",
+      );
+      return null;
+    }
+    const note =
+      "Date impossible confirmée et annulation demandée. Vérifier l’annulation, valider et effectuer le remboursement manuellement.";
+    await ctx.db.patch(caseId, {
+      state: "answered",
+      nextCheck: Date.now() + 3600000,
+      note,
+      urgent: undefined,
+      change: { kind: "cancel", before: c.before, digest: "" },
+      remindAt: undefined,
+    });
+    await ctx.db.patch(row._id, { change: { kind: "cancel", input: c.input } });
+    const receipt = await ctx.db.get(row.receiptId);
+    if (receipt && receipt.ticketVisible !== false) await flagInquiry(ctx, receipt, note);
     return null;
   },
 });
