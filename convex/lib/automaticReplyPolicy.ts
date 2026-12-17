@@ -64,6 +64,8 @@ const legacyLanguageValidator = v.union(
   v.literal("other"),
 );
 export const planValidator = v.object({
+  datePhrase: v.optional(v.string()),
+  exclusive: v.optional(v.boolean()),
   intent: v.string(),
   mentionPolicy: v.optional(v.boolean()),
   originQuestion: v.optional(

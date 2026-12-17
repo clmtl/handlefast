@@ -55,12 +55,13 @@ export async function humanReviewContext(
   const reportedTrackingUrl = reportedNumber
     ? shipmentTrackingUrl(cached?.domain ?? "", reportedNumber)
     : null;
-  const calendar = usable
-    ? await ctx.db
-        .query("deliveryPolicies")
-        .withIndex("by_shopId", (q) => q.eq("shopId", receipt.shopId))
-        .unique()
-    : null;
+  const calendar =
+    usable || settings?.deadlinesActivatedAt
+      ? await ctx.db
+          .query("deliveryPolicies")
+          .withIndex("by_shopId", (q) => q.eq("shopId", receipt.shopId))
+          .unique()
+      : null;
   const timezone = calendar?.timezone ?? "Europe/Paris";
   const deadlineExceeded = usable
     ? Date.now() >

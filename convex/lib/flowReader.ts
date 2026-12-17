@@ -11,7 +11,14 @@ import {
   supplierInstruction,
 } from "./changeSupplier";
 import type { FlowInput, FlowResult } from "./flowLogistics";
-import { caseText, type IncidentReason, reminderText } from "./incidentModel";
+import {
+  cancelText,
+  caseText,
+  type IncidentReason,
+  impossibleText,
+  reminderText,
+  type UrgentInquiry,
+} from "./incidentModel";
 
 const account = z.object({ apiKey: z.string().min(1), apiSecret: z.string().min(1) });
 const id = z
@@ -93,14 +100,16 @@ export function parseProvider(text: string): unknown {
 }
 
 type Route =
+  | "shipments"
   | CatalogRoute
   | `order/${string}`
   | "order/list"
   | `order/${string}/tracking`
   | `order/${string}/refund`;
-type Operation =
+type Operation = { urgent?: UrgentInquiry; before?: string } & (
   | { type: "open"; reason: IncidentReason }
-  | { type: "remind"; ticketId: string; reason: IncidentReason };
+  | { type: "remind"; ticketId: string; reason: IncidentReason }
+);
 type BoundCase = {
   orderId: string;
   activeId: string | null;
@@ -109,7 +118,25 @@ type BoundCase = {
   applied: (meta: ChangeMeta) => Promise<boolean>;
   quietChange: (meta: ChangeMeta, reminded: boolean) => Promise<boolean>;
   remindChange: (meta: ChangeMeta, ticketId: string) => Promise<boolean>;
-  hasOnlyInitial: (reason: IncidentReason, reminded?: boolean) => Promise<boolean>;
+  expected: () => Promise<string | undefined>;
+  conditionalState: (u: UrgentInquiry) => Promise<string | null>;
+  impossible: (
+    reason: IncidentReason,
+    u: UrgentInquiry,
+    reminded: boolean,
+    before: string,
+  ) => Promise<boolean>;
+  cancelVerified: (
+    reason: IncidentReason,
+    u: UrgentInquiry,
+    reminded: boolean,
+    before: string,
+  ) => Promise<boolean>;
+  hasOnlyInitial: (
+    reason: IncidentReason,
+    reminded?: boolean,
+    u?: UrgentInquiry,
+  ) => Promise<boolean>;
   perform: (operation: Operation) => Promise<string>;
 };
 export async function readFlow(
@@ -254,8 +281,8 @@ export async function readFlow(
         ) && expected.size === 0
       );
     };
-    const hasOnlyInitial = (reason: IncidentReason, reminded = false) =>
-      onlyOurs(digest(caseText(reason)), reminderText, reminded);
+    const hasOnlyInitial = (reason: IncidentReason, reminded = false, u?: UrgentInquiry) =>
+      onlyOurs(digest(caseText(reason, u)), reminderText, reminded);
     const detailForWrite = async (change = false, cancelled = false) => {
       const rawDetail = await get(`order/${orderId}`);
       const detail = z
@@ -308,7 +335,144 @@ export async function readFlow(
       const current = await detailForWrite(true);
       return !!current && stateHash(current) === meta.before && (await stillEditable());
     };
+    const conditionalState = async (u: UrgentInquiry) => {
+      if (!u.conditional || !u.lines?.length || u.cutoff <= Date.now() || !(await stillEditable()))
+        return null;
+      const raw = await detailForWrite(true);
+      // Reuse process 04's exact item, quantity and refund checks. No transport is invoked.
+      const { meta } = await supplierInstruction(
+        raw,
+        {
+          kind: "cancel",
+          country: "",
+          items: u.lines,
+          target: { street: "", city: "", zip: "", country: "", extra: "", variant: "" },
+        },
+        get,
+        shop.storeId,
+        shop.domain,
+      );
+      return meta.before;
+    };
+    const impossible = async (
+      reason: IncidentReason,
+      u: UrgentInquiry,
+      reminded: boolean,
+      before: string,
+    ) => {
+      if (
+        !activeId ||
+        !caseData.value ||
+        !before ||
+        !u.conditional ||
+        ![7, 8].includes(reason) ||
+        !/^(pending|in ?process)$/i.test(caseData.value.status)
+      )
+        return false;
+      const all = z
+        .array(
+          z.object({
+            refundId: id,
+            replyRole: z.number().int(),
+            replyUserId: id,
+            textContent: z.string(),
+            card: z.unknown().optional(),
+            video: z.unknown().optional(),
+            imgList: z.array(z.unknown()).nullish(),
+          }),
+        )
+        .parse(await request(`refund/${activeId}/reply/list`));
+      if (
+        all.length !== (reminded ? 3 : 2) ||
+        all.some((r) => r.refundId !== activeId || r.card || r.video || r.imgList?.length)
+      )
+        return false;
+      const initial = all.find((r) => r.textContent.trim() === caseText(reason, u));
+      const answer = all.find((r) => r.textContent.trim() === impossibleText(u));
+      if (
+        !initial ||
+        !answer ||
+        initial.replyRole === answer.replyRole ||
+        initial.replyUserId === answer.replyUserId ||
+        (reminded &&
+          !all.some(
+            (r) =>
+              r.replyRole === initial.replyRole &&
+              r.replyUserId === initial.replyUserId &&
+              r.textContent.trim() === reminderText,
+          ))
+      )
+        return false;
+      return (await conditionalState(u)) === before;
+    };
     capture({
+      conditionalState,
+      impossible,
+      cancelVerified: async (reason, u, reminded, before) => {
+        if (!activeId || !(await impossible(reason, u, reminded, before)) || u.cutoff <= Date.now())
+          return false;
+        return (
+          (await request(
+            `refund/${activeId}/reply`,
+            undefined,
+            JSON.stringify({ textContent: cancelText }),
+          )) === true
+        );
+      },
+      expected: async () => {
+        if (stage !== "Shipped" || parcels.status !== "fulfilled" || parcels.value.length !== 1)
+          return;
+        const p = parcels.value[0];
+        if (p.degraded || p.status !== "InTransit") return;
+        const result = z
+          .object({
+            nextCursor: z.string().nullish(),
+            items: z
+              .array(
+                z.object({
+                  storeUrl: z.string(),
+                  order: z.object({
+                    flowpalletOrderId: id,
+                    thirdOrderId: id,
+                    thirdOrderNo: z.string(),
+                  }),
+                  shipment: z.object({
+                    isReshipment: z.literal(false).nullish(),
+                    expectedDeliveryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+                    trackingNumbers: z.array(
+                      z.object({ number: z.string(), active: z.boolean().nullish() }),
+                    ),
+                    tracking: z.object({ updatedAt: z.string(), status: z.string() }),
+                  }),
+                }),
+              )
+              .length(1),
+          })
+          .safeParse(
+            await get("shipments", {
+              thirdPlatform: "shopify",
+              storeUrl: shop.domain,
+              thirdOrderId: input.gid.split("/").pop() ?? "",
+              trackingNumber: p.number,
+              limit: "2",
+            }),
+          );
+        if (!result.success || result.data.nextCursor) return;
+        const { storeUrl, order, shipment } = result.data.items[0];
+        const stamp = Date.parse(shipment.tracking.updatedAt);
+        if (
+          storeUrl === shop.domain &&
+          order.flowpalletOrderId === orderId &&
+          order.thirdOrderNo === input.name &&
+          `gid://shopify/Order/${order.thirdOrderId}` === input.gid &&
+          shipment.trackingNumbers.some((n) => n.number === p.number && n.active !== false) &&
+          shipment.tracking.status === p.status &&
+          stamp <= Date.now() &&
+          Date.now() - stamp <= 86400000 &&
+          stamp >= (p.lastScan ?? 0)
+        )
+          return shipment.expectedDeliveryDate;
+      },
       matchesDetail,
       quietChange,
       applied: async (meta) => {
@@ -377,7 +541,14 @@ export async function readFlow(
       activeId,
       hasOnlyInitial,
       perform: async (op) => {
-        if (!(await matchesDetail())) throw Error("OrderChanged");
+        if (
+          !(await detailForWrite(!!op.urgent)) ||
+          (op.urgent &&
+            (op.urgent.cutoff <= Date.now() ||
+              (op.urgent.conditional &&
+                (!op.before || (await conditionalState(op.urgent)) !== op.before))))
+        )
+          throw Error("OrderChanged");
         if (op.type === "open" && !activeId) {
           const data = await request(
             "refund",
@@ -386,12 +557,16 @@ export async function readFlow(
               orderId,
               applyReason: op.reason,
               refundMode: 2,
-              initialMessage: { textContent: caseText(op.reason) },
+              initialMessage: { textContent: caseText(op.reason, op.urgent) },
             }),
           );
           return id.parse(data);
         }
-        if (op.type === "remind" && activeId === op.ticketId && (await hasOnlyInitial(op.reason))) {
+        if (
+          op.type === "remind" &&
+          activeId === op.ticketId &&
+          (await hasOnlyInitial(op.reason, false, op.urgent))
+        ) {
           const done = await request(
             `refund/${activeId}/reply`,
             undefined,

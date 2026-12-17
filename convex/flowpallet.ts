@@ -6,7 +6,8 @@ import { action, env, internalAction } from "./_generated/server";
 import { changeKind, changeMeta, changeTarget } from "./lib/changePolicy";
 import { type FlowInput, type FlowResult, flowInput, flowResult } from "./lib/flowLogistics";
 import { readFlow, verifiedFlow } from "./lib/flowReader";
-import { incidentReason } from "./lib/incidentModel";
+import { currentThread, accessToken as gmailAccess } from "./lib/gmailApi";
+import { incidentReason, urgentInquiry } from "./lib/incidentModel";
 import { flowFingerprint } from "./lib/savIncidents";
 
 async function lookup(input: FlowInput): Promise<FlowResult | null> {
@@ -19,9 +20,12 @@ async function lookup(input: FlowInput): Promise<FlowResult | null> {
 }
 
 export const forOrder = internalAction({
-  args: { input: flowInput },
+  args: { input: flowInput, deadline: v.optional(v.boolean()) },
   returns: v.union(flowResult, v.null()),
-  handler: async (_ctx, { input }): Promise<FlowResult | null> => lookup(input),
+  handler: async (_ctx, { input, deadline }): Promise<FlowResult | null> => {
+    if (!deadline) return lookup(input);
+    return (await verify(input, true))?.data ?? null;
+  },
 });
 
 export const forEmail = action({
@@ -41,9 +45,14 @@ export const forEmail = action({
   },
 });
 
-async function verify(input: FlowInput) {
+async function verify(input: FlowInput, eta = false) {
   const raw = env.FLOWPALLET_SAV;
-  return raw ? verifiedFlow(raw, input).catch(() => null) : null;
+  const result = raw ? await verifiedFlow(raw, input).catch(() => null) : null;
+  if (result && eta) {
+    const value = await result.bound.expected().catch(() => undefined);
+    if (value) result.data.parcels[0].expected = value;
+  }
+  return result;
 }
 export const dispatch = internalAction({
   args: { id: v.id("automaticReplies") },
@@ -51,23 +60,39 @@ export const dispatch = internalAction({
   handler: async (ctx, { id }): Promise<boolean> => {
     const step = await ctx.runQuery(internal.automaticReplies.dueIncident, { id });
     if (!step) return true;
-    const verified = await verify(step.input);
+    const verified = await verify(step.input, step.deadline);
+    const ok =
+      verified && (!step.deadline || (await freshOrder(ctx, id, step.input).catch(() => false)));
+    const before =
+      verified && step.urgent?.conditional
+        ? await verified.bound.conditionalState(step.urgent).catch(() => null)
+        : null;
     const claim: { open?: Id<"supplierCases"> } | null = await ctx.runMutation(
       internal.automaticReplies.reserveIncident,
-      { id, flow: verified?.data ?? null, activeId: verified?.bound.activeId ?? null },
+      {
+        id,
+        before: before ?? undefined,
+        flow: ok ? verified.data : null,
+        activeId: verified?.bound.activeId ?? null,
+      },
     );
     if (!claim || !verified) return false;
     if (!claim.open) return true;
     let ticketId: string | null = null;
     if (step.reason) {
       try {
-        ticketId = await verified.bound.perform({ type: "open", reason: step.reason });
+        ticketId = await verified.bound.perform({
+          type: "open",
+          reason: step.reason,
+          urgent: step.urgent,
+          before: before ?? undefined,
+        });
       } catch {
         // Reconcile an ambiguous POST by reading the thread. Never repeat the POST.
         const recheck = await verify(step.input);
         if (
           recheck?.bound.activeId &&
-          (await recheck.bound.hasOnlyInitial(step.reason).catch(() => false))
+          (await recheck.bound.hasOnlyInitial(step.reason, false, step.urgent).catch(() => false))
         )
           ticketId = recheck.bound.activeId;
       }
@@ -88,11 +113,13 @@ export const monitor = internalAction({
     replyId: v.optional(v.id("automaticReplies")),
     fingerprint: v.string(),
     reminded: v.boolean(),
+    urgent: v.optional(urgentInquiry),
+    before: v.optional(v.string()),
   },
   returns: v.null(),
   handler: async (
     ctx,
-    { caseId, input, ticketId, reason, fingerprint, reminded, change, replyId },
+    { caseId, input, ticketId, reason, fingerprint, reminded, change, replyId, urgent, before },
   ) => {
     const verified = await verify(input);
     if (
@@ -112,36 +139,68 @@ export const monitor = internalAction({
       return null;
     }
     const result = async (): Promise<
-      "unavailable" | "closed" | "changed" | "answered" | "quiet"
+      "unavailable" | "closed" | "changed" | "answered" | "quiet" | "impossible"
     > => {
       if (!verified || verified.data.ticketUnavailable) return "unavailable";
       if (verified.bound.activeId !== ticketId) return "closed";
+      if (urgent) {
+        if (
+          !replyId ||
+          urgent.cutoff <= Date.now() ||
+          flowFingerprint(verified.data) !== fingerprint ||
+          !verified.data.ticket ||
+          !/^(pending|in ?process)$/i.test(verified.data.ticket.status)
+        )
+          return "changed";
+        if (
+          urgent.conditional &&
+          before &&
+          (reason === 7 || reason === 8) &&
+          (await verified.bound.impossible(reason, urgent, reminded, before))
+        ) {
+          return (await freshOrder(ctx, replyId, input, false, true)) ? "impossible" : "changed";
+        }
+      }
       if (
         verified.data.ticket?.unread ||
         !(change
           ? await verified.bound.quietChange(change, reminded)
           : reason === 9 || reason === 10 || reason === 11
             ? false
-            : await verified.bound.hasOnlyInitial(reason, reminded))
+            : await verified.bound.hasOnlyInitial(reason, reminded, urgent))
       )
         return "answered";
       if (verified.data.trackingUnavailable || verified.data.parcels.some((p) => p.degraded))
         return "unavailable";
-      if (change && !reminded && replyId && !(await freshOrder(ctx, replyId, input)))
+      if ((change || urgent) && !reminded && replyId && !(await freshOrder(ctx, replyId, input)))
         return "changed";
       return flowFingerprint(verified.data) !== fingerprint ? "changed" : "quiet";
     };
+    const status = await result().catch(() => "unavailable" as const);
     const proceed = await ctx.runMutation(internal.supplierInquiries.checked, {
       caseId,
-      result: await result().catch(() => "unavailable" as const),
+      result: status,
+      ticketId,
     });
     if (proceed && verified) {
+      if (status === "impossible") {
+        const ok = !!(
+          urgent?.conditional &&
+          before &&
+          replyId &&
+          (reason === 7 || reason === 8) &&
+          (await freshOrder(ctx, replyId, input, false, true).catch(() => false)) &&
+          (await verified.bound.cancelVerified(reason, urgent, reminded, before).catch(() => false))
+        );
+        await ctx.runMutation(internal.supplierInquiries.cancellationRequested, { caseId, ok });
+        return null;
+      }
       const ok = change
         ? await verified.bound.remindChange(change, ticketId).catch(() => false)
         : reason === 9 || reason === 10 || reason === 11
           ? false
           : await verified.bound
-              .perform({ type: "remind", ticketId, reason })
+              .perform({ type: "remind", ticketId, reason, urgent, before })
               .then((id) => id === ticketId)
               .catch(() => false);
       await ctx.runMutation(internal.supplierInquiries.reminded, { caseId, ok });
@@ -180,9 +239,20 @@ async function freshOrder(
   id: Id<"automaticReplies">,
   input: FlowInput,
   refunded = false,
+  checkThread = false,
 ) {
   const facts = await ctx.runQuery(internal.automaticReplies.changeSource, { id, refunded });
   if (!facts) return false;
+  if (checkThread) {
+    if (!facts.gmail?.threadId || !facts.payload) return false;
+    const gmail = await ctx.runQuery(internal.gmailConnections.credentials, { id: facts.gmail.id });
+    if (
+      !gmail ||
+      gmail.mailbox !== facts.payload.from ||
+      !(await currentThread(await gmailAccess(gmail), facts.gmail, facts.payload))
+    )
+      return false;
+  }
   const row = await ctx.runQuery(internal.shopifyConnection.credentials, {
     connectionId: facts.connectionId,
   });
