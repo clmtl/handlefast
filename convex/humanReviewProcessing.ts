@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { env, internalAction } from "./_generated/server";
+import { flowReview } from "./lib/flowLogistics";
 import { prepareHumanReview } from "./lib/humanReviewModel";
 import { type Proposal, reviewFallback } from "./lib/humanReviewPolicy";
 
@@ -21,10 +22,20 @@ export const process = internalAction({
       );
     else if (env.OPENAI_API_KEY) {
       try {
+        let prompt = input.prompt;
+        if (input.flow && env.FLOWPALLET_SAV) {
+          const result = await ctx
+            .runAction(internal.flowpallet.forOrder, { input: input.flow })
+            .catch(() => null);
+          prompt = JSON.stringify({
+            ...JSON.parse(prompt),
+            logistics: result ? flowReview(result) : null,
+          });
+        }
         proposal = await prepareHumanReview(
           ctx,
           env.OPENAI_API_KEY,
-          input.prompt,
+          prompt,
           args.receiptId,
           input.warnings,
         );
