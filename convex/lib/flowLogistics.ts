@@ -15,6 +15,7 @@ const parcel = v.object({
   status: v.string(),
   lastScan: v.union(v.number(), v.null()),
   degraded: v.boolean(),
+  confirmLocally: v.optional(v.boolean()),
 });
 export const flowResult = v.object({
   checkedAt: v.number(),
@@ -39,10 +40,10 @@ export function flowReview(result: FlowResult) {
     stage: result.stage,
     ticket: result.ticketUnavailable ? "unknown" : (result.ticket?.status ?? "none"),
     trackingUnavailable: result.trackingUnavailable,
-    parcels: result.parcels.map(({ status, lastScan, degraded }) => ({
+    parcels: result.parcels.map(({ status, lastScan, degraded, confirmLocally }) => ({
       status,
       lastScan: lastScan ? new Date(lastScan).toISOString() : null,
-      degraded,
+      degraded: degraded || !!confirmLocally,
     })),
     checkedAt: new Date(result.checkedAt).toISOString(),
   };
