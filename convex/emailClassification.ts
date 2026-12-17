@@ -13,9 +13,8 @@ import {
   classificationFallback,
   classificationPrompt,
   classificationValidator,
-  priorities,
-  priorityValidator,
 } from "./lib/emailClassificationPolicy";
+import { currentClassification } from "./lib/emailReceiptValidators";
 
 import {
   aiActor,
@@ -115,16 +114,14 @@ export const correct = mutation({
   args: {
     receiptId: v.id("emailReceipts"),
     category: categoryValidator,
-    priority: priorityValidator,
   },
   returns: v.null(),
-  handler: async (ctx, { receiptId, category, priority }) => {
+  handler: async (ctx, { receiptId, category }) => {
     const { profile, receipt } = await editableReceipt(ctx, receiptId);
     await cancelAutomaticReply(ctx, receiptId);
     await ctx.db.patch(receiptId, {
       classification: {
         category,
-        priority,
         reason: "Classement corrigé manuellement.",
         needsReview: false,
         source: "manual",
@@ -138,7 +135,7 @@ export const correct = mutation({
       receipt,
       "classification",
       humanActor(profile._id),
-      `${categories[category]} · Importance ${priorities[priority].toLowerCase()}`,
+      categories[category],
     );
     await routeSupportReply(ctx, receiptId);
     return null;
@@ -170,7 +167,7 @@ export const get = query({
           : undefined;
     return {
       actor: actor ? await attribute(ctx, receipt.organizationId, actor) : undefined,
-      classification: receipt.classification ?? null,
+      classification: currentClassification(receipt.classification) ?? null,
       pending: Boolean(receipt.classificationJob),
       canCorrect: membership.role !== "viewer",
     };
@@ -258,13 +255,7 @@ async function saveAutomatic(
         }),
   });
   if (value.source === "ai" && receipt.classification?.source !== "manual")
-    await recordTicketActivity(
-      ctx,
-      receipt,
-      "classification",
-      aiActor,
-      `${categories[value.category]} · Importance ${priorities[value.priority].toLowerCase()}`,
-    );
+    await recordTicketActivity(ctx, receipt, "classification", aiActor, categories[value.category]);
   if (!receipt.classificationJob?.classifyOnly) await routeSupportReply(ctx, receipt._id);
 }
 
@@ -307,5 +298,52 @@ export const expireJob = internalMutation({
         classificationFallback("Analyse interrompue : classement à vérifier."),
       );
     return null;
+  },
+});
+
+// One-time import of reviewed labels. Never route a reply, alter triage or reopen an old ticket.
+export const migrateCategories = internalMutation({
+  args: {
+    shopId: v.id("shops"),
+    entries: v.array(
+      v.object({
+        receiptId: v.id("emailReceipts"),
+        category: categoryValidator,
+        needsReview: v.boolean(),
+      }),
+    ),
+  },
+  returns: v.number(),
+  handler: async (ctx, { shopId, entries }) => {
+    if (entries.length > 80) throw new ConvexError("BatchTooLarge");
+    let changed = 0;
+    for (const { receiptId, category, needsReview } of entries) {
+      const receipt = await ctx.db.get(receiptId);
+      if (
+        !receipt ||
+        receipt.shopId !== shopId ||
+        receipt.status !== "processed" ||
+        receipt.classificationJob ||
+        receipt.expiresAt <= Date.now() ||
+        receipt.classification?.source === "manual" ||
+        receipt.classification?.version !== 1 ||
+        (receipt.automaticClassification && receipt.automaticClassification.version !== 1)
+      )
+        continue;
+      const classification: Classification = {
+        category,
+        needsReview,
+        reason: categories[category],
+        source: "ai",
+        version: CLASSIFICATION_VERSION,
+      };
+      await ctx.db.patch(receiptId, {
+        classification,
+        automaticClassification: classification,
+        classificationUpdatedAt: Date.now(),
+      });
+      changed++;
+    }
+    return changed;
   },
 });

@@ -1,4 +1,4 @@
-import type { Category, Priority } from "./emailClassificationPolicy";
+import type { Category } from "./emailClassificationPolicy";
 import type { supportedEmailLanguage } from "./shopLanguage";
 
 export const AUTO_REPLY_DELAY = 15 * 60_000;
@@ -8,7 +8,6 @@ export const PROCESS_VERSION = 1;
 export type ProcessRule = {
   id: string;
   category: Category;
-  priority: Priority;
   condition: string;
   render: (
     language: NonNullable<ReturnType<typeof supportedEmailLanguage>>,

@@ -2,7 +2,7 @@ import { v } from "convex/values";
 
 export const activityActions = {
   triage: "Orientation du message",
-  classification: "Catégorie et importance",
+  classification: "Catégorie",
   generation_requested: "Demande de génération",
   draft_generated: "Proposition SAV préparée",
   draft_edited: "Brouillon enregistré",

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { components } from "../_generated/api";
 import type { ActionCtx } from "../_generated/server";
 import {
+  categoryKeys,
   classificationInstructions,
   classificationReasons,
   guardClassification,
@@ -18,7 +19,7 @@ export async function classifySupportEmail(
   truncated: boolean,
 ) {
   const agent = new Agent(components.agent, {
-    name: "SAV category and importance",
+    name: "SAV category",
     languageModel: createOpenAI({ apiKey: key }).responses(TRIAGE_MODEL),
     instructions: classificationInstructions,
   });
@@ -28,19 +29,7 @@ export async function classifySupportEmail(
     {
       prompt,
       schema: z.object({
-        category: z.enum([
-          "order_status",
-          "delivery_issue",
-          "damaged_item",
-          "wrong_or_missing_item",
-          "return_exchange",
-          "refund",
-          "cancellation_change",
-          "payment_issue",
-          "warranty",
-          "other",
-        ]),
-        priority: z.enum(["low", "normal", "high", "urgent"]),
+        category: z.enum(categoryKeys),
         reasonCode: z.enum(
           Object.keys(classificationReasons) as [
             keyof typeof classificationReasons,

@@ -26,8 +26,8 @@ pas de serveur Convex de développement. Utiliser son compte HandleFast habituel
    actualiser les commandes, puis ouvrir un email mentionnant une référence de
    commande. La commande et son suivi apparaissent à côté ; l’association peut
    aussi être corrigée manuellement.
-5. **Catégorie et importance** : ouvrir un email SAV, vérifier ses étiquettes,
-   utiliser les filtres puis corriger une étiquette.
+5. **Catégorie** : ouvrir un email SAV, vérifier sa catégorie,
+   utiliser le filtre puis corriger la catégorie.
 6. **Assistance humaine** : ouvrir une demande nécessitant une intervention,
    lire l’échange complet, modifier le brouillon puis marquer la conversation comme traitée.
 7. **Réponse SAV** : ouvrir une demande, modifier le brouillon, puis choisir

@@ -1,7 +1,26 @@
 import { v } from "convex/values";
-import { classificationValidator } from "./emailClassificationPolicy";
+import {
+  type Classification,
+  classificationFallback,
+  classificationValidator,
+} from "./emailClassificationPolicy";
 import { triageDecision } from "./emailTriagePolicy";
 import { humanReviewValidator } from "./humanReviewPolicy";
+
+// Transitional storage only. V1 documents may exist while the category migration runs.
+const legacyClassification = v.object({
+  ...classificationValidator.fields,
+  category: v.string(),
+  priority: v.union(v.literal("low"), v.literal("normal"), v.literal("high"), v.literal("urgent")),
+});
+const storedClassification = v.union(classificationValidator, legacyClassification);
+export function currentClassification(
+  value: typeof storedClassification.type | undefined,
+): Classification | undefined {
+  return value && "priority" in value
+    ? classificationFallback("Catégorie à vérifier après migration.")
+    : value;
+}
 
 export const receiptStatus = v.union(
   v.literal("uploading"),
@@ -33,8 +52,8 @@ export const receiptFields = {
   automaticTriage: v.optional(triageDecision),
   triageUpdatedAt: v.optional(v.number()),
   triageUpdatedBy: v.optional(v.id("profiles")),
-  classification: v.optional(classificationValidator),
-  automaticClassification: v.optional(classificationValidator),
+  classification: v.optional(storedClassification),
+  automaticClassification: v.optional(storedClassification),
   classificationUpdatedAt: v.optional(v.number()),
   classificationUpdatedBy: v.optional(v.id("profiles")),
   humanReview: v.optional(humanReviewValidator),
