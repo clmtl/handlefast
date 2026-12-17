@@ -2,6 +2,7 @@ import { useAction, useMutation, useQuery } from "convex/react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
+import type { FlowResult } from "../../convex/lib/flowLogistics";
 
 const button =
   "rounded-md border bg-background px-3 py-2 text-sm font-medium hover:bg-muted disabled:opacity-50";
@@ -191,6 +192,14 @@ export function OrderContext({
           <p className="text-xs text-muted-foreground">
             Commande vérifiée le {new Date(selected.syncedAt).toLocaleString()}.
           </p>
+          {context.canEdit && context.identityMatches && (
+            <FlowPanel
+              key={`${receiptId}-${selected._id}`}
+              receiptId={receiptId}
+              orderId={selected._id}
+              numbers={context.shipments.filter((s) => s.active).map((s) => s.number)}
+            />
+          )}
           <div className="space-y-4">
             {context.shipments.length ? (
               context.shipments.map((shipment) => (
@@ -358,6 +367,121 @@ function Shipment({ shipment, canEdit }: { shipment: Doc<"orderShipments">; canE
           </li>
         ))}
       </ol>
+    </section>
+  );
+}
+
+const flowStages: Record<string, string> = {
+  Shipped: "Expédition enregistrée",
+  Processing: "En préparation",
+  Cancel: "Annulée",
+  Closed: "Clôturée",
+  "Contact Support": "Contacter le support",
+  Unfulfilled: "À traiter",
+  Sourcing: "Approvisionnement",
+  Pending: "En attente",
+  "In process": "En cours",
+  Completed: "Clôturé",
+};
+function FlowPanel({
+  receiptId,
+  orderId,
+  numbers,
+}: {
+  receiptId: Id<"emailReceipts">;
+  orderId: Id<"shopifyOrders">;
+  numbers: string[];
+}) {
+  const read = useAction(api.flowpallet.forEmail);
+  const [data, setData] = useState<FlowResult | null>();
+  const [loading, setLoading] = useState(false);
+  const query = async () => {
+    setLoading(true);
+    setData(undefined);
+    try {
+      setData(await read({ receiptId, orderId }));
+    } catch {
+      setData(null);
+    } finally {
+      setLoading(false);
+    }
+  };
+  return (
+    <section className="rounded-lg border p-3 space-y-3 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h4 className="font-semibold">Flowpallet</h4>
+          <p className="text-xs text-muted-foreground">Logistique et dossier SAV · Lecture seule</p>
+        </div>
+        <button type="button" className={button} disabled={loading} onClick={() => void query()}>
+          {loading ? "Vérification…" : data ? "Actualiser" : "Consulter"}
+        </button>
+      </div>
+      {data === null && (
+        <p role="status">
+          Aucune correspondance certaine ou connexion indisponible. Vérifiez la commande dans
+          Flowpallet.
+        </p>
+      )}
+      {data && (
+        <div className="space-y-2 break-words">
+          <p className="font-medium">{flowStages[data.stage] ?? data.stage}</p>
+          {data.trackingUnavailable && <p>Suivi indisponible. Vérifiez auprès du transporteur.</p>}
+          {data.parcels.map((p) => (
+            <div
+              key={`${p.carrier}-${p.number}-${p.localNumber}`}
+              className="space-y-1 border-t pt-2"
+            >
+              <p>{statuses[p.status] ?? (p.status || "Statut inconnu")}</p>
+              <p>
+                {p.carrier} {p.number}
+              </p>
+              {(p.localCarrier || p.localNumber) && (
+                <p>
+                  Livraison locale · {p.localCarrier} {p.localNumber}
+                </p>
+              )}
+              {p.lastScan && (
+                <p>Dernier événement le {new Date(p.lastScan).toLocaleString("fr-FR")}</p>
+              )}
+              {p.degraded && (
+                <p className="text-amber-700">Suivi en cache ou incomplet, à confirmer.</p>
+              )}
+              {p.number && numbers.length > 0 && !numbers.includes(p.number) && (
+                <p className="text-amber-700">
+                  Numéro différent de Shopify, à vérifier avant de répondre.
+                </p>
+              )}
+            </div>
+          ))}
+          {data.ticketUnavailable ? (
+            <p>État du dossier SAV indisponible.</p>
+          ) : data.ticket ? (
+            <div className="space-y-2 border-t pt-2">
+              <p className="font-medium">
+                Dossier SAV · {flowStages[data.ticket.status] ?? data.ticket.status}
+                {data.ticket.unread ? " · Non lu" : ""}
+              </p>
+              {data.ticket.messages.length > 0 && (
+                <details>
+                  <summary className="cursor-pointer">Derniers messages internes</summary>
+                  {data.ticket.messages.map((m) => (
+                    <div key={`${m.date}-${m.text}`} className="mt-2 border-l-2 pl-2">
+                      <p className="text-xs text-muted-foreground">{m.date}</p>
+                      <p className="whitespace-pre-line">{m.text}</p>
+                    </div>
+                  ))}
+                </details>
+              )}
+            </div>
+          ) : (
+            <p>Aucun dossier SAV actif signalé.</p>
+          )}
+          <p className="text-xs text-muted-foreground">
+            Consulté le {new Date(data.checkedAt).toLocaleString("fr-FR")}
+          </p>
+        </div>
+      )}
     </section>
   );
 }

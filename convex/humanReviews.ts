@@ -14,6 +14,7 @@ import { hasShopAccess, requireInboxScope, requireShopMembership } from "./lib/a
 import { activeAutoReply, signSupportReply, supportSignature } from "./lib/automaticReplyPolicy";
 import { categoryValidator } from "./lib/emailClassificationPolicy";
 import { currentClassification } from "./lib/emailReceiptValidators";
+import { flowInput } from "./lib/flowLogistics";
 import { humanReviewContext } from "./lib/humanReviewContext";
 import {
   blockReason,
@@ -439,6 +440,7 @@ export const claim = internalMutation({
   returns: v.union(
     v.null(),
     v.object({
+      flow: v.optional(flowInput),
       prompt: v.string(),
       contextKey: v.string(),
       empty: v.boolean(),
@@ -470,7 +472,20 @@ export const claim = internalMutation({
         job: { ...job, startedAt: Date.now() },
       },
     });
+    const order = context.cached?.selected;
+    const incident = ["tracking_issue", "delivery_issue"].includes(
+      currentClassification(receipt.classification)?.category ?? "",
+    );
     return {
+      flow:
+        incident && context.cached?.identityMatches && order && context.cached.mode === "automatic"
+          ? {
+              shopId: receipt.shopId,
+              domain: context.cached.domain,
+              gid: order.gid,
+              name: order.name,
+            }
+          : undefined,
       prompt: context.prompt,
       contextKey: context.contextKey,
       empty: context.empty,

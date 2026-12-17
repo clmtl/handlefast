@@ -27,6 +27,7 @@ import type * as emailReceipts from "../emailReceipts.js";
 import type * as emailRetention from "../emailRetention.js";
 import type * as emailTranslation from "../emailTranslation.js";
 import type * as emailTriage from "../emailTriage.js";
+import type * as flowpallet from "../flowpallet.js";
 import type * as gmailConnections from "../gmailConnections.js";
 import type * as gmailReconciliation from "../gmailReconciliation.js";
 import type * as gmailReplyCopies from "../gmailReplyCopies.js";
@@ -57,6 +58,8 @@ import type * as lib_emailTranslationPolicy from "../lib/emailTranslationPolicy.
 import type * as lib_emailTransport from "../lib/emailTransport.js";
 import type * as lib_emailTriageModel from "../lib/emailTriageModel.js";
 import type * as lib_emailTriagePolicy from "../lib/emailTriagePolicy.js";
+import type * as lib_flowLogistics from "../lib/flowLogistics.js";
+import type * as lib_flowReader from "../lib/flowReader.js";
 import type * as lib_gmailApi from "../lib/gmailApi.js";
 import type * as lib_humanReviewContext from "../lib/humanReviewContext.js";
 import type * as lib_humanReviewModel from "../lib/humanReviewModel.js";
@@ -137,6 +140,7 @@ declare const fullApi: ApiFromModules<{
   emailRetention: typeof emailRetention;
   emailTranslation: typeof emailTranslation;
   emailTriage: typeof emailTriage;
+  flowpallet: typeof flowpallet;
   gmailConnections: typeof gmailConnections;
   gmailReconciliation: typeof gmailReconciliation;
   gmailReplyCopies: typeof gmailReplyCopies;
@@ -167,6 +171,8 @@ declare const fullApi: ApiFromModules<{
   "lib/emailTransport": typeof lib_emailTransport;
   "lib/emailTriageModel": typeof lib_emailTriageModel;
   "lib/emailTriagePolicy": typeof lib_emailTriagePolicy;
+  "lib/flowLogistics": typeof lib_flowLogistics;
+  "lib/flowReader": typeof lib_flowReader;
   "lib/gmailApi": typeof lib_gmailApi;
   "lib/humanReviewContext": typeof lib_humanReviewContext;
   "lib/humanReviewModel": typeof lib_humanReviewModel;
