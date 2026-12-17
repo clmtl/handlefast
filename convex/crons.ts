@@ -51,4 +51,5 @@ crons.interval(
 );
 crons.interval("sync direct Gmail mailboxes", { minutes: 1 }, internal.gmailConnections.poll);
 crons.interval("check logistics investigations", { minutes: 5 }, internal.supplierInquiries.scan);
+crons.interval("check Shopify refunds", { minutes: 1 }, internal.refundCases.scan);
 export default crons;

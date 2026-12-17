@@ -13,6 +13,7 @@ import { translation } from "./lib/emailTranslationPolicy";
 import { supplierCaseFields } from "./lib/incidentModel";
 import { savProcedureOverride, savProfileValidator, savWorkflow } from "./lib/legacySavFields";
 import { knowledgeFields } from "./lib/productPolicy";
+import { refundFields } from "./lib/refundPolicy";
 import { guidedFields } from "./lib/shopifyGuidedModel";
 import { activityAction, activityActor } from "./lib/ticketActivityPolicy";
 import { trackingNoticeMode, trackingScenario } from "./lib/trackingScenario";
@@ -177,6 +178,11 @@ export default defineSchema({
     .index("by_replyId", ["replyId"])
     .index("by_shopId_and_gid", ["shopId", "gid"])
     .index("by_nextCheck", ["nextCheck"]),
+  refundCases: defineTable(refundFields)
+    .index("by_receipt", ["receiptId"])
+    .index("by_order", ["orderId", "state"])
+    .index("by_org", ["organizationId", "state", "createdAt"])
+    .index("by_next", ["nextCheck"]),
   productKnowledge: defineTable(knowledgeFields).index("by_product", [
     "shopId",
     "product",
@@ -377,6 +383,7 @@ export default defineSchema({
     autoReplyRules: v.optional(v.array(replyRule)),
     autoReplyRevision: v.optional(v.number()),
     autoReplyActivatedAt: v.optional(v.number()),
+    refundsActivatedAt: v.optional(v.number()),
     productsActivatedAt: v.optional(v.number()),
     deadlinesActivatedAt: v.optional(v.number()),
     changesActivatedAt: v.optional(v.number()),
