@@ -1,9 +1,9 @@
 import { v } from "convex/values";
 import { env, internalMutation, query } from "./_generated/server";
 import { requireShopMembership } from "./lib/authorization";
-import { trackingScenario } from "./lib/savPlaybook";
 import { attribute, humanActor, systemActor } from "./lib/ticketActivity";
 import { inspectTrackingNotice, saveTrackingNoticeDraft } from "./lib/trackingNotice";
+import { trackingScenario } from "./lib/trackingScenario";
 
 export const list = query({
   args: { shopId: v.id("shops"), scenario: trackingScenario },

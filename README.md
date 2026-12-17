@@ -163,16 +163,10 @@ context. It uses cached order/parcel information and the existing backend-only
 
 ## Automatic support replies (feature 7)
 
-Untouched shops automatically handle low- and normal-priority order status requests.
-Owners/admins can pause or customize the rules. The preset applies to new receipts. GPT-6 Luna
-selects a bounded response type, rendered using cached facts and reviewed
-French, English, Spanish or German templates in the shop’s primary Shopify language. SES sends the reply, and individual Reply-To aliases preserve
-conversations across provider Message-ID rewrites.
-Uncertain requests and failed/ambiguous sends return to human handling. The reader
-shows the actual response and provider acceptance status. Uses existing backend
-`OPENAI_API_KEY` and `SES_SHOP_CREDENTIALS`; no Shopify/17TRACK calls are made by this
-pipeline. See [behavior and staging acceptance](docs/automatic-support-replies.md).
-
+New SAV replies require a validated, versioned rule and explicit shop activation.
+There are no automatic responses by default. Eligible replies are scheduled for
+15 minutes after receipt and rechecked at dispatch. Decisions and actions stay
+with staff. See [the SAV reply policy](docs/automatic-support-replies.md).
 
 ## Proactive delivery notifications (feature 8)
 

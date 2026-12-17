@@ -1,23 +1,12 @@
 import type { Doc } from "../_generated/dataModel";
 import { env, type MutationCtx, type QueryCtx } from "../_generated/server";
 import { cachedOrderContext } from "../orderContext";
-import {
-  effectiveReplyPolicy,
-  matchesRule,
-  orderIdentityDraft,
-  renderAutomaticReply,
-} from "./automaticReplyPolicy";
+import { effectiveReplyPolicy, matchesRule } from "./automaticReplyPolicy";
 import { emailOrderReferences } from "./commerceModel";
 import { REVIEW_VERSION, type ReviewWarning, replyBlockReason } from "./humanReviewPolicy";
-import {
-  carrierTrackingUrl,
-  deliveryTimeframe,
-  redactPrivateOrderLinks,
-  reportedTrackingNumber,
-} from "./savDelivery";
-import { defaultSavProfile, effectiveSavProcedures, stepAvailable } from "./savPlaybook";
+import { carrierTrackingUrl, redactPrivateOrderLinks, reportedTrackingNumber } from "./savDelivery";
 import { shopifyContactAddress } from "./shopifyContact";
-import { shopLocale, supportedEmailLanguage } from "./shopLanguage";
+import { shopLocale } from "./shopLanguage";
 import { shipmentTrackingUrl, trackingUpdateShop } from "./storefrontTrackingShops";
 
 export async function humanReviewContext(
@@ -174,20 +163,13 @@ export async function humanReviewContext(
       : replyBlockReason(
           env.REQUIRE_EMAIL_APPROVAL !== "true" &&
             policy.enabled &&
-            (!policy.preset || Boolean(receipt.autoReplyEligibility?.eligible)),
+            Boolean(receipt.autoReplyEligibility?.eligible),
           receipt.classification,
           matchesRule(policy.rules, receipt.classification),
         );
   const replyLocale = await shopLocale(ctx, receipt.shopId);
   const reason = ruleReason;
   const conversation = message?.conversationId ? await ctx.db.get(message.conversationId) : null;
-  const workflow = conversation?.savWorkflow;
-  const profile = settings?.savProfile ?? defaultSavProfile;
-  const procedures = effectiveSavProcedures(settings?.savProcedures);
-  const procedure = procedures.find((item) => item.enabled && item.id === workflow?.procedureId);
-  const step = procedure?.steps.find(
-    (item) => item.id === workflow?.stepId && stepAvailable(procedure.id, item.id, profile),
-  );
   const conversationId = message?.conversationId;
   const [thread, sent] = conversationId
     ? await Promise.all([
@@ -210,7 +192,6 @@ export async function humanReviewContext(
   const relatedSent = sent.filter(
     (reply) => reply.shopId === receipt.shopId && reply.payload?.to[0] === contact,
   );
-  const lastSentHere = relatedSent.find((reply) => reply.receiptId === receipt._id);
   const history = [
     ...thread
       .filter(
@@ -242,67 +223,14 @@ export async function humanReviewContext(
     .sort((a, b) => b.at - a.at)
     .slice(0, 8)
     .reverse();
-  const matchesInbound =
-    workflow &&
-    (workflow.receiptId
-      ? workflow.receiptId === receipt._id
-      : workflow.updatedAt >= receipt.receivedAt);
-  const currentStep = Boolean(
-    matchesInbound && (!lastSentHere || workflow.revision > (lastSentHere.workflowRevision ?? 0)),
-  );
-  const selectedStep =
-    step && currentStep
-      ? {
-          procedureId: workflow?.procedureId,
-          id: step.id,
-          label: step.label,
-          instructions: step.instructions,
-          template: step.template,
-          verifiedAction: workflow?.confirmed ? step.confirmation : null,
-        }
-      : null;
-  const previousStep =
-    step && !currentStep
-      ? { procedureId: workflow?.procedureId, id: step.id, label: step.label }
-      : null;
-  const candidates = procedures
-    .filter(
-      (item) =>
-        item.enabled &&
-        !item.id.startsWith("notify_") &&
-        (item.id === workflow?.procedureId ||
-          item.categories.includes(receipt.classification?.category ?? "other")),
-    )
-    .map(({ id, label, steps }) => ({
-      id,
-      label,
-      steps: steps.filter((item) => stepAvailable(id, item.id, profile)),
-    }));
-  const playbook = {
-    profile,
-    selectedStep,
-    previousStep,
-    candidates: candidates.map((candidate) => ({
-      ...candidate,
-      steps: candidate.steps.map(({ id, label, template, instructions, confirmation }) => ({
-        id,
-        label,
-        template,
-        instructions: instructions.slice(0, 250),
-        requiresConfirmation: Boolean(confirmation),
-      })),
-    })),
-  };
   const customerLocale = usable?.customerLocale ?? null;
   // Capture only the chosen order, never broad candidates or private delivery addresses.
+  const shop = await ctx.db.get(receipt.shopId);
   const input = {
     replyLocale,
     customerLocale,
-    shopName: conversation ? ((await ctx.db.get(receipt.shopId))?.name ?? null) : null,
-    playbook,
+    shopName: shop?.name ?? null,
     delivery: {
-      timeframe: deliveryTimeframe,
-      timeframePlaceholder: "{{DELIVERY_TIMEFRAME}}",
       preparing: Boolean(preparingOrder),
       deadlineExceeded,
       reportedNumber: reportedNumber ?? null,
@@ -355,11 +283,10 @@ export async function humanReviewContext(
   const prompt = JSON.stringify(input);
   const contextKey = JSON.stringify({
     reviewVersion: REVIEW_VERSION,
+    signature: shop?.supportSignatureName ?? input.shopName,
     replyLocale,
     customerLocale,
-    workflow: workflow ? [workflow.procedureId, workflow.stepId, workflow.revision] : null,
     history: history.map(({ id, at }) => [id, at]),
-    savSettings: settings?.savRevision ?? 0,
     classification: receipt.classification ?? null,
     classificationUpdatedAt: receipt.classificationUpdatedAt ?? null,
     reason,
@@ -386,6 +313,7 @@ export async function humanReviewContext(
     prompt,
     automaticPrompt: JSON.stringify({
       email: input.email,
+      history: input.history,
       classification: input.classification,
       hasOrder: Boolean(usable),
       hasReference: Boolean(message && emailOrderReferences(message).length),
@@ -395,75 +323,14 @@ export async function humanReviewContext(
     replyLocale,
     reason,
     customerLocale,
-    selectedStep,
-    workflowActive: Boolean(procedure && step),
-    workflowRevision: procedure && step ? workflow?.revision : undefined,
     preparingOrder,
     trackingNumbers: shipments.map((shipment) => shipment.number),
     trackingUrls,
     deliveryLinks,
     reportedNumber,
-    candidates,
     warnings,
     empty: !body,
     tooLarge: new TextEncoder().encode(prompt).length > 96_000,
     orderSyncedAt: usable?.syncedAt ?? null,
-    identityMismatch: Boolean(cached?.selected && !cached.identityMatches),
-    missingReference: Boolean(
-      message &&
-        ["order_status", "delivery_issue"].includes(receipt.classification?.category ?? "") &&
-        !cached?.selected &&
-        emailOrderReferences(message).length === 0,
-    ),
-  };
-}
-
-export function reviewReplyContext(
-  review: Doc<"emailReceipts">["humanReview"],
-  context: Awaited<ReturnType<typeof humanReviewContext>>,
-  classification: Doc<"emailReceipts">["classification"],
-  signature: string,
-) {
-  const current = review?.contextKey === context.contextKey;
-  const proposal = current && !review?.job ? review?.proposal : undefined;
-  const recommendation = proposal?.recommendation;
-  const procedure = context.candidates.find((item) => item.id === proposal?.procedureId);
-  const step = procedure?.steps.find((item) => item.id === recommendation?.stepId);
-  const pendingStep =
-    procedure &&
-    step &&
-    (context.selectedStep?.id !== step.id || context.selectedStep.procedureId !== procedure.id)
-      ? { procedure, step }
-      : undefined;
-  const language = supportedEmailLanguage(
-    (current ? review?.draftLocale : undefined) ?? context.customerLocale,
-  );
-  const canSuggestDraft =
-    !context.workflowActive &&
-    language &&
-    (!recommendation || (recommendation.action === "reply" && !recommendation.stepId));
-  const suggestedDraft =
-    canSuggestDraft &&
-    language &&
-    context.identityMismatch &&
-    ["order_status", "delivery_issue"].includes(classification?.category ?? "")
-      ? orderIdentityDraft(language, signature)
-      : canSuggestDraft && context.missingReference && language
-        ? renderAutomaticReply({ intent: "reference", confidence: 1 }, language, "order_status", {
-            statuses: [],
-            preparing: false,
-            missingOrder: true,
-            hasReference: false,
-            shopName: signature,
-          })
-        : null;
-
-  return {
-    proposal,
-    pendingStep,
-    suggestedDraft,
-    draft:
-      review?.draftLocale && !pendingStep?.step.confirmation ? proposal?.draftReply : undefined,
-    stepRequiresConfirmation: Boolean(pendingStep?.step.confirmation),
   };
 }

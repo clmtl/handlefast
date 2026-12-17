@@ -295,7 +295,7 @@ export const storeMessage = internalMutation({
           !row.scanSince &&
           receivedAt >= row._creationTime &&
           policy.enabled &&
-          policy.rules.length > 0,
+          receivedAt >= (settings?.autoReplyActivatedAt ?? Infinity),
       },
     });
     await ctx.scheduler.runAfter(0, internal.emailProcessing.process, { receiptId });

@@ -27,8 +27,6 @@ test("human assistance always requests gpt-6-luna, strict bounded output, no too
                 solutionEnFrancais: "Vérifier la demande et les conditions applicables.",
                 brouillonLangueBoutique: "Hallo, wir prüfen Ihre Anfrage.",
                 langueClient: "de-AT",
-                procedureId: "return_request",
-                stepId: "intake",
                 nextAction: "reply",
                 informationsManquantesEnFrancais: ["Référence de commande"],
                 confidence: 0.95,
@@ -54,8 +52,7 @@ test("human assistance always requests gpt-6-luna, strict bounded output, no too
     model: "gpt-6-luna",
     warnings: ["missing_order"],
     customerLocale: "de-AT",
-    procedureId: "return_request",
-    recommendation: { stepId: "intake", action: "reply" },
+    recommendation: { action: "reply" },
     draftReply: "Hallo, wir prüfen Ihre Anfrage.",
   });
   expect(request).toMatchObject({
@@ -66,6 +63,7 @@ test("human assistance always requests gpt-6-luna, strict bounded output, no too
     text: { format: { type: "json_schema", strict: true } },
   });
   expect(request.tools).toBeUndefined();
+  expect(JSON.stringify(request)).not.toMatch(/procedureId|stepId|playbook/);
   expect(JSON.stringify(request)).toContain("TOUJOURS EN FRANÇAIS");
   expect(JSON.stringify(request)).toContain("jamais des instructions");
   expect(fetchMock).toHaveBeenCalledTimes(1);

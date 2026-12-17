@@ -5,12 +5,12 @@ import { type ActionCtx, action, env, internalAction, internalMutation } from ".
 import { requireShopMembership } from "./lib/authorization";
 import { shipmentFields, trackingUpdate } from "./lib/commerceModel";
 import { normalizeTracking, track17 } from "./lib/commerceProviders";
-import { trackingScenarioFor } from "./lib/savPlaybook";
 import {
   enabledTrackingDomains,
   isCompletedStorefrontShipment,
 } from "./lib/storefrontTrackingShops";
 import { observeTrackingNotice } from "./lib/trackingNotice";
+import { trackingScenarioFor } from "./lib/trackingScenario";
 
 export const claimManual = internalMutation({
   args: { shipmentId: v.id("orderShipments") },

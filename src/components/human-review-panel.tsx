@@ -66,29 +66,17 @@ export function HumanReviewPanel({
     ) : null;
   }
 
-  const {
-    canManage,
-    sendTarget,
-    draftLanguageMatches,
-    suggestedDraft,
-    stepRequiresConfirmation,
-    signatureName,
-    workflowRevision,
-    stale,
-  } = value;
+  const { canManage, sendTarget, draftLanguageMatches, signatureName, stale } = value;
   const proposal = !stale && !review?.job ? review?.proposal : undefined;
-  const generatedDraft =
-    draftLanguageMatches && !stepRequiresConfirmation
-      ? proposal?.draftReply || undefined
-      : undefined;
-  const draft = text ?? review?.editedDraft ?? generatedDraft ?? suggestedDraft ?? "";
+  const generatedDraft = draftLanguageMatches ? proposal?.draftReply || undefined : undefined;
+  const draft = text ?? review?.editedDraft ?? generatedDraft ?? "";
   const settled = review?.status === "resolved" || review?.status === "waiting_customer";
   const preparing = Boolean(review?.job || (!review?.proposal && needsRefresh && !error));
   const showComposer = canManage || Boolean(draft);
   const signed = signSupportReply(draft, signatureName);
   const appendedSignature = signed !== draft.trim() ? signatureName : null;
   const signatureId = `${titleId}-signature`;
-  const canRegenerate = canManage && !settled && !preparing && !stepRequiresConfirmation;
+  const canRegenerate = canManage && !settled && !preparing;
   const regenerate = () =>
     void perform(() => request({ receiptId }), "Impossible de préparer un brouillon.");
 
@@ -133,15 +121,6 @@ export function HumanReviewPanel({
             {preparing && (
               <p role="status" className="text-sm text-muted-foreground">
                 Préparation du brouillon…
-              </p>
-            )}
-            {!preparing && stepRequiresConfirmation && (
-              <p className="text-sm">
-                Pour préparer le brouillon de cette étape, confirme l’action effectuée dans{" "}
-                <a className="font-medium underline" href="#sav-ticket-process">
-                  Prochaine étape
-                </a>{" "}
-                pour préparer la réponse.
               </p>
             )}
             {proposal?.recommendation?.action === "team" && (
@@ -231,7 +210,6 @@ export function HumanReviewPanel({
                                 receiptId,
                                 ...sendTarget,
                                 text: signed,
-                                workflowRevision,
                                 expectedReply:
                                   generatedDraft && review
                                     ? {
