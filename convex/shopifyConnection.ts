@@ -17,6 +17,7 @@ export const status = query({
   returns: v.object({
     domain: v.union(v.string(), v.null()),
     connected: v.boolean(),
+    discounts: v.boolean(),
     primaryLocale: v.union(v.string(), v.null()),
     canManage: v.boolean(),
     canRefresh: v.boolean(),
@@ -35,6 +36,7 @@ export const status = query({
     return {
       domain: row?.domain ?? null,
       connected: row?.status === "active",
+      discounts: !!row?.scopes.includes("read_discounts"),
       primaryLocale: row?.status === "active" ? (row.primaryLocale ?? null) : null,
       canManage: ["owner", "admin"].includes(membership.role),
       canRefresh: membership.role !== "viewer",
@@ -186,6 +188,69 @@ export const uninstalled = internalMutation({
       generation: crypto.randomUUID(),
     });
     await ctx.scheduler.runAfter(0, internal.commerceMaintenance.purge, args);
+    return null;
+  },
+});
+
+export const requestDiscounts = internalMutation({
+  args: { shopId: v.id("shops"), hash: v.string() },
+  returns: v.object({ domain: v.string(), clientId: v.string(), origin: v.string() }),
+  handler: async (ctx, { shopId, hash }) => {
+    const { membership, profile } = await requireShopMembership(ctx, shopId);
+    assertCanManageOrganization(membership);
+    const row = await ctx.db
+      .query("shopifyConnections")
+      .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
+      .unique();
+    if (
+      row?.status !== "active" ||
+      row.scopes.length !== 1 ||
+      row.scopes[0] !== "read_orders" ||
+      !env.SITE_URL
+    )
+      throw new ConvexError("ConnectionChanged");
+    await ctx.db.patch(row._id, {
+      discountRequest: {
+        generation: row.generation,
+        hash,
+        profile: profile._id,
+        expires: Date.now() + 600000,
+      },
+    });
+    return { domain: row.domain, clientId: row.clientId, origin: new URL(env.SITE_URL).origin };
+  },
+});
+export const grantDiscounts = internalMutation({
+  args: {
+    id: v.id("shopifyConnections"),
+    hash: v.string(),
+    generation: v.string(),
+    credential: v.optional(v.object({ token: v.string(), expires: v.number() })),
+  },
+  returns: v.null(),
+  handler: async (ctx, a) => {
+    const row = await ctx.db.get(a.id);
+    if (!row?.discountRequest || row.status !== "active")
+      throw new ConvexError("ConnectionChanged");
+    const { membership, profile } = await requireShopMembership(ctx, row.shopId);
+    assertCanManageOrganization(membership);
+    const req = row.discountRequest;
+    if (
+      req.profile !== profile._id ||
+      req.hash !== a.hash ||
+      req.generation !== row.generation ||
+      a.generation !== row.generation ||
+      Date.now() >= req.expires
+    )
+      throw new ConvexError("ConnectionChanged");
+    // No replacement of the shop, its generation, existing orders or hooks.
+    if (a.credential)
+      await ctx.db.patch(a.id, {
+        token: a.credential.token,
+        tokenExpiresAt: a.credential.expires,
+        scopes: ["read_orders", "read_discounts"],
+        discountRequest: undefined,
+      });
     return null;
   },
 });

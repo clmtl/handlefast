@@ -12,6 +12,14 @@ export const connectionFields = {
   token: v.string(),
   tokenExpiresAt: v.number(),
   scopes: v.array(v.string()),
+  discountRequest: v.optional(
+    v.object({
+      hash: v.string(),
+      profile: v.id("profiles"),
+      generation: v.string(),
+      expires: v.number(),
+    }),
+  ),
   generation: v.string(),
   status: v.union(v.literal("active"), v.literal("disconnected")),
   nextSyncAt: v.number(),
