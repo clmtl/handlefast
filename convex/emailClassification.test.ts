@@ -6,9 +6,11 @@ import { api, components, internal } from "./_generated/api";
 import { classifySupportEmail } from "./lib/emailClassificationModel";
 import {
   type Classification,
+  categoryKeys,
   classificationFallback,
   classificationPrompt,
   guardClassification,
+  requiresDecision,
 } from "./lib/emailClassificationPolicy";
 import schema from "./schema";
 
@@ -16,14 +18,13 @@ vi.mock("./lib/emailClassificationModel", () => ({ classifySupportEmail: vi.fn()
 const modules = import.meta.glob(["./**/*.ts", "!./**/*.test.ts"]);
 const model = vi.mocked(classifySupportEmail);
 const automatic: Classification = {
-  category: "damaged_item",
-  priority: "high",
+  category: "product_issue",
   reason: "Article inutilisable à réception.",
   needsReview: false,
   confidence: 0.98,
   source: "ai",
   model: "gpt-6-luna",
-  version: 1,
+  version: 2,
 };
 
 beforeEach(() => {
@@ -190,13 +191,11 @@ test("manual correction wins an in-flight AI response and preserves the automati
   await f.shop.client.mutation(api.emailClassification.correct, {
     receiptId: f.receiptId,
     category: "refund",
-    priority: "urgent",
   });
   await f.t.mutation(internal.emailClassification.complete, { ...args, classification: automatic });
   expect(await f.t.run((ctx) => ctx.db.get(f.receiptId))).toMatchObject({
     classification: {
       category: "refund",
-      priority: "urgent",
       source: "manual",
       needsReview: false,
     },
@@ -300,7 +299,6 @@ test("unauthenticated and cross-shop access is denied; viewers read but cannot w
       client.mutation(api.emailClassification.correct, {
         receiptId: f.receiptId,
         category: "refund",
-        priority: "high",
       }),
     ).rejects.toThrow();
     await expect(
@@ -322,7 +320,6 @@ test("unauthenticated and cross-shop access is denied; viewers read but cannot w
     f.shop.client.mutation(api.emailClassification.correct, {
       receiptId: f.receiptId,
       category: "refund",
-      priority: "high",
     }),
   ).rejects.toThrow("Forbidden");
   await expect(
@@ -332,30 +329,29 @@ test("unauthenticated and cross-shop access is denied; viewers read but cannot w
   await f.shop.client.mutation(api.emailClassification.correct, {
     receiptId: f.receiptId,
     category: "refund",
-    priority: "high",
   });
 });
 
-test("category and priority filters intersect before pagination and exclude expired receipts even with an old asOf", async () => {
+test("category filter applies before pagination and exclude expired receipts even with an old asOf", async () => {
   const f = await fixture();
   await f.t.run(async (ctx) => {
     const original = await ctx.db.get(f.receiptId);
     if (!original) throw new Error("Missing receipt");
     const { _id, _creationTime, ...fields } = original;
-    for (const [key, category, priority] of [
-      ["a", "refund", "high"],
-      ["b", "refund", "normal"],
-      ["c", "delivery_issue", "high"],
+    for (const [key, category] of [
+      ["a", "refund"],
+      ["b", "refund"],
+      ["c", "delivery_issue"],
     ] as const) {
       await ctx.db.insert("emailReceipts", {
         ...fields,
         key,
         classificationJob: undefined,
-        classification: { ...automatic, category, priority },
+        classification: { ...automatic, category },
       });
     }
     await ctx.db.patch(f.receiptId, {
-      classification: { ...automatic, category: "refund", priority: "high" },
+      classification: { ...automatic, category: "refund" },
       expiresAt: Date.now() - 1,
     });
   });
@@ -368,27 +364,19 @@ test("category and priority filters intersect before pagination and exclude expi
   const both = await f.shop.client.query(api.emailTriage.list, {
     ...args,
     category: "refund",
-    priority: "high",
   });
   expect(both.page).toHaveLength(1);
-  expect(both.page[0].classification).toMatchObject({ category: "refund", priority: "high" });
+  expect(both.page[0].classification).toMatchObject({ category: "refund" });
   const category = await f.shop.client.query(api.emailTriage.list, {
     ...args,
     category: "refund",
     paginationOpts: { numItems: 25, cursor: null },
   });
   expect(category.page).toHaveLength(2);
-  const priority = await f.shop.client.query(api.emailTriage.list, {
-    ...args,
-    priority: "high",
-    paginationOpts: { numItems: 25, cursor: null },
-  });
-  expect(priority.page).toHaveLength(2);
   await expect(
     f.shop.client.mutation(api.emailClassification.correct, {
       receiptId: f.receiptId,
       category: "refund",
-      priority: "high",
     }),
   ).rejects.toThrow("EmailUnavailable");
 });
@@ -431,17 +419,14 @@ test("reply context stays within the same shop and sender", async () => {
 test("classification guards bound data and mark low confidence or truncated content for review", () => {
   const input = {
     category: "refund" as const,
-    priority: "urgent" as const,
     reasonCode: "safety_risk" as const,
     confidence: 0.6,
     needsReview: false,
   };
   expect(guardClassification(input)).toMatchObject({
     category: "other",
-    priority: "urgent",
     needsReview: true,
   });
-  expect(guardClassification({ ...input, priority: "low" })).toMatchObject({ priority: "normal" });
   expect(guardClassification({ ...input, confidence: Number.NaN })).toEqual(
     classificationFallback(),
   );
@@ -449,4 +434,64 @@ test("classification guards bound data and mark low confidence or truncated cont
   const prompt = classificationPrompt({ subject: "x".repeat(700), text: "a".repeat(10000) });
   expect(prompt.truncated).toBe(true);
   expect(prompt.prompt.length).toBeLessThan(6000);
+});
+
+test("migration applies one category per email once and leaves replies and manual edits alone", async () => {
+  const f = await fixture();
+  const legacy = {
+    ...automatic,
+    version: 1,
+    category: "cancellation_change",
+    priority: "high" as const,
+  };
+  await f.t.run((ctx) =>
+    ctx.db.patch(f.receiptId, {
+      classification: legacy,
+      automaticClassification: legacy,
+      classificationJob: undefined,
+    }),
+  );
+  const before = await f.t.run((ctx) => ctx.db.get(f.receiptId));
+  const args = {
+    shopId: f.shop.shopId,
+    entries: [{ receiptId: f.receiptId, category: "order_change" as const, needsReview: false }],
+  };
+  const migrate = () => f.t.mutation(internal.emailClassification.migrateCategories, args);
+  expect(await migrate()).toBe(1);
+  expect(await migrate()).toBe(0);
+  const after = await f.t.run((ctx) => ctx.db.get(f.receiptId));
+  expect(after?.classification).toMatchObject({ category: "order_change", version: 2 });
+  expect(after?.classification).not.toHaveProperty("priority");
+  expect(after?.automaticClassification).toEqual(after?.classification);
+  expect(after?.humanReview).toEqual(before?.humanReview);
+  expect(await f.t.run((ctx) => ctx.db.query("automaticReplies").first())).toBeNull();
+  await f.t.run((ctx) =>
+    ctx.db.patch(f.receiptId, { classification: { ...legacy, source: "manual" } }),
+  );
+  expect(await migrate()).toBe(0);
+});
+test("one choice per email with a catch-all and decision safeguards", () => {
+  expect(categoryKeys).toHaveLength(13);
+  expect(categoryKeys).toContain("other");
+  for (const key of categoryKeys) {
+    const value = guardClassification({
+      category: key,
+      reasonCode: "routine_request",
+      confidence: 0.98,
+      needsReview: false,
+    });
+    expect(value.category).toBe(key);
+    expect(value).not.toHaveProperty("priority");
+  }
+  expect(requiresDecision("cancellation")).toBe(true);
+  expect(requiresDecision("refund")).toBe(true);
+  expect(requiresDecision("order_change")).toBe(true);
+  expect(
+    guardClassification({
+      category: "order_status",
+      reasonCode: "safety_risk",
+      confidence: 0.98,
+      needsReview: false,
+    }).needsReview,
+  ).toBe(true);
 });
