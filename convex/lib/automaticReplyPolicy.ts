@@ -2,6 +2,7 @@ import { type Infer, v } from "convex/values";
 import { type Category, categoryValidator, requiresDecision } from "./emailClassificationPolicy";
 import { translation } from "./emailTranslationPolicy";
 import { storedReviewStatus } from "./humanReviewPolicy";
+import { incidentStep } from "./incidentModel";
 import { savLanguage, serviceSignature } from "./savCopy";
 import { containsPrivateOrderLink } from "./savDelivery";
 import { approvedRules, PROCESS_VERSION, type ProcessRule } from "./savProcess";
@@ -85,6 +86,7 @@ export const emailPayload = v.object({
 export type EmailPayload = Infer<typeof emailPayload>;
 export const emailSendProvider = v.union(v.literal("resend"), v.literal("ses"), v.literal("gmail"));
 export const automaticReplyFields = {
+  incident: v.optional(incidentStep),
   returnStep: v.optional(returnStep),
   receiptId: v.id("emailReceipts"),
   shopId: v.id("shops"),

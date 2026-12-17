@@ -50,4 +50,5 @@ crons.interval(
   internal.emailClassification.backfill,
 );
 crons.interval("sync direct Gmail mailboxes", { minutes: 1 }, internal.gmailConnections.poll);
+crons.interval("check logistics investigations", { minutes: 5 }, internal.supplierInquiries.scan);
 export default crons;

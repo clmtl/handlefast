@@ -83,7 +83,16 @@ export const expireReceipt = internalMutation({
     const replies = ctx.db
       .query("automaticReplies")
       .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId));
-    for await (const reply of replies) await ctx.db.delete(reply._id);
+    for await (const reply of replies) {
+      if (reply.incident?.reason) {
+        const inquiry = await ctx.db
+          .query("supplierCases")
+          .withIndex("by_replyId", (q) => q.eq("replyId", reply._id))
+          .unique();
+        if (inquiry) await ctx.db.delete(inquiry._id);
+      }
+      await ctx.db.delete(reply._id);
+    }
     await ctx.db.delete(receiptId);
     return null;
   },

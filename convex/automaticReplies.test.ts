@@ -1818,3 +1818,151 @@ test.each([
   expect((await requireRow(f)).status).toBe("cancelled");
   expect((await receipt(f))?.humanReview?.status).toBe("open");
 });
+
+async function incidentFixture(age = 8) {
+  const { f, gmail, o, now } = await returnFixture("Bonjour, le suivi de mon colis ne bouge plus.");
+  vi.stubEnv("FLOWPALLET_SAV", "test");
+  await f.t.run(async (ctx) => {
+    const settings = await ctx.db.query("shopSettings").first();
+    if (!settings) throw Error("settings");
+    await ctx.db.patch(settings._id, { incidentsActivatedAt: now - 1 });
+    await ctx.db.patch(f.receiptId, {
+      expiresAt: now + 30 * day,
+      classification: { ...classification, category: "tracking_issue", version: 2 },
+    });
+    await ctx.db.patch(o.orderId, { placedAt: now - 12 * day });
+    await ctx.db.patch(o.shipmentId, {
+      eventAt: now - age * day,
+      status: "InTransit",
+      milestones: undefined,
+    });
+  });
+  const id = (await requireRow(f))._id;
+  const claim = await f.t.mutation(internal.automaticReplies.claimPreparation, { id });
+  if (!claim?.incidentInput) throw Error(`No incident: ${(await requireRow(f)).reason}`);
+  const flow = {
+    stage: "Shipped",
+    trackingUnavailable: false,
+    ticketUnavailable: false,
+    checkedAt: now,
+    ticket: null,
+    parcels: [
+      {
+        number: "SYNTHETIC-NEVER-REGISTER",
+        status: "InTransit",
+        lastScan: now - age * day,
+        localNumber: "",
+        carrier: "",
+        localCarrier: "",
+        degraded: false,
+      },
+    ],
+  };
+  await f.t.mutation(internal.automaticReplies.prepared, {
+    id,
+    token: claim.token,
+    contextKey: claim.contextKey,
+    flow,
+    plan: { ...plan, customerLocale: "fr", intent: "incident" },
+  });
+  const reply = await requireRow(f);
+  expect([reply.status, reply.reason]).toEqual(["ready", undefined]);
+  const reserve = () =>
+    f.t.mutation(internal.automaticReplies.reserveIncident, {
+      id,
+      flow: { ...flow, checkedAt: Date.now() },
+      activeId: null,
+    });
+  expect(await reserve()).toBeNull();
+  vi.setSystemTime(now + 900000);
+  await f.t.run((ctx) => ctx.db.patch(gmail._id, { lastSync: Date.now() }));
+  return { f, o, id, flow, reply, reserve };
+}
+test("03: 15 minutes, single case, Gmail acknowledgement, team follow-up and at most one reminder", async () => {
+  const { f, o, id, reply, reserve } = await incidentFixture();
+  expect(reply.incident?.reason).toBe(3);
+  const caseId = (await reserve())?.open;
+  if (!caseId) throw Error(`No claim ${(await requireRow(f)).reason}`);
+  expect(await reserve()).toBeNull();
+  expect(
+    await f.t.mutation(internal.automaticReplies.finishInquiry, { caseId, ticketId: "12" }),
+  ).toBe(true);
+  const send = await f.t.mutation(internal.automaticReplies.claimSend, { id });
+  if (!send?.gmail) throw Error(`No Gmail ${(await requireRow(f)).reason}`);
+  await f.t.mutation(internal.automaticReplies.sent, { id, token: send.token, providerId: "1" });
+  expect((await receipt(f))?.humanReview?.requiresTeamAction).toBe(true);
+  const check = () => f.t.mutation(internal.supplierInquiries.checked, { caseId, result: "quiet" });
+  expect(await check()).toBe(false);
+  const c = await f.t.run((ctx) => ctx.db.get(caseId));
+  if (!c?.remindAt) throw Error("No reminder");
+  vi.setSystemTime(c.remindAt);
+  await f.t.run((ctx) => ctx.db.patch(o.connectionId, { syncedAt: Date.now() }));
+  expect(await check()).toBe(true);
+  expect(await check()).toBe(false);
+  await f.t.mutation(internal.supplierInquiries.reminded, { caseId, ok: true });
+  expect(await check()).toBe(false);
+});
+test("03: an unconfirmed case blocks both client mail and repeat opening", async () => {
+  const { f, id, reserve } = await incidentFixture();
+  const caseId = (await reserve())?.open;
+  if (!caseId) throw Error("No case");
+  expect(
+    await f.t.mutation(internal.automaticReplies.finishInquiry, { caseId, ticketId: null }),
+  ).toBe(false);
+  expect(await reserve()).toBeNull();
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id })).toBeNull();
+});
+test("03: a recent scan only needs a storefront link", async () => {
+  const { reply, reserve } = await incidentFixture(2);
+  expect(reply.payload?.text).toContain("la-combi-bebe.fr/pages/suivi-colis");
+  expect(reply.incident?.reason).toBeUndefined();
+  expect(await reserve()).toEqual({});
+});
+test("03: fresh movement before dispatch stops the enquiry", async () => {
+  const { f, id, flow } = await incidentFixture();
+  flow.parcels[0].lastScan = Date.now();
+  expect(
+    await f.t.mutation(internal.automaticReplies.reserveIncident, {
+      id,
+      flow: { ...flow, checkedAt: Date.now() },
+      activeId: null,
+    }),
+  ).toBeNull();
+  expect((await requireRow(f)).status).toBe("cancelled");
+});
+
+test.each([
+  "answered",
+  "changed",
+  "closed",
+] as const)("03: stop reminders when Flowpallet reports %s", async (result) => {
+  const { f, reserve } = await incidentFixture();
+  const caseId = (await reserve())?.open;
+  if (!caseId) throw Error("No case");
+  await f.t.mutation(internal.automaticReplies.finishInquiry, { caseId, ticketId: "12" });
+  expect(await f.t.mutation(internal.supplierInquiries.checked, { caseId, result })).toBe(false);
+  const c = await f.t.run((ctx) => ctx.db.get(caseId));
+  expect(c?.state).toBe(result === "answered" ? "answered" : "closed");
+  expect(c?.nextCheck).toBeUndefined();
+});
+test("03: existing Flowpallet case cannot be taken over", async () => {
+  const { f, id, flow } = await incidentFixture();
+  expect(
+    await f.t.mutation(internal.automaticReplies.reserveIncident, {
+      id,
+      flow: {
+        ...flow,
+        checkedAt: Date.now(),
+        ticket: { status: "Pending", unread: false, messages: [] },
+      },
+      activeId: "555",
+    }),
+  ).toBeNull();
+  expect(await f.t.run((ctx) => ctx.db.query("supplierCases").first())).toBeNull();
+});
+test("03: team intervention during the delay cancels supplier opening", async () => {
+  const { f, reserve } = await incidentFixture();
+  await f.t.run((ctx) => ctx.db.patch(f.receiptId, { automaticReplySuppressed: true }));
+  expect(await reserve()).toBeNull();
+  expect(await f.t.run((ctx) => ctx.db.query("supplierCases").first())).toBeNull();
+});

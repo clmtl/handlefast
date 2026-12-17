@@ -4,16 +4,18 @@ import { z } from "zod";
 import { components } from "../_generated/api";
 import type { ActionCtx } from "../_generated/server";
 import { AUTO_REPLY_MODEL, plannerInstructions } from "./automaticReplyPolicy";
+import { incidentPrompt } from "./incidentModel";
 
 export async function planAutomaticReply(
   ctx: ActionCtx,
   key: string,
   prompt: string,
   receiptId: string,
+  incident = false,
 ) {
   const agent = new Agent(components.agent, {
     name: "Automatic SAV reply planner",
-    instructions: plannerInstructions,
+    instructions: incident ? incidentPrompt : plannerInstructions,
     languageModel: createOpenAI({ apiKey: key }).responses(AUTO_REPLY_MODEL),
   });
   const result = await agent.generateObject(

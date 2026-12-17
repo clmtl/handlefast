@@ -11,6 +11,7 @@ export const get = query({
   args: { shopId: v.id("shops") },
   returns: v.object({
     enabled: v.boolean(),
+    incidentsEnabled: v.boolean(),
     returnsEnabled: v.boolean(),
     hasRules: v.boolean(),
     canManage: v.boolean(),
@@ -27,6 +28,7 @@ export const get = query({
     const policy = effectiveReplyPolicy(settings);
     return {
       enabled: policy.enabled,
+      incidentsEnabled: Boolean(settings?.incidentsActivatedAt && env.FLOWPALLET_SAV),
       returnsEnabled: Boolean(settings?.returnsActivatedAt && env.SAV_RETURN_CHINA),
       signatureName: shop.supportSignatureName ?? null,
       hasRules: approvedRules.length > 0,
@@ -173,10 +175,11 @@ export const activateGmailProcess = internalMutation({
 export const activateReturns = internalMutation({
   args: {
     shops: v.array(v.object({ shopId: v.id("shops"), domain: v.string(), revision: v.number() })),
+    incidents: v.optional(v.boolean()),
     dryRun: v.boolean(),
   },
   returns: v.array(v.object({ domain: v.string(), active: v.boolean(), ready: v.boolean() })),
-  handler: async (ctx, { shops, dryRun }) => {
+  handler: async (ctx, { shops, dryRun, incidents }) => {
     if (
       shops.length !== 9 ||
       new Set(shops.map((s) => s.domain)).size !== 9 ||
@@ -201,8 +204,13 @@ export const activateReturns = internalMutation({
         .query("inboundEmailRoutes")
         .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
         .first();
+      const enabledAt = incidents ? settings?.incidentsActivatedAt : settings?.returnsActivatedAt;
       const ready = Boolean(
-        env.SAV_RETURN_CHINA?.trim() &&
+        (!incidents ||
+          (settings?.returnsActivatedAt &&
+            env.FLOWPALLET_SAV &&
+            JSON.parse(env.FLOWPALLET_SAV).shops?.[shopId]?.domain === domain)) &&
+          env.SAV_RETURN_CHINA?.trim() &&
           env.OPENAI_API_KEY &&
           !requiresSavApproval() &&
           effectiveReplyPolicy(settings).enabled &&
@@ -224,10 +232,15 @@ export const activateReturns = internalMutation({
       );
       if (!dryRun) {
         if (!ready || !settings) throw new ConvexError(`ShopNotReady:${domain}`);
-        if (!settings.returnsActivatedAt)
-          await ctx.db.patch(settings._id, { returnsActivatedAt: now, updatedAt: now });
+        if (!enabledAt)
+          await ctx.db.patch(
+            settings._id,
+            incidents
+              ? { incidentsActivatedAt: now, updatedAt: now }
+              : { returnsActivatedAt: now, updatedAt: now },
+          );
       }
-      result.push({ domain, ready, active: !!settings?.returnsActivatedAt || !dryRun });
+      result.push({ domain, ready, active: !!enabledAt || !dryRun });
     }
     return result;
   },
