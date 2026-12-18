@@ -60,6 +60,7 @@ export const receiptFields = {
   ticketVisible: v.optional(v.boolean()),
   proactiveNoticeId: v.optional(v.id("delayNotices")),
   autoReplyEligibility: v.optional(v.object({ eligible: v.boolean(), revision: v.number() })),
+  relatedRequest: v.optional(v.id("emailReceipts")),
   automationBlock: v.optional(v.string()),
   automaticReplySuppressed: v.optional(v.boolean()),
   gmail: v.optional(v.object({ threadId: v.string(), sent: v.boolean() })),
