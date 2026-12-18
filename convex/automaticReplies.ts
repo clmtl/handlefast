@@ -69,6 +69,7 @@ import {
   registerRefund,
   validRefundSend,
 } from "./lib/refundDesk";
+import { holdRelated } from "./lib/relatedRequest";
 import { savLanguage, serviceSignature } from "./lib/savCopy";
 import { containsPrivateOrderLink, hasDirectTrackingLink } from "./lib/savDelivery";
 import { requiresSavApproval } from "./lib/savGate";
@@ -99,6 +100,8 @@ import { markTicketAnswered } from "./savTickets";
 
 async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision: number) {
   if (requiresSavApproval()) return { blocked: "approval_required" } as const;
+  if (receipt.relatedRequest || receipt.automationBlock === "duplicate_request")
+    return { blocked: "duplicate_request" } as const;
   if (
     receipt.source !== undefined ||
     receipt.proactiveNoticeId ||
@@ -693,6 +696,10 @@ export async function routeSupportReply(
     return;
   }
   if (receipt.autoReplyEligibility?.eligible && !receipt.classificationJob) {
+    if (await holdRelated(ctx, receipt)) {
+      await ensureHumanReview(ctx, receiptId);
+      return;
+    }
     if (receipt.classification?.category === "closure") {
       if (!(await scheduleClosure(ctx, receipt))) await ensureHumanReview(ctx, receiptId);
       return;
@@ -1597,6 +1604,10 @@ export const claimSend = internalMutation({
       return null;
     }
     if (!row.approvedBy && Date.now() < receipt.receivedAt + AUTO_REPLY_DELAY) return null;
+    if (!row.approvedBy && row.attempts === 0 && (await holdRelated(ctx, receipt))) {
+      await stop(ctx, row, "duplicate_request");
+      return null;
+    }
     if (row.expiresAt <= Date.now() || row.attempts >= 3) {
       await stop(ctx, row, "context_or_deadline_changed");
       return null;
