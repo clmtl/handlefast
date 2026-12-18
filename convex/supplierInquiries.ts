@@ -241,7 +241,7 @@ export const checked = internalMutation({
         (!receipt ||
           !settings.deadlinesActivatedAt ||
           !settings.changesActivatedAt ||
-          receipt.receivedAt < settings.deadlinesActivatedAt ||
+          (receipt.receivedAt < settings.deadlinesActivatedAt && !reply?.incident?.reviewedAt) ||
           !reply?.incident?.urgent ||
           reply.incident.urgent.by !== c.urgent.by ||
           reply.incident.urgent.conditional !== c.urgent.conditional ||
@@ -301,7 +301,7 @@ export const checked = internalMutation({
       receipt.humanReview?.status !== "open" ||
       reply?.status !== "sent" ||
       reply.revision !== policy.revision ||
-      receipt.receivedAt < settings.incidentsActivatedAt
+      (receipt.receivedAt < settings.incidentsActivatedAt && !reply.incident?.reviewedAt)
     ) {
       await end(
         ctx,
