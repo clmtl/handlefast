@@ -4128,3 +4128,157 @@ test("11: a human cancels a pending message with no send", async () => {
   expect(await f.t.mutation(internal.refundCases.claim, { id: job })).toBeNull();
   expect(await row(f)).toBeNull();
 });
+
+test.each([
+  "scan",
+  "number",
+  "order",
+  "repeat",
+])("refresh shipment draft safely at send time: %s", async (kind) => {
+  const f = await fixture({ text: "Où est ma commande #SYNTHETIC1001 ?" });
+  const o = await seedOrder(f);
+  await f.t.run(async (ctx) => {
+    await ctx.db.patch(o.connectionId, { domain: "8vvazz-uj.myshopify.com", syncedAt: Date.now() });
+    await ctx.db.patch(o.shipmentId, { eventAt: Date.now() - 60000, number: "TRACK12345" });
+  });
+  const r = await ready(f, { ...plan, intent: "status" });
+  expect(r.status).toBe("ready");
+  await f.t.run(async (ctx) => {
+    if (kind === "order") await ctx.db.patch(o.orderId, { cancelled: true });
+    await ctx.db.patch(o.shipmentId, {
+      eventAt: Date.now() - 5000,
+      ...(kind === "number" ? { number: "TRACK54321" } : {}),
+    });
+  });
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id })).toBeNull();
+  if (kind === "number" || kind === "order") {
+    expect((await requireRow(f)).status).toBe("cancelled");
+    return;
+  }
+  expect(await requireRow(f)).toMatchObject({
+    _id: r._id,
+    status: "queued",
+    attempts: 0,
+    trackingRefreshed: true,
+  });
+  expect((await requireRow(f)).payload).toBeUndefined();
+  const refreshed = await ready(f, { ...plan, intent: "status" }, false);
+  expect(refreshed.nextAttemptAt).toBe(Date.now());
+  if (kind === "repeat")
+    await f.t.run((ctx) => ctx.db.patch(o.shipmentId, { eventAt: Date.now() }));
+  const claim = await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id });
+  expect(!!claim).toBe(kind === "scan");
+  expect((await requireRow(f)).attempts).toBe(kind === "scan" ? 1 : 0);
+});
+test.each([
+  true,
+  false,
+])("lower confidence only with confirmed tracking identity (%s)", async (verified) => {
+  const f = await fixture({
+    headers: verified
+      ? [
+          {
+            name: "authentication-results",
+            value: "amazonses.com; dmarc=pass header.from=example.com",
+          },
+        ]
+      : [],
+    text: "Où est ma commande #SYNTHETIC1001 ?",
+  });
+  const o = await seedOrder(f);
+  await f.t.run(async (ctx) => {
+    await ctx.db.patch(o.connectionId, { domain: "8vvazz-uj.myshopify.com", syncedAt: Date.now() });
+    await ctx.db.patch(f.receiptId, { classification: { ...classification, confidence: 0.87 } });
+  });
+  const r = await requireRow(f);
+  const claim = await f.t.mutation(internal.automaticReplies.claimPreparation, { id: r._id });
+  expect(!!claim).toBe(verified);
+});
+test("a verified follow-up adds the new scan date after a previous reply", async () => {
+  const f = await fixture({ text: "Où est ma commande #SYNTHETIC1001 ?" });
+  const o = await seedOrder(f);
+  await f.t.run(async (ctx) => {
+    await ctx.db.patch(o.connectionId, { domain: "8vvazz-uj.myshopify.com", syncedAt: Date.now() });
+    await ctx.db.patch(o.shipmentId, { eventAt: Date.now() - 60000, number: "TRACK12345" });
+    const m = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", f.receiptId))
+      .unique();
+    if (!m) throw Error("missing");
+    const { _id, _creationTime, ...base } = m;
+    await ctx.db.insert("supportMessages", {
+      ...base,
+      receiptId: undefined,
+      expiresAt: Date.now() + 86400000,
+      direction: "outbound",
+      to: [m.from],
+      from: m.to[0],
+      text: "Votre commande est en préparation",
+      receivedAt: Date.now() - 3600000,
+    });
+  });
+  const r = await ready(f, { ...plan, intent: "status" });
+  expect(r.payload?.text).toContain("Dernière mise à jour");
+});
+test.each([
+  "same",
+  "otherShop",
+  "distinct",
+  "otherBuyer",
+])("hold duplicate requests without merging threads (%s)", async (mode) => {
+  const f = await fixture({
+    text: "Bonjour, ma commande #2207 est encore en acheminement, aucun livreur et Noël arrive très vite. Pouvez-vous m’aider ?",
+  });
+  const b = await f.t.run(async (ctx) => {
+    const r = await ctx.db.get(f.receiptId);
+    const m = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", f.receiptId))
+      .unique();
+    if (!m?.conversationId || !r) throw Error("missing");
+    const c = await ctx.db.get(m.conversationId);
+    const shop = await ctx.db.get(r.shopId);
+    if (!c || !shop) throw Error("missing");
+    const { _id, _creationTime, ...base } = r;
+    const { _id: cid, _creationTime: ct, ...conv } = c;
+    const { _id: mid, _creationTime: mt, ...msg } = m;
+    const { _id: sid, _creationTime: st, ...store } = shop;
+    const shopId =
+      mode === "otherShop"
+        ? await ctx.db.insert("shops", { ...store, slug: "other-shop" })
+        : r.shopId;
+    const id = await ctx.db.insert("emailReceipts", {
+      ...base,
+      shopId,
+      key: "duplicate",
+      receivedAt: Date.now() + 1000,
+    });
+    const address = mode === "otherBuyer" ? "other@fixture.example" : m.from.address;
+    const conversationId = await ctx.db.insert("supportConversations", {
+      ...conv,
+      shopId,
+      customerEmail: address,
+      ticketReceiptId: id,
+      autoReplyReservedAt: undefined,
+    });
+    await ctx.db.insert("supportMessages", {
+      ...msg,
+      shopId,
+      conversationId,
+      from: { address },
+      receiptId: id,
+      receivedAt: Date.now() + 1000,
+      text:
+        mode === "distinct"
+          ? "Commande #2208 où est la commande ?"
+          : mode === "same"
+            ? "Bonjour pour la commande #2207, toujours en acheminement, pas de livreur et Noël arrive vite. Pouvez-vous m’aider ?"
+            : m.text,
+    });
+    await routeSupportReply(ctx, id);
+    return ctx.db.get(id);
+  });
+  expect(b?.relatedRequest).toBe(["same", "otherShop"].includes(mode) ? f.receiptId : undefined);
+  if (mode === "otherShop") expect((await receipt(f))?.automationBlock).toBe("duplicate_request");
+  if (mode === "same") expect((await receipt(f))?.automationBlock).toBeUndefined();
+});

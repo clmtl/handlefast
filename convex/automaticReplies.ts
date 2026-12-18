@@ -58,6 +58,7 @@ import {
 } from "./lib/identificationDesk";
 import { replyAlias } from "./lib/inboundEmailRoutes";
 import { incidentStep } from "./lib/incidentModel";
+import { readableText } from "./lib/mailSignals";
 import { manualReplyTarget } from "./lib/manualReply";
 import { instructionsSent } from "./lib/parcelDesk";
 import { productDecision, productStep, sensitiveProduct } from "./lib/productPolicy";
@@ -68,10 +69,17 @@ import {
   registerRefund,
   validRefundSend,
 } from "./lib/refundDesk";
+import { holdRelated } from "./lib/relatedRequest";
 import { savLanguage, serviceSignature } from "./lib/savCopy";
 import { containsPrivateOrderLink, hasDirectTrackingLink } from "./lib/savDelivery";
 import { requiresSavApproval } from "./lib/savGate";
-import { decideIncident, flowFingerprint, incidentRisk, reminderDue } from "./lib/savIncidents";
+import {
+  decideIncident,
+  flowFingerprint,
+  incidentPhrases,
+  incidentRisk,
+  reminderDue,
+} from "./lib/savIncidents";
 import { AUTO_REPLY_DELAY, PROCESS_VERSION } from "./lib/savProcess";
 import { renderReturn } from "./lib/savReturnCopy";
 import { decideReturn, returnQuote, returnRisk } from "./lib/savReturns";
@@ -92,6 +100,8 @@ import { markTicketAnswered } from "./savTickets";
 
 async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision: number) {
   if (requiresSavApproval()) return { blocked: "approval_required" } as const;
+  if (receipt.relatedRequest || receipt.automationBlock === "duplicate_request")
+    return { blocked: "duplicate_request" } as const;
   if (
     receipt.source !== undefined ||
     receipt.proactiveNoticeId ||
@@ -180,7 +190,7 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     classification?.source !== "ai" ||
     classification.needsReview ||
     !Number.isFinite(classification.confidence) ||
-    (classification.confidence ?? 0) < 0.9 ||
+    (classification.confidence ?? 0) < (classification.category === "order_status" ? 0.85 : 0.9) ||
     (classification.confidence ?? 0) > 1 ||
     (!changeEnabled &&
       !productCandidate &&
@@ -240,7 +250,7 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     .order("desc")
     .first();
   if (latest?._id !== message._id) return { blocked: "newer_message" } as const;
-  const original = (message.text ?? message.snippet ?? "")
+  const original = readableText(message.text ?? message.snippet ?? "")
     .split(
       /(?:\n>|-----|On .+ wrote:|Le .+ écrit\s?:|El .+ escribió:|Am .+ schrieb|Op .+ schreef|Il .+ ha scritto|Em .+ escreveu)/i,
     )[0]
@@ -259,6 +269,27 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
   const selected = context.cached?.selected;
   const active = context.cached?.shipments.filter((s) => s.active) ?? [];
   const primary = active[0];
+  // Lower only the routing threshold. A separate model decision and all provider guards still apply.
+  const verifiedTracking = !!(
+    selected &&
+    context.cached?.identityMatches &&
+    context.cached.mode === "automatic" &&
+    selected.financialStatus === "PAID" &&
+    !selected.cancelled &&
+    !Number(selected.refunded) &&
+    selected.email === sender &&
+    active.length === 1 &&
+    primary?.status === "InTransit" &&
+    !context.deadlineExceeded &&
+    !context.warnings.length &&
+    !incidentRisk(original) &&
+    (contact || trustedBuyer(authentication, sender))
+  );
+  if (
+    (classification.confidence ?? 0) < 0.9 &&
+    (!verifiedTracking || deadline || classification.category !== "order_status")
+  )
+    return { blocked: "classification_or_rule" } as const;
   const overduePrep =
     selected &&
     context.preparingOrder &&
@@ -283,6 +314,8 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
             primary?.status === "Exception" ||
             primary?.status === "DeliveryFailure")),
     );
+  if (incident && (classification.confidence ?? 0) < 0.9)
+    return { blocked: "classification_or_rule" } as const;
   if (!product && !deadline && !change && !isReturn && !incident && context.deadlineExceeded) {
     if (["order_status", "order_confirmation"].includes(classification.category))
       await ctx.db.patch(receipt._id, {
@@ -315,7 +348,12 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     )
   )
     return { blocked: "incomplete_context" } as const;
-  let continuation = false;
+  let continuation =
+    verifiedTracking &&
+    classification.category === "order_status" &&
+    !deadline &&
+    !incident &&
+    context.newScanAfterReply;
   if (product) {
     const domain = context.cached?.domain;
     if (
@@ -389,7 +427,10 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
       context.cached.mode === "manual" ||
       active.length > 1 ||
       !trackingUpdateShop(context.cached.domain) ||
-      (classification.confidence ?? 0) < 0.95 ||
+      (classification.confidence ?? 0) <
+        (verifiedTracking && ["order_status", "delivery_deadline"].includes(classification.category)
+          ? 0.9
+          : 0.95) ||
       !(await gmailConnection(ctx, receipt.shopId)) ||
       (selected &&
         (!context.cached.identityMatches ||
@@ -560,6 +601,66 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
   };
 }
 
+// A carrier refresh can invalidate the draft while the 15 minute timer is running.
+// Re-plan once, on the same row, only when the same paid order and parcel progressed.
+async function refreshTracking(
+  ctx: MutationCtx,
+  row: Doc<"automaticReplies">,
+  info: Extract<Awaited<ReturnType<typeof inspect>>, { blocked: null }>,
+  before?: string,
+) {
+  if (
+    !before ||
+    before === info.context.contextKey ||
+    row.attempts ||
+    row.trackingRefreshed ||
+    row.acceptanceUncertain ||
+    row.approvedBy ||
+    row.incident ||
+    row.change ||
+    row.returnStep ||
+    row.product ||
+    info.incident ||
+    info.deadline ||
+    info.classification.category !== "order_status" ||
+    info.context.warnings.length ||
+    info.context.cached?.mode !== "automatic" ||
+    !info.context.cached.identityMatches
+  )
+    return false;
+  try {
+    const a = JSON.parse(before),
+      b = JSON.parse(info.context.contextKey);
+    if (!a?.selected || a.shipments?.length !== 1 || b.shipments?.length !== 1) return false;
+    const [prev] = a.shipments,
+      [next] = b.shipments;
+    if (
+      prev[0] !== next[0] ||
+      prev[1] !== next[1] ||
+      prev[2] !== next[2] ||
+      !["InTransit", "OutForDelivery"].includes(next[3]) ||
+      !next[4] ||
+      next[4] < (prev[4] ?? 0) ||
+      next[4] > Date.now() ||
+      JSON.stringify({ ...a, shipments: b.shipments }) !== JSON.stringify(b)
+    )
+      return false;
+  } catch {
+    return false;
+  }
+  await ctx.db.patch(row._id, {
+    status: "queued",
+    trackingRefreshed: true,
+    token: undefined,
+    plan: undefined,
+    payload: undefined,
+    contextKey: undefined,
+    nextAttemptAt: Date.now(),
+  });
+  await ctx.scheduler.runAfter(0, internal.automaticReplyProcessing.prepare, { id: row._id });
+  return true;
+}
+
 export async function routeSupportReply(
   ctx: MutationCtx,
   receiptId: Id<"emailReceipts">,
@@ -595,6 +696,10 @@ export async function routeSupportReply(
     return;
   }
   if (receipt.autoReplyEligibility?.eligible && !receipt.classificationJob) {
+    if (await holdRelated(ctx, receipt)) {
+      await ensureHumanReview(ctx, receiptId);
+      return;
+    }
     if (receipt.classification?.category === "closure") {
       if (!(await scheduleClosure(ctx, receipt))) await ensureHumanReview(ctx, receiptId);
       return;
@@ -1068,6 +1173,12 @@ export const prepared = internalMutation({
       return null;
     }
     if (info.context.contextKey !== contextKey) {
+      if (
+        plan.intent === "status" &&
+        !plan.requiresAction &&
+        (await refreshTracking(ctx, row, info, contextKey))
+      )
+        return null;
       await stop(ctx, row, "context_changed");
       return null;
     }
@@ -1366,6 +1477,15 @@ export const prepared = internalMutation({
                     missingOrder: !order,
                     hasReference: refs.length > 0,
                     hasEmail: /\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/i.test(original),
+                    recentScan:
+                      info.context.newScanAfterReply && shipment?.eventAt
+                        ? incidentPhrases[language][6] +
+                          " · " +
+                          new Intl.DateTimeFormat(language, {
+                            timeZone: info.context.timezone,
+                            dateStyle: "long",
+                          }).format(shipment.eventAt)
+                        : undefined,
                     firstContact: info.context.firstContact,
                     firstName:
                       firstName &&
@@ -1484,6 +1604,10 @@ export const claimSend = internalMutation({
       return null;
     }
     if (!row.approvedBy && Date.now() < receipt.receivedAt + AUTO_REPLY_DELAY) return null;
+    if (!row.approvedBy && row.attempts === 0 && (await holdRelated(ctx, receipt))) {
+      await stop(ctx, row, "duplicate_request");
+      return null;
+    }
     if (row.expiresAt <= Date.now() || row.attempts >= 3) {
       await stop(ctx, row, "context_or_deadline_changed");
       return null;
@@ -1536,6 +1660,15 @@ export const claimSend = internalMutation({
       }
     } else {
       const info = await inspect(ctx, receipt, row.revision);
+      if (
+        info.blocked === null &&
+        row.plan?.intent === "status" &&
+        row.payload.from === info.from &&
+        row.payload.to[0] === info.sender &&
+        row.conversationId === info.message.conversationId &&
+        (await refreshTracking(ctx, row, info, row.contextKey))
+      )
+        return null;
       for (const ref of row.product?.refs ?? []) {
         const note = await knowledge(ctx, row.shopId, ref.product, ref.variant, ref.hash);
         if (note.noteAt !== ref.noteAt) {

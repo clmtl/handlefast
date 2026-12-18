@@ -7,6 +7,7 @@ import { AUTO_REPLY_WINDOW } from "./automaticReplyPolicy";
 import { escalation, type State } from "./claimPolicy";
 import { currentClassification } from "./emailReceiptValidators";
 import { forReceipt, policy, refundContext } from "./refundDesk";
+import { incidentRisk } from "./savIncidents";
 import { PROCESS_VERSION } from "./savProcess";
 export type Claim = Doc<"productClaims">;
 export function claimFor(ctx: QueryCtx, id: Id<"emailReceipts">) {
@@ -190,6 +191,81 @@ export async function registerClaim(ctx: MutationCtx, r: Doc<"emailReceipts">) {
   } else await ctx.scheduler.runAfter(0, internal.claimProcessing.process, { id });
   return true;
 }
+// An unrelated tracking question does not make the first product report a repeat claim.
+// Only accept a short, fully visible history of routine tracking for this buyer.
+async function followsTracking(
+  ctx: QueryCtx,
+  c: Claim,
+  order: Doc<"shopifyOrders">,
+  address: string,
+) {
+  const messages = await ctx.db
+    .query("supportMessages")
+    .withIndex("by_conversationId_and_receivedAt", (q) => q.eq("conversationId", c.conversationId))
+    .order("desc")
+    .take(9);
+  if (messages.length < 2 || messages.length === 9 || messages[0].receiptId !== c.receiptId)
+    return false;
+  let inbound = 0;
+  for (const m of messages.slice(1)) {
+    if (
+      !m.receiptId ||
+      m.shopId !== c.shopId ||
+      m.attachmentCount ||
+      !m.expiresAt ||
+      m.expiresAt <= Date.now()
+    )
+      return false;
+    const r = await ctx.db.get(m.receiptId);
+    if (
+      !r ||
+      r.shopId !== c.shopId ||
+      r.humanReview?.requiresTeamAction ||
+      r.humanReview?.editedDraft !== undefined
+    )
+      return false;
+    if (m.direction === "outbound") {
+      // Only allow confirmed template replies. Free-form promises stay with the team.
+      const prior = await ctx.db
+        .query("automaticReplies")
+        .withIndex("by_conversationId_and_status", (q) =>
+          q.eq("conversationId", c.conversationId).eq("status", "sent"),
+        )
+        .order("desc")
+        .take(8);
+      if (
+        !prior.some(
+          (a) =>
+            a.shopId === c.shopId &&
+            !a.approvedBy &&
+            a.plan?.intent === "status" &&
+            a.providerId &&
+            a.payload?.to[0] === address &&
+            r.key === ["gmail", c.shopId, a.payload.from, a.providerId].join(":"),
+        )
+      )
+        return false;
+    } else {
+      if (
+        m.from.address.toLowerCase() !== address ||
+        r.classification?.category !== "order_status" ||
+        r.classification.needsReview ||
+        r.classification.source !== "ai" ||
+        incidentRisk(m.text ?? m.snippet ?? "")
+      )
+        return false;
+      const previous = await cachedOrderContext(ctx, r, m);
+      if (
+        !previous?.identityMatches ||
+        previous.mode !== "automatic" ||
+        previous.selected?._id !== order._id
+      )
+        return false;
+      inbound++;
+    }
+  }
+  return inbound > 0;
+}
 export async function checked(ctx: QueryCtx, c: Claim, row?: Doc<"automaticReplies">) {
   const x = await refundContext(ctx, c, row);
   if (
@@ -210,7 +286,16 @@ export async function checked(ctx: QueryCtx, c: Claim, row?: Doc<"automaticRepli
       return null;
     const prior = await ctx.db.get(prev.replyId);
     if (prior?.payload?.to[0] !== x.target.to || prior.claim?.id !== prev._id) return null;
-  } else if (!c.parent && !x.firstContact) return null;
+  } else if (
+    !c.parent &&
+    !x.firstContact &&
+    (!x.order ||
+      !x.verified ||
+      incidentRisk(x.body) ||
+      (x.prev && (x.prev.approvedBy || x.prev.plan?.intent !== "status")) ||
+      !(await followsTracking(ctx, c, x.order, x.target.to)))
+  )
+    return null;
   return x;
 }
 export async function validClaimSend(ctx: QueryCtx, row: Doc<"automaticReplies">) {

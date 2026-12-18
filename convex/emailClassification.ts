@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { env, internalMutation, type MutationCtx, mutation, query } from "./_generated/server";
 import { cancelAutomaticReply, routeSupportReply } from "./automaticReplies";
+import { ensureHumanReview } from "./humanReviews";
 import { requireShopMembership } from "./lib/authorization";
 import {
   CLASSIFICATION_TIMEOUT_MS,
@@ -15,6 +16,8 @@ import {
   classificationValidator,
 } from "./lib/emailClassificationPolicy";
 import { currentClassification } from "./lib/emailReceiptValidators";
+import { platformNotice } from "./lib/mailSignals";
+import { holdRelated } from "./lib/relatedRequest";
 
 import {
   aiActor,
@@ -28,7 +31,7 @@ import {
 export async function queueClassification(
   ctx: MutationCtx,
   receiptId: Id<"emailReceipts">,
-  { classifyOnly = false, delay = 0 } = {},
+  { classifyOnly = false, reviewOnly = false, delay = 0 } = {},
 ) {
   const receipt = await ctx.db.get(receiptId);
   if (
@@ -48,7 +51,8 @@ export async function queueClassification(
     classificationJob: {
       token,
       requestedAt: Date.now() + delay,
-      classifyOnly: classifyOnly || receipt.source !== undefined || undefined,
+      classifyOnly: classifyOnly || reviewOnly || receipt.source !== undefined || undefined,
+      reviewOnly: reviewOnly || undefined,
     },
   });
   await ctx.scheduler.runAfter(delay, internal.emailClassificationProcessing.process, {
@@ -274,6 +278,25 @@ async function saveAutomatic(
   receipt: Doc<"emailReceipts">,
   value: Classification,
 ) {
+  const refresh = receipt.classificationJob?.reviewOnly;
+  if (
+    refresh &&
+    (!receipt.ticketVisible ||
+      receipt.humanReview?.status !== "open" ||
+      receipt.humanReview.editedDraft !== undefined ||
+      receipt.humanReview.updatedBy ||
+      value.source !== "ai")
+  ) {
+    await ctx.db.patch(receipt._id, { classificationJob: undefined });
+    if (
+      receipt.ticketVisible &&
+      receipt.humanReview?.status === "open" &&
+      !receipt.humanReview.updatedBy &&
+      receipt.humanReview.editedDraft === undefined
+    )
+      await ensureHumanReview(ctx, receipt._id, true);
+    return;
+  }
   await ctx.db.patch(receipt._id, {
     classificationJob: undefined,
     automaticClassification: receipt.automaticClassification ?? value,
@@ -287,7 +310,10 @@ async function saveAutomatic(
   });
   if (value.source === "ai" && receipt.classification?.source !== "manual")
     await recordTicketActivity(ctx, receipt, "classification", aiActor, categories[value.category]);
-  if (!receipt.classificationJob?.classifyOnly) await routeSupportReply(ctx, receipt._id);
+  if (refresh) {
+    await holdRelated(ctx, { ...receipt, classification: value });
+    await ensureHumanReview(ctx, receipt._id, true);
+  } else if (!receipt.classificationJob?.classifyOnly) await routeSupportReply(ctx, receipt._id);
 }
 
 export const complete = internalMutation({
@@ -329,6 +355,73 @@ export const expireJob = internalMutation({
         classificationFallback("Analyse interrompue : classement à vérifier."),
       );
     return null;
+  },
+});
+
+// Explicit, internal historical review. Never route a send, replay a supplier operation,
+// alter a team decision, or re-open a superseded conversation.
+export const reviewOpen = internalMutation({
+  args: { shopId: v.id("shops"), receiptId: v.id("emailReceipts"), before: v.number() },
+  returns: v.string(),
+  handler: async (ctx, { shopId, receiptId, before }) => {
+    const r = await ctx.db.get(receiptId),
+      h = r?.humanReview;
+    if (
+      !r ||
+      r.shopId !== shopId ||
+      r.status !== "processed" ||
+      r.triage?.bucket !== "sav" ||
+      r.expiresAt <= Date.now() ||
+      !r.ticketVisible ||
+      h?.status !== "open"
+    )
+      return "not_open";
+    if (h.editedDraft !== undefined || h.updatedBy || h.draftUpdatedBy) return "manual";
+    if (r.classificationJob || h.job || (h.generatedAt ?? 0) >= before) return "current";
+    const m = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+      .unique();
+    if (
+      !m?.conversationId ||
+      m.direction !== "inbound" ||
+      m.shopId !== shopId ||
+      (await ctx.db.get(m.conversationId))?.ticketReceiptId !== receiptId
+    )
+      return "superseded";
+    const replies = await ctx.db
+      .query("automaticReplies")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+      .order("desc")
+      .take(6);
+    if (replies.some((a) => a.status !== "cancelled" || a.attempts || a.approvedBy))
+      return "protected";
+    const related = await holdRelated(ctx, r);
+    const notice = platformNotice(m);
+    if (
+      !notice &&
+      !related &&
+      !h.requiresTeamAction &&
+      r.classification?.source !== "manual" &&
+      !r.closure &&
+      !(await ctx.db
+        .query("productClaims")
+        .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+        .first()) &&
+      !(await ctx.db
+        .query("orderInquiries")
+        .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+        .first()) &&
+      !(await ctx.db
+        .query("refundCases")
+        .withIndex("by_receipt", (q) => q.eq("receiptId", receiptId))
+        .first())
+    ) {
+      await queueClassification(ctx, receiptId, { reviewOnly: true });
+      return "classifying";
+    }
+    await ensureHumanReview(ctx, receiptId, true);
+    return notice ? "platform" : related ? "related" : "reviewing";
   },
 });
 

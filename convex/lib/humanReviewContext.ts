@@ -6,6 +6,7 @@ import { emailOrderReferences } from "./commerceModel";
 import { deliveryDeadline } from "./deliveryPolicy";
 import { currentClassification } from "./emailReceiptValidators";
 import { REVIEW_VERSION, type ReviewWarning, replyBlockReason } from "./humanReviewPolicy";
+import { platformNotice, readableText, signatureOnly } from "./mailSignals";
 import { redactPrivateOrderLinks, reportedTrackingNumber } from "./savDelivery";
 import { requiresSavApproval } from "./savGate";
 import { shopifyContactAddress } from "./shopifyContact";
@@ -87,7 +88,19 @@ export async function humanReviewContext(
       cached?.selected && !cached.identityMatches ? "identity_mismatch" : "missing_order",
     );
   if (!classification || classification.needsReview) warnings.push("classification_uncertain");
-  if ((message?.attachmentCount ?? 0) > 0) warnings.push("attachments_not_read");
+  if (
+    message?.attachmentCount &&
+    !(
+      [
+        "order_status",
+        "delivery_deadline",
+        "tracking_issue",
+        "delivery_issue",
+        "presales",
+      ].includes(classification?.category ?? "") && (await signatureOnly(ctx, message))
+    )
+  )
+    warnings.push("attachments_not_read");
   if (
     body.length > 6000 ||
     (message?.subject?.length ?? 0) > 500 ||
@@ -227,6 +240,13 @@ export async function humanReviewContext(
     .sort((a, b) => b.at - a.at)
     .slice(0, 8)
     .reverse();
+  const lastReply = history.filter((h) => h.direction === "outbound").at(-1);
+  const newScanAfterReply = !!(
+    lastReply &&
+    shipments.length === 1 &&
+    (shipments[0].eventAt ?? 0) > lastReply.at &&
+    (shipments[0].eventAt ?? 0) <= Date.now()
+  );
   const customerLocale = usable?.customerLocale ?? null;
   // Capture only the chosen order, never broad candidates or private delivery addresses.
   const shop = await ctx.db.get(receipt.shopId);
@@ -234,6 +254,8 @@ export async function humanReviewContext(
     replyLocale,
     customerLocale,
     shopName: shop?.name ?? null,
+    relatedRequest: !!receipt.relatedRequest || receipt.automationBlock === "duplicate_request",
+    platformNotice: !!message && platformNotice(message),
     returnPolicy:
       settings?.returnsActivatedAt &&
       storefront &&
@@ -252,7 +274,7 @@ export async function humanReviewContext(
     })),
     email: {
       subject: redactPrivateOrderLinks(message?.subject?.slice(0, 500) ?? ""),
-      body: redactPrivateOrderLinks(body.slice(0, 6000)),
+      body: redactPrivateOrderLinks(readableText(body.slice(0, 6000))),
       previous: redactPrivateOrderLinks(previous),
     },
     classification: classification
@@ -290,7 +312,9 @@ export async function humanReviewContext(
     warnings,
   };
   const prompt = JSON.stringify(input);
+  const noReply = input.relatedRequest || input.platformNotice;
   const contextKey = JSON.stringify({
+    ...(noReply ? { noReply } : {}),
     reviewVersion: REVIEW_VERSION,
     signature: [shop?.supportSignatureName ?? null, input.shopName],
     replyLocale,
@@ -330,11 +354,13 @@ export async function humanReviewContext(
   });
   return {
     automatic,
+    noReply,
     conversation,
     prompt,
     automaticPrompt: JSON.stringify({
       email: input.email,
       history: input.history,
+      newScanAfterReply,
       classification: input.classification,
       hasOrder: Boolean(usable),
       hasReference: Boolean(message && emailOrderReferences(message).length),
@@ -358,6 +384,7 @@ export async function humanReviewContext(
     deadlineExceeded,
     timezone,
     holidays: calendar?.holidays ?? [],
+    newScanAfterReply,
     firstContact: history.length === 0,
     cached,
   };

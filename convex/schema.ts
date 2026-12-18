@@ -545,6 +545,7 @@ export default defineSchema({
   })
     .index("by_organizationId_and_lastMessageAt", ["organizationId", "lastMessageAt"])
     .index("by_shopId_and_status_and_lastMessageAt", ["shopId", "status", "lastMessageAt"])
+    .index("by_org_customer_last", ["organizationId", "customerEmail", "lastMessageAt"])
     .index("by_shopId_and_customerEmail", ["shopId", "customerEmail"])
     .index("by_shopId_and_orderGid", ["shopId", "orderGid"]),
 
