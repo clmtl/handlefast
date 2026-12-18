@@ -17,6 +17,7 @@ export type SavFacts = {
   local?: boolean;
   deliveredAt?: number;
   timezone?: string;
+  recentScan?: string;
   firstContact?: boolean;
   firstName?: string;
   confirmedOrigin?: boolean;
@@ -86,6 +87,7 @@ function render(
       else if (status === "InTransit") parts.push(f.local ? c.local : c.moving);
       else if (status === "OutForDelivery") parts.push(c.today);
       else return null;
+      if (f.recentScan) parts.push(f.recentScan);
       parts.push(`${c.track}\n${url}`);
     }
     if (f.statuses[0] !== "OutForDelivery" || f.mentionPolicy)
