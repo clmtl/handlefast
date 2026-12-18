@@ -78,6 +78,7 @@ import {
   flowFingerprint,
   incidentPhrases,
   incidentRisk,
+  lastMovement,
   reminderDue,
 } from "./lib/savIncidents";
 import { AUTO_REPLY_DELAY, PROCESS_VERSION } from "./lib/savProcess";
@@ -300,7 +301,8 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
         holidays: context.holidays,
         timezone: context.timezone,
       });
-  const noMovement = primary?.eventAt && Date.now() - primary.eventAt >= 5 * 86400000;
+  const movement = lastMovement(primary);
+  const noMovement = movement && Date.now() - movement >= 5 * 86400000;
   const incident =
     !deadline &&
     incidentsOn &&
@@ -1389,7 +1391,7 @@ export const prepared = internalMutation({
           fingerprint: bound && flow ? flowFingerprint(flow) : undefined,
           number: shipment?.number,
           status: shipment?.status,
-          lastScan: shipment?.eventAt,
+          lastScan: lastMovement(shipment),
         };
         const body = changeCopy(
           change,
@@ -1478,13 +1480,13 @@ export const prepared = internalMutation({
                     hasReference: refs.length > 0,
                     hasEmail: /\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/i.test(original),
                     recentScan:
-                      info.context.newScanAfterReply && shipment?.eventAt
+                      info.context.newScanAfterReply && info.context.scan
                         ? incidentPhrases[language][6] +
                           " · " +
                           new Intl.DateTimeFormat(language, {
                             timeZone: info.context.timezone,
                             dateStyle: "long",
-                          }).format(shipment.eventAt)
+                          }).format(info.context.scan)
                         : undefined,
                     firstContact: info.context.firstContact,
                     firstName:
@@ -2065,7 +2067,7 @@ export const reserveIncident = internalMutation({
       (step.urgent?.conditional && (!info.trusted || !before)) ||
       (flow.parcels.some((p) => p.confirmLocally) &&
         !info.context.cached?.shipments.some(
-          (s) => s.active && s.number === step.number && s.eventAt,
+          (s) => s.active && s.number === step.number && lastMovement(s),
         )) ||
       ((!!activeId || !!flow.ticket || current) &&
         !(

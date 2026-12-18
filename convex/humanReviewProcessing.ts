@@ -29,7 +29,7 @@ export const process = internalAction({
             .catch(() => null);
           prompt = JSON.stringify({
             ...JSON.parse(prompt),
-            logistics: result ? flowReview(result) : null,
+            logistics: result ? flowReview(result, input.carrier) : null,
           });
         }
         proposal = await prepareHumanReview(

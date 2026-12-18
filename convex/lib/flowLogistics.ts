@@ -35,16 +35,28 @@ export const flowResult = v.object({
 });
 export type FlowResult = Infer<typeof flowResult>;
 
-export function flowReview(result: FlowResult) {
+export function flowReview(
+  result: FlowResult,
+  carrier?: { number: string; status: string; time: number },
+) {
   // Only structured operational facts leave the review panel. No private chat or tracking numbers.
   return {
     stage: result.stage,
     ticket: result.ticketUnavailable ? "unknown" : (result.ticket?.status ?? "none"),
     trackingUnavailable: result.trackingUnavailable,
-    parcels: result.parcels.map(({ status, lastScan, degraded, confirmLocally }) => ({
+    parcels: result.parcels.map(({ number, status, lastScan, degraded, confirmLocally }) => ({
       status,
       lastScan: lastScan ? new Date(lastScan).toISOString() : null,
-      degraded: degraded || !!confirmLocally,
+      degraded:
+        degraded ||
+        (!!confirmLocally &&
+          !(
+            carrier &&
+            result.parcels.length === 1 &&
+            carrier.number === number &&
+            carrier.status === status &&
+            carrier.time === lastScan
+          )),
     })),
     checkedAt: new Date(result.checkedAt).toISOString(),
   };

@@ -8,6 +8,7 @@ import { effectiveReplyPolicy } from "./lib/automaticReplyPolicy";
 import { deliveryBusinessDay } from "./lib/deliveryPolicy";
 import { registerRefund } from "./lib/refundDesk";
 import { requiresSavApproval } from "./lib/savGate";
+import { lastMovement } from "./lib/savIncidents";
 import { gmailConnection, shopSender } from "./lib/shopSender";
 
 export const status = query({
@@ -280,13 +281,13 @@ export const checked = internalMutation({
           (t.error ||
             t.number !== (reply?.change ?? reply?.incident)?.number ||
             t.status !== (reply?.change ?? reply?.incident)?.status ||
-            !t.eventAt ||
-            t.eventAt > ((reply?.change ?? reply?.incident)?.lastScan ?? 0) ||
+            !lastMovement(t) ||
+            (lastMovement(t) ?? 0) > ((reply?.change ?? reply?.incident)?.lastScan ?? 0) ||
             !t.syncedAt ||
             (c.reason !== 5 && now - t.syncedAt > 12 * 3600000) ||
             ["Returned", "Returning"].includes(t.status) ||
             (t.status === "Delivered" && c.reason !== 5) ||
-            (t.eventAt ?? 0) > (c.openedAt ?? 0)),
+            (lastMovement(t) ?? 0) > (c.openedAt ?? 0)),
       ) ||
       !conversation ||
       conversation.status !== "open" ||

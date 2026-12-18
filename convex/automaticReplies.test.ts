@@ -1833,7 +1833,9 @@ async function incidentFixture(age = 8) {
     });
     await ctx.db.patch(o.orderId, { placedAt: now - 12 * day });
     await ctx.db.patch(o.shipmentId, {
-      eventAt: now - age * day,
+      // Carrier refreshed today but the last parcel movement was earlier.
+      eventAt: now,
+      events: [{ time: now - age * day, description: "In transit", location: "" }],
       status: "InTransit",
       milestones: undefined,
     });
@@ -4147,6 +4149,7 @@ test.each([
     if (kind === "order") await ctx.db.patch(o.orderId, { cancelled: true });
     await ctx.db.patch(o.shipmentId, {
       eventAt: Date.now() - 5000,
+      events: [{ time: Date.now() - 5000, description: "New scan", location: "" }],
       ...(kind === "number" ? { number: "TRACK54321" } : {}),
     });
   });
@@ -4165,7 +4168,12 @@ test.each([
   const refreshed = await ready(f, { ...plan, intent: "status" }, false);
   expect(refreshed.nextAttemptAt).toBe(Date.now());
   if (kind === "repeat")
-    await f.t.run((ctx) => ctx.db.patch(o.shipmentId, { eventAt: Date.now() }));
+    await f.t.run((ctx) =>
+      ctx.db.patch(o.shipmentId, {
+        eventAt: Date.now(),
+        events: [{ time: Date.now(), description: "Next scan", location: "" }],
+      }),
+    );
   const claim = await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id });
   expect(!!claim).toBe(kind === "scan");
   expect((await requireRow(f)).attempts).toBe(kind === "scan" ? 1 : 0);
