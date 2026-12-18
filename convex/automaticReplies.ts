@@ -58,6 +58,7 @@ import {
 } from "./lib/identificationDesk";
 import { replyAlias } from "./lib/inboundEmailRoutes";
 import { incidentStep } from "./lib/incidentModel";
+import { readableText } from "./lib/mailSignals";
 import { manualReplyTarget } from "./lib/manualReply";
 import { instructionsSent } from "./lib/parcelDesk";
 import { productDecision, productStep, sensitiveProduct } from "./lib/productPolicy";
@@ -240,7 +241,7 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     .order("desc")
     .first();
   if (latest?._id !== message._id) return { blocked: "newer_message" } as const;
-  const original = (message.text ?? message.snippet ?? "")
+  const original = readableText(message.text ?? message.snippet ?? "")
     .split(
       /(?:\n>|-----|On .+ wrote:|Le .+ écrit\s?:|El .+ escribió:|Am .+ schrieb|Op .+ schreef|Il .+ ha scritto|Em .+ escreveu)/i,
     )[0]
