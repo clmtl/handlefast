@@ -473,9 +473,12 @@ export const claim = internalMutation({
       },
     });
     const order = context.cached?.selected;
-    const incident = ["tracking_issue", "delivery_issue"].includes(
-      currentClassification(receipt.classification)?.category ?? "",
-    );
+    const incident = [
+      "tracking_issue",
+      "delivery_issue",
+      "delivery_deadline",
+      "order_status",
+    ].includes(currentClassification(receipt.classification)?.category ?? "");
     return {
       flow:
         incident && context.cached?.identityMatches && order && context.cached.mode === "automatic"
@@ -560,8 +563,9 @@ export const complete = internalMutation({
     }
     const context = await humanReviewContext(ctx, receipt);
     const currentContext = context.contextKey === contextKey;
-    const recommendation =
-      proposal.recommendation && proposal.source === "ai" && (proposal.confidence ?? 0) >= 0.8
+    const recommendation = context.noReply
+      ? { action: "team" as const }
+      : proposal.recommendation && proposal.source === "ai" && (proposal.confidence ?? 0) >= 0.8
         ? { action: proposal.recommendation.action }
         : undefined;
     const canDraft =

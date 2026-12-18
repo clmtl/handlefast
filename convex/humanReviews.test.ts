@@ -1132,3 +1132,46 @@ test("one manual approval bypasses the automatic delay and waits for the custome
   });
   expect((await current(f))?.humanReview?.status).toBe("waiting_customer");
 });
+
+test.each([
+  "open",
+  "edited",
+  "resolved",
+  "protected",
+])("historical review cannot dispatch or overwrite %s", async (mode) => {
+  const f = await fixture();
+  const h = (await current(f))?.humanReview;
+  if (!h) throw Error("missing");
+  await f.t.run((ctx) =>
+    ctx.db.patch(f.receiptId, {
+      humanReview: {
+        ...h,
+        job: undefined,
+        status: mode === "resolved" ? "resolved" : "open",
+        editedDraft: mode === "edited" ? "custom" : undefined,
+        requiresTeamAction: mode === "protected",
+      },
+    }),
+  );
+  const args = { receiptId: f.receiptId, shopId: f.shop.shopId, before: Date.now() };
+  const state = await f.t.mutation(internal.emailClassification.reviewOpen, args);
+  expect(state).toBe(
+    { open: "classifying", edited: "manual", resolved: "not_open", protected: "reviewing" }[
+      mode as "open" | "edited" | "resolved" | "protected"
+    ],
+  );
+  const job = (await current(f))?.classificationJob;
+  if (mode === "open") {
+    expect(job?.classifyOnly).toBe(true);
+    await f.t.mutation(internal.emailClassification.complete, {
+      receiptId: f.receiptId,
+      token: job?.token ?? "",
+      classification,
+    });
+  }
+  const review = (await current(f))?.humanReview;
+  expect(!!review?.job).toBe(mode === "open" || mode === "protected");
+  if (mode === "protected") expect(review?.requiresTeamAction).toBe(true);
+  if (mode === "edited") expect(review?.editedDraft).toBe("custom");
+  expect(await f.t.run((ctx) => ctx.db.query("automaticReplies").first())).toBeNull();
+});
