@@ -281,6 +281,28 @@ describe("support order context", () => {
       "automatic",
     );
   });
+  test("a carrier number presented as an order reference still requires the buyer mailbox", async () => {
+    const t = backend(),
+      w = await workspace(t, "carrier-as-reference"),
+      { row } = await connect(t, w);
+    const number = "YT1234567890123456";
+    const [stored] = await t.mutation(internal.orderContext.saveLookup, {
+      connectionId: row._id,
+      generation: row.generation,
+      orders: [{ ...order(), tracking: [{ number, company: "Carrier", fulfillmentId: "f1" }] }],
+    });
+    for (const sender of ["customer@example.com", "another@example.com"]) {
+      const receiptId = await email(t, w, "Referencia del pedido: " + number, sender);
+      const result = await w.client.query(api.orderContext.forEmail, { receiptId });
+      if (sender === "customer@example.com")
+        expect(result).toMatchObject({
+          selected: { _id: stored._id },
+          identityMatches: true,
+          matchedBy: "tracking",
+        });
+      else expect(result?.selected).toBeNull();
+    }
+  });
   test("cannot link orders from another shop; stale jobs cannot write after disconnect", async () => {
     const t = backend(),
       a = await workspace(t, "a"),

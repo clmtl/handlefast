@@ -441,6 +441,7 @@ export const claim = internalMutation({
     v.null(),
     v.object({
       flow: v.optional(flowInput),
+      carrier: v.optional(v.object({ number: v.string(), status: v.string(), time: v.number() })),
       prompt: v.string(),
       contextKey: v.string(),
       empty: v.boolean(),
@@ -479,7 +480,21 @@ export const claim = internalMutation({
       "delivery_deadline",
       "order_status",
     ].includes(currentClassification(receipt.classification)?.category ?? "");
+    const active = context.cached?.shipments.filter((s) => s.active) ?? [];
+    const parcel = active.length === 1 ? active[0] : null;
+    const time = parcel?.events.find((e) => e.time !== null)?.time;
     return {
+      carrier:
+        parcel &&
+        time &&
+        order &&
+        time >= order.placedAt &&
+        time <= Date.now() &&
+        !context.warnings.length &&
+        context.cached?.identityMatches &&
+        context.cached.mode === "automatic"
+          ? { number: parcel.number, status: parcel.status, time }
+          : undefined,
       flow:
         incident && context.cached?.identityMatches && order && context.cached.mode === "automatic"
           ? {

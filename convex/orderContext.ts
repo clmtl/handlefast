@@ -362,6 +362,15 @@ export async function cachedOrderContext(
       if (matches.length === 1) {
         selected = matches[0];
         matchedBy = "reference";
+      } else if (
+        !matches.length &&
+        email &&
+        /^YT\d{16}$/.test(reference) &&
+        (!trackingNumber || trackingNumber === reference)
+      ) {
+        // “Referencia del pedido: YT…” is a carrier number. Never match on it alone.
+        selected = await orderByTrackingNumber(ctx, connection, reference, email, cutoff);
+        if (selected) matchedBy = "tracking";
       }
     } else if (!references.length && trackingNumber) {
       selected = email

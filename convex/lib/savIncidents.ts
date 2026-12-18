@@ -120,6 +120,11 @@ export const incidentPhrases = {
   ],
 } satisfies Record<SavLanguage, string[]>;
 
+// Some carriers advance eventAt when polling even if the last physical event is unchanged.
+export function lastMovement(s?: Pick<Doc<"orderShipments">, "events" | "eventAt">) {
+  return s?.events?.find((e) => e.time !== null)?.time ?? s?.eventAt;
+}
+
 export function decideIncident(opts: {
   order: Doc<"shopifyOrders">;
   shipment?: Doc<"orderShipments">;
@@ -156,6 +161,7 @@ export function decideIncident(opts: {
   const late = now > deliveryDeadline(order.placedAt, { ...policy, maxDays: 15 });
   const prep = now > deliveryDeadline(order.placedAt, { ...policy, maxDays: 3 });
   const p = flow.parcels[0];
+  const movement = lastMovement(s);
   const c = copy[language],
     t = incidentPhrases[language];
   let reason: IncidentReason | undefined;
@@ -178,7 +184,7 @@ export function decideIncident(opts: {
       flow.parcels.length !== 1 ||
       !p ||
       p.degraded ||
-      (p.confirmLocally && (!s.eventAt || s.eventAt < order.placedAt)) ||
+      (p.confirmLocally && (!movement || movement < order.placedAt)) ||
       !p.lastScan ||
       p.lastScan < order.placedAt ||
       p.lastScan > now ||
@@ -194,7 +200,7 @@ export function decideIncident(opts: {
       return null;
     url = shipmentTrackingUrl(domain, p.number);
     if (!url) return null;
-    const last = Math.max(s.eventAt ?? 0, p.lastScan);
+    const last = Math.max(movement ?? 0, p.lastScan);
     if (last > now) return null;
     const idle = (now - last) / (24 * hour);
     const local = !!s.milestones?.localCourier;
@@ -260,7 +266,7 @@ export function decideIncident(opts: {
     fingerprint: flowFingerprint(flow),
     number: s?.number,
     status: s?.status,
-    lastScan: p?.lastScan ? Math.max(s?.eventAt ?? 0, p.lastScan) : undefined,
+    lastScan: p?.lastScan ? Math.max(movement ?? 0, p.lastScan) : undefined,
     reason,
   };
   return { step, text: parts.join("\n\n") };

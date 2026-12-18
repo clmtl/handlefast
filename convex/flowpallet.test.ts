@@ -233,6 +233,12 @@ test.each([
   expect(result?.parcels[0]).toMatchObject({ confirmLocally: true, degraded: warning });
   if (!result) throw Error("No tracking");
   expect(flowReview(result).parcels[0].degraded).toBe(true);
+  const parcel = result.parcels[0];
+  const local = { number: parcel.number, status: parcel.status, time: parcel.lastScan ?? 0 };
+  expect(flowReview(result, local).parcels[0].degraded).toBe(warning);
+  expect(flowReview(result, { ...local, time: local.time + 1 }).parcels[0].degraded).toBe(true);
+  expect(flowReview(result, { ...local, number: "other" }).parcels[0].degraded).toBe(true);
+  expect(JSON.stringify(flowReview(result, local))).not.toContain(local.number);
 });
 
 import { supplierInstruction } from "./lib/changeSupplier";
