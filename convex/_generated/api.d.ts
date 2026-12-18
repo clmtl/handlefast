@@ -95,6 +95,7 @@ import type * as lib_inboundEmailRoutes from "../lib/inboundEmailRoutes.js";
 import type * as lib_incidentModel from "../lib/incidentModel.js";
 import type * as lib_legacySavFields from "../lib/legacySavFields.js";
 import type * as lib_localTesting from "../lib/localTesting.js";
+import type * as lib_mailSignals from "../lib/mailSignals.js";
 import type * as lib_manualReply from "../lib/manualReply.js";
 import type * as lib_parcelCopy from "../lib/parcelCopy.js";
 import type * as lib_parcelDesk from "../lib/parcelDesk.js";
@@ -261,6 +262,7 @@ declare const fullApi: ApiFromModules<{
   "lib/incidentModel": typeof lib_incidentModel;
   "lib/legacySavFields": typeof lib_legacySavFields;
   "lib/localTesting": typeof lib_localTesting;
+  "lib/mailSignals": typeof lib_mailSignals;
   "lib/manualReply": typeof lib_manualReply;
   "lib/parcelCopy": typeof lib_parcelCopy;
   "lib/parcelDesk": typeof lib_parcelDesk;

@@ -11,6 +11,7 @@ import {
   type TriageDecision,
   triagePrompt,
 } from "./lib/emailTriagePolicy";
+import { platformNotice } from "./lib/mailSignals";
 
 export const process = internalAction({
   args: { receiptId: v.id("emailReceipts") },
@@ -46,6 +47,13 @@ export const process = internalAction({
           triage = {
             bucket: "setup",
             reason: "connection",
+            source: "rules",
+            version: TRIAGE_VERSION,
+          };
+        else if (platformNotice(payload))
+          triage = {
+            bucket: "other",
+            reason: "automatic",
             source: "rules",
             version: TRIAGE_VERSION,
           };

@@ -1,4 +1,5 @@
 import { v } from "convex/values";
+import { readableText } from "./mailSignals";
 
 export const triageBucket = v.union(
   v.literal("sav"),
@@ -33,7 +34,7 @@ return, refund, cancellation, defective/missing item, payment, warranty, prices,
 product comparisons, shipping destinations or delivery estimates.
 Do not require an order number, a matched customer record, or a particular sender address.
 OTHER means clearly advertising, unsolicited sales pitches, newsletters, vendor
-messages, or pure automated notifications. Classify genuine pre-purchase questions as SAV with reasonCode presales.
+messages, advertising platform billing or account administration, or pure automated notifications. A customer invoice request remains SAV. Classify genuine pre-purchase questions as SAV with reasonCode presales.
 A customer forwarding a notification while requesting help is SAV, not automatic.
 REVIEW means ambiguous, empty/attachment-only, missing context, or conflicting evidence.
 Short replies such as "thank you" or emoji in an identifiable customer service thread and customer confirmations of delivery or resolution are SAV. Without context choose review. Never discard them as advertising.
@@ -73,5 +74,8 @@ export function guardedDecision(value: {
 
 export function triagePrompt(email: { subject?: string; text?: string; html?: string }) {
   const body = email.text || email.html?.replace(/<[^>]*>/g, " ") || "";
-  return JSON.stringify({ subject: email.subject?.slice(0, 500) ?? "", body: body.slice(0, 5000) });
+  return JSON.stringify({
+    subject: email.subject?.slice(0, 500) ?? "",
+    body: readableText(body.slice(0, 5000)),
+  });
 }

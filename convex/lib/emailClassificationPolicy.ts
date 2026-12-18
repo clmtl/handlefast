@@ -1,5 +1,6 @@
 import type { Infer } from "convex/values";
 import { v } from "convex/values";
+import { readableText } from "./mailSignals";
 
 export const categories = {
   order_status: "Où est ma commande ?",
@@ -132,8 +133,8 @@ export function classificationPrompt(
 ) {
   const body = email.text?.trim() || email.html?.replace(/<[^>]*>/g, " ").trim() || "";
   const prompt = JSON.stringify({
-    subject: email.subject?.slice(0, 500) ?? "",
-    body: body.slice(0, 5000),
+    subject: readableText(email.subject?.slice(0, 500) ?? ""),
+    body: readableText(body.slice(0, 5000)),
     previous: previous.slice(0, 1500),
   });
   return {

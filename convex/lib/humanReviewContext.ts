@@ -6,6 +6,7 @@ import { emailOrderReferences } from "./commerceModel";
 import { deliveryDeadline } from "./deliveryPolicy";
 import { currentClassification } from "./emailReceiptValidators";
 import { REVIEW_VERSION, type ReviewWarning, replyBlockReason } from "./humanReviewPolicy";
+import { readableText, signatureOnly } from "./mailSignals";
 import { redactPrivateOrderLinks, reportedTrackingNumber } from "./savDelivery";
 import { requiresSavApproval } from "./savGate";
 import { shopifyContactAddress } from "./shopifyContact";
@@ -87,7 +88,19 @@ export async function humanReviewContext(
       cached?.selected && !cached.identityMatches ? "identity_mismatch" : "missing_order",
     );
   if (!classification || classification.needsReview) warnings.push("classification_uncertain");
-  if ((message?.attachmentCount ?? 0) > 0) warnings.push("attachments_not_read");
+  if (
+    message?.attachmentCount &&
+    !(
+      [
+        "order_status",
+        "delivery_deadline",
+        "tracking_issue",
+        "delivery_issue",
+        "presales",
+      ].includes(classification?.category ?? "") && (await signatureOnly(ctx, message))
+    )
+  )
+    warnings.push("attachments_not_read");
   if (
     body.length > 6000 ||
     (message?.subject?.length ?? 0) > 500 ||
@@ -252,7 +265,7 @@ export async function humanReviewContext(
     })),
     email: {
       subject: redactPrivateOrderLinks(message?.subject?.slice(0, 500) ?? ""),
-      body: redactPrivateOrderLinks(body.slice(0, 6000)),
+      body: redactPrivateOrderLinks(readableText(body.slice(0, 6000))),
       previous: redactPrivateOrderLinks(previous),
     },
     classification: classification
