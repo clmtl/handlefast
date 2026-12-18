@@ -6,7 +6,7 @@ import { emailOrderReferences } from "./commerceModel";
 import { deliveryDeadline } from "./deliveryPolicy";
 import { currentClassification } from "./emailReceiptValidators";
 import { REVIEW_VERSION, type ReviewWarning, replyBlockReason } from "./humanReviewPolicy";
-import { readableText, signatureOnly } from "./mailSignals";
+import { platformNotice, readableText, signatureOnly } from "./mailSignals";
 import { redactPrivateOrderLinks, reportedTrackingNumber } from "./savDelivery";
 import { requiresSavApproval } from "./savGate";
 import { shopifyContactAddress } from "./shopifyContact";
@@ -254,6 +254,8 @@ export async function humanReviewContext(
     replyLocale,
     customerLocale,
     shopName: shop?.name ?? null,
+    relatedRequest: !!receipt.relatedRequest || receipt.automationBlock === "duplicate_request",
+    platformNotice: !!message && platformNotice(message),
     returnPolicy:
       settings?.returnsActivatedAt &&
       storefront &&
@@ -310,7 +312,9 @@ export async function humanReviewContext(
     warnings,
   };
   const prompt = JSON.stringify(input);
+  const noReply = input.relatedRequest || input.platformNotice;
   const contextKey = JSON.stringify({
+    ...(noReply ? { noReply } : {}),
     reviewVersion: REVIEW_VERSION,
     signature: [shop?.supportSignatureName ?? null, input.shopName],
     replyLocale,
@@ -350,6 +354,7 @@ export async function humanReviewContext(
   });
   return {
     automatic,
+    noReply,
     conversation,
     prompt,
     automaticPrompt: JSON.stringify({

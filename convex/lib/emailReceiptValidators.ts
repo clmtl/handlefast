@@ -101,6 +101,7 @@ export const receiptFields = {
       token: v.string(),
       requestedAt: v.number(),
       classifyOnly: v.optional(v.boolean()),
+      reviewOnly: v.optional(v.boolean()),
       startedAt: v.optional(v.number()),
     }),
   ),
