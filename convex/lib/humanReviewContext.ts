@@ -9,6 +9,7 @@ import { REVIEW_VERSION, type ReviewWarning, replyBlockReason } from "./humanRev
 import { platformNotice, readableText, signatureOnly } from "./mailSignals";
 import { redactPrivateOrderLinks, reportedTrackingNumber } from "./savDelivery";
 import { requiresSavApproval } from "./savGate";
+import { lastMovement } from "./savIncidents";
 import { shopifyContactAddress } from "./shopifyContact";
 import { shopLocale } from "./shopLanguage";
 import { shipmentTrackingUrl, trackingUpdateShop } from "./storefrontTrackingShops";
@@ -241,11 +242,12 @@ export async function humanReviewContext(
     .slice(0, 8)
     .reverse();
   const lastReply = history.filter((h) => h.direction === "outbound").at(-1);
+  const scan = lastMovement(shipments[0]);
   const newScanAfterReply = !!(
     lastReply &&
     shipments.length === 1 &&
-    (shipments[0].eventAt ?? 0) > lastReply.at &&
-    (shipments[0].eventAt ?? 0) <= Date.now()
+    (scan ?? 0) > lastReply.at &&
+    (scan ?? 0) <= Date.now()
   );
   const customerLocale = usable?.customerLocale ?? null;
   // Capture only the chosen order, never broad candidates or private delivery addresses.
@@ -344,7 +346,7 @@ export async function humanReviewContext(
       s.number,
       trackingUrls[index],
       s.status,
-      s.eventAt ?? null,
+      lastMovement(s) ?? null,
       s.error ?? null,
       s.milestones ?? null,
       s.events[0]?.description ?? null,
@@ -384,6 +386,7 @@ export async function humanReviewContext(
     deadlineExceeded,
     timezone,
     holidays: calendar?.holidays ?? [],
+    scan,
     newScanAfterReply,
     firstContact: history.length === 0,
     cached,
