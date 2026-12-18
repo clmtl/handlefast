@@ -5,6 +5,7 @@ import { flowInput } from "./flowLogistics";
 export const incidentReason = v.union(v.literal(3), v.literal(5), v.literal(7), v.literal(8));
 export type IncidentReason = Infer<typeof incidentReason>;
 export const urgentInquiry = v.object({
+  check: v.optional(v.union(v.literal("destination"), v.literal("relabel"))),
   by: v.string(),
   cutoff: v.number(),
   conditional: v.boolean(),
@@ -13,6 +14,7 @@ export const urgentInquiry = v.object({
 });
 export type UrgentInquiry = Infer<typeof urgentInquiry>;
 export const incidentStep = v.object({
+  reviewedAt: v.optional(v.number()),
   deadline: v.optional(v.boolean()),
   urgent: v.optional(urgentInquiry),
   expected: v.optional(v.string()),
@@ -65,6 +67,11 @@ export const caseText = (reason: IncidentReason, u?: UrgentInquiry) =>
     ? "Urgent delivery check. Can this order arrive by " +
       u.by +
       " inclusive at destination? Please check if processing can be expedited at no cost and confirm the earliest feasible delivery date. Do not cancel, refund, change the order, reship or incur any fees." +
+      (u.check === "destination"
+        ? " Please confirm with the carrier whether the destination town and postal code match the original order. Do not edit the address."
+        : u.check === "relabel"
+          ? " Please verify which tracking number is valid for this order after relabelling and confirm the latest physical scan."
+          : "") +
       (u.conditional
         ? " Only if delivery by that day is definitely impossible AND the order has not physically left, reply with precisely this single line: " +
           impossibleText(u) +
