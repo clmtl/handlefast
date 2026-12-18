@@ -240,6 +240,13 @@ export async function humanReviewContext(
     .sort((a, b) => b.at - a.at)
     .slice(0, 8)
     .reverse();
+  const lastReply = history.filter((h) => h.direction === "outbound").at(-1);
+  const newScanAfterReply = !!(
+    lastReply &&
+    shipments.length === 1 &&
+    (shipments[0].eventAt ?? 0) > lastReply.at &&
+    (shipments[0].eventAt ?? 0) <= Date.now()
+  );
   const customerLocale = usable?.customerLocale ?? null;
   // Capture only the chosen order, never broad candidates or private delivery addresses.
   const shop = await ctx.db.get(receipt.shopId);
@@ -348,6 +355,7 @@ export async function humanReviewContext(
     automaticPrompt: JSON.stringify({
       email: input.email,
       history: input.history,
+      newScanAfterReply,
       classification: input.classification,
       hasOrder: Boolean(usable),
       hasReference: Boolean(message && emailOrderReferences(message).length),
@@ -371,6 +379,7 @@ export async function humanReviewContext(
     deadlineExceeded,
     timezone,
     holidays: calendar?.holidays ?? [],
+    newScanAfterReply,
     firstContact: history.length === 0,
     cached,
   };

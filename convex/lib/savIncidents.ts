@@ -33,7 +33,7 @@ export function incidentRisk(text: string) {
   );
 }
 
-const phrases = {
+export const incidentPhrases = {
   fr: [
     "Je comprends votre inquiétude concernant la livraison de votre commande.",
     "Le suivi peut rester inchangé plusieurs jours entre deux étapes du transport.",
@@ -157,7 +157,7 @@ export function decideIncident(opts: {
   const prep = now > deliveryDeadline(order.placedAt, { ...policy, maxDays: 3 });
   const p = flow.parcels[0];
   const c = copy[language],
-    t = phrases[language];
+    t = incidentPhrases[language];
   let reason: IncidentReason | undefined;
   let detail = "",
     url: string | null = null;
