@@ -83,7 +83,13 @@ export const forEmail = query({
     const cached = await cachedOrderContext(ctx, receipt, message);
     return cached
       ? {
-          ...cached,
+          domain: cached.domain,
+          mode: cached.mode,
+          matchedBy: cached.matchedBy,
+          identityMatches: cached.identityMatches,
+          unmatchedReference: cached.unmatchedReference,
+          limited: cached.limited,
+          shipments: cached.shipments,
           selected: cached.selected ? orderView(cached.selected) : null,
           candidates: cached.candidates.map(orderView),
           canEdit: membership.role !== "viewer",
