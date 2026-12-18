@@ -237,8 +237,10 @@ describe("support order context", () => {
       generation: row.generation,
       orders: [{ ...order(), recipientName: "elodie dupont" }],
     });
+    await t.run((ctx) => ctx.db.patch(row._id, { syncedAt: Date.now() }));
     const receiptId = await email(t, w);
     const context = await w.client.query(api.orderContext.forEmail, { receiptId });
+    expect(context).not.toHaveProperty("lastSuccessfulSync");
     expect(context?.mode).toBe("automatic");
     expect(context?.selected?._id).toBe(stored._id);
     expect(context?.shipments).toHaveLength(2);
