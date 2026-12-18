@@ -42,7 +42,8 @@ import {
 import { claimFor, claimSent, claimStop, registerClaim, validClaimSend } from "./lib/claimDesk";
 import { running, scheduleClosure, stopClosure, validClosureSend } from "./lib/closureDesk";
 import { emailOrderReferences } from "./lib/commerceModel";
-import { deadlineHint, decideDeadline, shopDate } from "./lib/deadlinePolicy";
+import { sha256 } from "./lib/commerceSecrets";
+import { deadlineHint, decideDeadline, resolveDeadline, shopDate } from "./lib/deadlinePolicy";
 import { deliveryDeadline } from "./lib/deliveryPolicy";
 import { currentClassification } from "./lib/emailReceiptValidators";
 import { flowInput, flowResult } from "./lib/flowLogistics";
@@ -57,7 +58,7 @@ import {
   validInquirySend,
 } from "./lib/identificationDesk";
 import { replyAlias } from "./lib/inboundEmailRoutes";
-import { incidentStep } from "./lib/incidentModel";
+import { caseText, incidentStep } from "./lib/incidentModel";
 import { readableText } from "./lib/mailSignals";
 import { manualReplyTarget } from "./lib/manualReply";
 import { instructionsSent } from "./lib/parcelDesk";
@@ -1649,6 +1650,23 @@ export const claimSend = internalMutation({
         await stop(ctx, row, "context_or_deadline_changed");
         return null;
       }
+    } else if (row.incident?.reviewedAt) {
+      const info = await reviewedInquiry(ctx, receipt, row.incident.reviewedAt, row.revision);
+      if (
+        info.blocked !== null ||
+        !connection ||
+        !row.incident.verifiedAt ||
+        Date.now() - row.incident.verifiedAt > 60000 ||
+        row.incident.reason !== 3 ||
+        row.incident.urgent?.conditional ||
+        info.context.contextKey !== row.contextKey ||
+        info.sender !== row.payload.to[0] ||
+        info.from !== row.payload.from ||
+        info.message.conversationId !== row.conversationId
+      ) {
+        await stop(ctx, row, "context_or_deadline_changed");
+        return null;
+      }
     } else if (row.approvedBy) {
       const target = await manualReplyTarget(ctx, receipt);
       if (
@@ -2006,6 +2024,297 @@ export const dueIncident = internalQuery({
 
 // Revalidate after the 15 minute intervention window. Claim a single durable supplier write
 // keyed by shop + order, even if the customer used two email threads or a worker was retried.
+// An operator can replay an individually reviewed logistics question. No arbitrary
+// recipient, copy, order action, compensation or conditional cancellation.
+async function reviewedInquiry(
+  ctx: MutationCtx,
+  r: Doc<"emailReceipts">,
+  generatedAt: number,
+  revision?: number,
+) {
+  const blocked = { blocked: "context_or_deadline_changed" } as const;
+  const h = r.humanReview,
+    now = Date.now();
+  if (
+    requiresSavApproval() ||
+    !env.FLOWPALLET_SAV ||
+    r.source ||
+    r.proactiveNoticeId ||
+    r.relatedRequest ||
+    r.automationBlock ||
+    r.ticketVisible === false ||
+    r.classificationJob ||
+    !r.autoReplyEligibility?.eligible ||
+    !h ||
+    h.status !== "open" ||
+    h.updatedBy ||
+    h.job ||
+    h.editedDraft !== undefined ||
+    h.draftUpdatedBy ||
+    h.generatedAt !== generatedAt ||
+    generatedAt > now ||
+    now - generatedAt > AUTO_REPLY_WINDOW ||
+    now < r.receivedAt + AUTO_REPLY_DELAY ||
+    !["delivery_issue", "tracking_issue", "delivery_deadline"].includes(
+      r.classification?.category ?? "",
+    )
+  )
+    return blocked;
+  const settings = await ctx.db
+    .query("shopSettings")
+    .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
+    .unique();
+  const policy = effectiveReplyPolicy(settings);
+  if (
+    !policy.enabled ||
+    (revision !== undefined && revision !== policy.revision) ||
+    !settings?.incidentsActivatedAt ||
+    !settings.deadlinesActivatedAt ||
+    !settings.changesActivatedAt ||
+    generatedAt <
+      Math.max(
+        settings.incidentsActivatedAt,
+        settings.deadlinesActivatedAt,
+        settings.changesActivatedAt,
+      )
+  )
+    return blocked;
+  const target = await manualReplyTarget(ctx, r),
+    gmail = await gmailConnection(ctx, r.shopId),
+    shop = await ctx.db.get(r.shopId);
+  if (
+    !shop ||
+    !gmail ||
+    gmail.sendProblem ||
+    !target ||
+    target.from !== gmail.mailbox ||
+    !target.from.endsWith("@gmail.com")
+  )
+    return blocked;
+  const { message, from, to: sender } = target;
+  if (
+    !validMessageId(message.messageId) ||
+    message.cc.length ||
+    message.attachmentCount ||
+    !message.gmailThreadId ||
+    (await ctx.db.get(target.conversationId))?.ticketReceiptId !== r._id
+  )
+    return blocked;
+  const auth = message.headers.find((x) => x.name === "authentication-results")?.value.trim() ?? "";
+  const trusted = shopifyContactAddress(message)
+    ? /^(?:mx\.google\.com|amazonses\.com);/i.test(auth) &&
+      /\bdkim=pass\b[^;]*header\.i=@(?:[\w-]+\.)*shopify\.com(?=[;\s]|$)/i.test(auth)
+    : trustedBuyer(auth, sender);
+  const context = await humanReviewContext(ctx, r),
+    cache = context.cached,
+    order = cache?.selected,
+    ss = cache?.shipments.filter((s) => s.active) ?? [],
+    shipment = ss[0];
+  if (
+    !trusted ||
+    context.noReply ||
+    context.warnings.length ||
+    !context.orderSyncedAt ||
+    now - context.orderSyncedAt > 86400000 ||
+    context.contextKey !== h.contextKey ||
+    !cache?.identityMatches ||
+    cache.mode !== "automatic" ||
+    !order ||
+    order.email !== sender ||
+    order.cancelled ||
+    order.financialStatus !== "PAID" ||
+    Number(order.refunded) !== 0 ||
+    ss.length !== 1 ||
+    !shipment ||
+    !["InTransit", "Exception"].includes(shipment.status) ||
+    !lastMovement(shipment) ||
+    shipment.error ||
+    !shipment.syncedAt ||
+    now - shipment.syncedAt > 43200000
+  )
+    return blocked;
+  return {
+    blocked: null,
+    incident: true,
+    deadline: false,
+    context,
+    shop,
+    from,
+    sender,
+    message,
+    order,
+    shipment,
+    domain: cache.domain,
+    revision: policy.revision,
+    trusted,
+  } as const;
+}
+
+export const releaseInquiry = internalMutation({
+  args: {
+    receiptId: v.id("emailReceipts"),
+    generatedAt: v.number(),
+    flow: flowResult,
+    kind: v.union(v.literal("stalled"), v.literal("destination"), v.literal("relabel")),
+    confirm: v.optional(v.string()),
+  },
+  returns: v.object({
+    text: v.string(),
+    supplier: v.string(),
+    digest: v.string(),
+    queued: v.boolean(),
+  }),
+  handler: async (ctx, { receiptId, generatedAt, flow, kind, confirm }) => {
+    const r = await ctx.db.get(receiptId);
+    if (!r) throw new ConvexError("Unavailable");
+    const info = await reviewedInquiry(ctx, r, generatedAt);
+    if (info.blocked !== null) throw new ConvexError("ReviewChanged");
+    const { context, shop, from, sender, message, order, shipment, domain, revision } = info;
+    const prev = await ctx.db
+      .query("automaticReplies")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+      .first();
+    const existing = await ctx.db
+      .query("supplierCases")
+      .withIndex("by_shopId_and_gid", (q) => q.eq("shopId", shop._id).eq("gid", order.gid))
+      .first();
+    if (
+      prev ||
+      existing ||
+      !message.conversationId ||
+      !validMessageId(message.messageId) ||
+      (await holdRelated(ctx, r))
+    )
+      throw new ConvexError("AlreadyHandled");
+    const language = savLanguage(context.customerLocale),
+      now = Date.now(),
+      body = readableText(message.text ?? message.snippet ?? "");
+    const address = kind === "destination",
+      relabel = kind === "relabel",
+      urgent = address || relabel;
+    if (
+      (address ? language !== "de" : language !== "es") ||
+      !language ||
+      !body ||
+      shipment.status !== (relabel ? "Exception" : "InTransit") ||
+      (relabel && !/relabel/i.test(shipment.events[0]?.description ?? "")) ||
+      (address && !/liefergebiet|zustellgebiet/i.test(body))
+    )
+      throw new ConvexError("NotApplicable");
+    const decision = decideIncident({
+      order,
+      shipment,
+      flow,
+      domain,
+      calendar: { timezone: context.timezone, holidays: context.holidays },
+      language,
+      intent: "incident",
+      now,
+      policy: false,
+      reported: context.reportedNumber,
+    });
+    if (!decision || (!urgent && decision.step.reason !== 3)) throw new ConvexError("NoIncident");
+    const step = decision.step;
+    step.reviewedAt = generatedAt;
+    step.deadline = true;
+    step.expected = flow.parcels[0]?.expected;
+    if (urgent) {
+      const phrase = address
+        ? body
+            .match(/(?:am|bis zum)\s+\d{1,2}\.\d{1,2}\.\d{4}(?=[.\s]|$)/gi)
+            ?.find((p) => /spätestens\s*$/i.test(body.slice(0, body.indexOf(p))))
+        : body.match(/antes del s[áa]bado/i)?.[0];
+      const when =
+        phrase && resolveDeadline(body, phrase, relabel, r.receivedAt, context.timezone, language);
+      if (!when || when.cutoff <= now || when.cutoff - now > 48 * 3600000)
+        throw new ConvexError("CheckDate");
+      step.urgent = { ...when, conditional: false, updated: order.sourceUpdatedAt, check: kind };
+      step.reason = 3;
+    }
+    const url = context.trackingUrls[0];
+    if (!url) throw new ConvexError("MissingLink");
+    const response = address
+      ? "Guten Tag,\n\nes tut mir leid, dass Sie noch auf das Geschenk für Ihre Enkelin warten. Die Kartenansicht allein bestätigt keine Änderung der Lieferadresse. Wir haben eine dringende Prüfung veranlasst, damit der Zustelldienst den Zielort und die Postleitzahl mit Ihrer Bestellung abgleicht.\n\nWir haben auch nachgefragt, ob die Zustellung bis zum gewünschten Termin noch möglich ist. Garantieren können wir das leider nicht. Sobald wir eine Rückmeldung haben, melden wir uns bei Ihnen.\n\nHier können Sie die Sendung verfolgen\n" +
+        url +
+        "\n\nMit freundlichen Grüßen"
+      : relabel
+        ? "Hola,\n\nEntiendo que necesitas el pedido antes del sábado. De momento no puedo garantizarte que llegue a tiempo. Hemos pedido una comprobación urgente del número de seguimiento tras el cambio de etiqueta y de la fecha de entrega prevista. Te avisaremos en cuanto recibamos la confirmación.\n\nUn saludo,"
+        : "Buenos días,\n\nSentimos que sigas esperando tu pedido. El último movimiento confirmado corresponde a la entrega del paquete al transportista local. Esto no significa que ya esté en reparto. Como no hay nuevos movimientos, hemos abierto una consulta para localizarlo y solicitar una fecha de entrega. Te avisaremos en cuanto recibamos una respuesta.\n\nPuedes consultar el seguimiento aquí\n" +
+          url +
+          "\n\nUn saludo,";
+    if (!urgent && !shipment.milestones?.localCourier) throw new ConvexError("NotLocal");
+    const text = signSupportReply(response, serviceSignature(shop, language)),
+      supplier = caseText(3, step.urgent);
+    const subject =
+      "Re: " +
+      (message.subject ?? "")
+        .replace(/[\r\n]/g, " ")
+        .replace(/^re:\s*/i, "")
+        .slice(0, 450);
+    if (
+      containsPrivateOrderLink(subject) ||
+      hasDirectTrackingLink(subject) ||
+      hasDirectTrackingLink(text) ||
+      containsPrivateOrderLink(text)
+    )
+      throw new ConvexError("Unsafe");
+    const digest = await sha256(
+      JSON.stringify([
+        receiptId,
+        generatedAt,
+        revision,
+        from,
+        sender,
+        context.contextKey,
+        step,
+        subject,
+        text,
+        supplier,
+      ]),
+    );
+    if (!confirm) return { text, supplier, digest, queued: false };
+    if (confirm !== digest) throw new ConvexError("ReviewChanged");
+    const id = await ctx.db.insert("automaticReplies", {
+      receiptId,
+      shopId: shop._id,
+      conversationId: message.conversationId,
+      status: "ready",
+      revision,
+      createdAt: now,
+      expiresAt: Math.min(r.expiresAt, now + 300000),
+      nextAttemptAt: now,
+      attempts: 0,
+      replyToken: crypto.randomUUID(),
+      processVersion: PROCESS_VERSION,
+      contextKey: context.contextKey,
+      incident: step,
+      plan: {
+        intent: urgent ? "deadline" : "incident",
+        customerLocale: language,
+        confidence: r.classification?.confidence ?? 0,
+        requiresAction: false,
+      },
+      payload: {
+        text,
+        from,
+        to: [sender],
+        reply_to: from,
+        subject,
+        headers: {
+          "In-Reply-To": message.messageId,
+          References: [...message.references, message.messageId]
+            .filter(validMessageId)
+            .slice(-20)
+            .join(" "),
+          "Auto-Submitted": "auto-replied",
+        },
+      },
+    });
+    await ctx.scheduler.runAfter(0, internal.automaticReplyProcessing.send, { id });
+    return { text, supplier, digest, queued: true };
+  },
+});
+
 export const reserveIncident = internalMutation({
   args: {
     id: v.id("automaticReplies"),
@@ -2028,7 +2337,9 @@ export const reserveIncident = internalMutation({
       return null;
     const receipt = await ctx.db.get(row.receiptId);
     if (!receipt) return null;
-    const info = await inspect(ctx, receipt, row.revision);
+    const info = step.reviewedAt
+      ? await reviewedInquiry(ctx, receipt, step.reviewedAt, row.revision)
+      : await inspect(ctx, receipt, row.revision);
     if (
       info.blocked !== null ||
       !(info.incident || (info.deadline && step.deadline)) ||

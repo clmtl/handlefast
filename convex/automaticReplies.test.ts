@@ -4290,3 +4290,21 @@ test.each([
   if (mode === "otherShop") expect((await receipt(f))?.automationBlock).toBe("duplicate_request");
   if (mode === "same") expect((await receipt(f))?.automationBlock).toBeUndefined();
 });
+
+test("operator replay cannot claim a live automated inquiry or override a stale review", async () => {
+  const { f, flow, id } = await incidentFixture();
+  const args = {
+    receiptId: f.receiptId,
+    generatedAt: Date.now(),
+    flow: { ...flow, checkedAt: Date.now() },
+    kind: "stalled" as const,
+  };
+  await expect(f.t.mutation(internal.automaticReplies.releaseInquiry, args)).rejects.toThrow(
+    "ReviewChanged",
+  );
+  await expect(
+    f.t.mutation(internal.automaticReplies.releaseInquiry, { ...args, confirm: "stale" }),
+  ).rejects.toThrow("ReviewChanged");
+  expect((await requireRow(f))._id).toBe(id);
+  expect(await f.t.run((ctx) => ctx.db.query("supplierCases").first())).toBeNull();
+});

@@ -631,3 +631,15 @@ test("08: no free replacement from ambiguous terms, same role, edited thread or 
     "booked",
   );
 });
+
+test("reviewed inquiries are information-only and specify which fact needs verification", () => {
+  const u = { by: "2027-01-03", conditional: false, cutoff: 1, updated: 1 };
+  const destination = caseText(3, { ...u, check: "destination" });
+  const relabel = caseText(3, { ...u, check: "relabel" });
+  expect(destination).toContain("postal code");
+  expect(relabel).toContain("tracking number");
+  for (const body of [destination, relabel]) {
+    expect(body).toContain("Do not cancel, refund");
+    expect(body).not.toContain("DELIVERY IMPOSSIBLE");
+  }
+});
