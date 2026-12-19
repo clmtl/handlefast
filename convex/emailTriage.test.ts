@@ -154,9 +154,22 @@ describe("SAV triage", () => {
         paginationOpts: { cursor: null, numItems: 10 },
       });
       expect(page).toMatchObject([
-        { outcome: "blocked", reason, gap: reason === "no_authorized_rule" },
+        { outcome: "blocked", reason, gap: reason === "no_authorized_rule", recovered: false },
       ]);
     }
+    const retryAt = Date.now() + 600000;
+    await f.t.run(async (ctx) =>
+      ctx.db.patch(f.receiptId, {
+        ticketVisible: true,
+        reassessment: { reason: "tracking_unavailable", attempts: 1, at: Date.now(), retryAt },
+      }),
+    );
+    const { page } = await client.query(api.automationMetrics.list, {
+      organizationId,
+      from: Date.now() - 60000,
+      paginationOpts: { cursor: null, numItems: 10 },
+    });
+    expect(page).toMatchObject([{ next: "retry", retryAt, recovered: false, outcome: "blocked" }]);
   });
   test("automation counts live mail once, separates reviews from ticket actions and checks access", async () => {
     const f = await fixture("sav");
