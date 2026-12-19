@@ -26,6 +26,17 @@ type Props = {
 };
 
 const reasons: Record<string, string> = {
+  duplicate_request: "Doublon probable à rapprocher du fil principal",
+  email_unavailable: "Classement incompatible avec la demande",
+  protected: "Envoi protégé ou dossier déjà pris en charge",
+  specialist: "Dossier spécialisé en cours",
+  outside_window: "Hors délai de reprise",
+  identity_mismatch: "Identité ou référence à vérifier",
+  waiting_update: "En attente d’un nouvel événement",
+  supplier_wait: "Suivi de la réponse logistique",
+  already_sent: "Réponse déjà envoyée ou en cours",
+  review_required: "Aucune réponse sûre pour toute la demande",
+  queued: "Réponse préparée après réévaluation",
   sensitive_request: "Demande sensible",
   classification_review: "Catégorie à vérifier",
   classification_or_rule: "Classement incertain ou règle non applicable",
@@ -182,6 +193,20 @@ export function AutomationDashboard({
       (period !== "full" || r.receivedAt >= (since.get(r.shopId) ?? Infinity)),
   );
   const stats = totals(rows);
+  const threads = new Set(rows.map((r) => r.conversationId ?? r.id)).size;
+  const groups = [
+    ["decision", "Décision ou contrôle humain"],
+    ["retry", "Nouvelle vérification prévue"],
+    ["improve", "Blocage potentiellement évitable"],
+    ["verify", "À examiner"],
+    ["duplicate", "Doublon probable"],
+  ] as const;
+  const buckets = groups.map(([key, title]): [string, string, Mail[]] => [
+    key,
+    title,
+    rows.filter((r) => r.next === key),
+  ]);
+  const recovered = rows.filter((r) => r.recovered);
   const team = rows.filter((r) => r.outcome === "blocked" || r.outcome === "manual");
   const gaps = team.filter((r) => r.gap);
   const breakdown = new Map<string, number>();
@@ -193,6 +218,8 @@ export function AutomationDashboard({
   const names = new Map(shops.map((s) => [s._id, s.name]));
   const options: [string, string, Mail[]][] = [
     ["all", "Tous les mails", rows],
+    ...buckets,
+    ["recovered", "Réponses après réévaluation", recovered],
     ["team", "Sans traitement automatique", team],
     ["gaps", "Hors process à vérifier", gaps],
     ["ai", "Réponses IA", rows.filter((r) => r.replies.length > 0)],
@@ -305,6 +332,37 @@ export function AutomationDashboard({
               {gaps.length} hors process à vérifier
             </button>
           </div>
+          <Card className="gap-3 p-5">
+            <h2 className="font-semibold">
+              {threads} conversations distinctes · {rows.filter((r) => r.next).length} ouvertes à
+              suivre
+            </h2>
+            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
+              {buckets.map(([key, title, items]) => (
+                <button
+                  type="button"
+                  className="rounded-lg border p-3 text-left hover:bg-accent"
+                  key={key}
+                  onClick={() => show(key)}
+                >
+                  <span className="block text-xl font-semibold tabular-nums">{items.length}</span>
+                  <span className="text-sm">{title}</span>
+                </button>
+              ))}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Seul le dernier mail ouvert de chaque fil est classé ici, hors envois en préparation.
+              Un blocage potentiellement évitable indique une piste à vérifier, sans autoriser un
+              envoi.
+            </p>
+            <button
+              type="button"
+              className="self-start text-sm font-medium hover:underline"
+              onClick={() => show("recovered")}
+            >
+              {recovered.length} mails avec réponse IA après réévaluation
+            </button>
+          </Card>
           {stats.count === 0 && (
             <p className="rounded-lg bg-accent p-4 text-sm text-accent-foreground">
               Aucun mail SAV reçu avec l’automatisation active sur cette période. Les taux
@@ -481,6 +539,14 @@ export function AutomationDashboard({
                     Voir le ticket <ArrowUpRight />
                   </Button>
                 </div>
+                {r.reassessed && (
+                  <p className="text-xs text-muted-foreground">
+                    {r.recovered
+                      ? "Réponse après réévaluation"
+                      : (reasons[r.reassessed] ?? "Réévalué")}
+                    {r.retryAt ? ` · Prochain contrôle le ${date.format(r.retryAt)}` : ""}
+                  </p>
+                )}
                 {r.replies.map((a) => (
                   <Review key={a.id} reply={a} canReview={canReview} />
                 ))}

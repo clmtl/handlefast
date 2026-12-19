@@ -4308,3 +4308,93 @@ test("operator replay cannot claim a live automated inquiry or override a stale 
   expect((await requireRow(f))._id).toBe(id);
   expect(await f.t.run((ctx) => ctx.db.query("supplierCases").first())).toBeNull();
 });
+
+async function followUpFixture() {
+  const f = await fixture({
+    headers: [
+      {
+        name: "authentication-results",
+        value: "mx.google.com; dmarc=pass header.from=example.com",
+      },
+    ],
+  });
+  googleMock();
+  const gmail = await link(f);
+  const a = await requireRow(f);
+  vi.setSystemTime(Date.now() + AUTO_REPLY_DELAY);
+  const now = Date.now();
+  await f.t.run(async (ctx) => {
+    const s = await ctx.db.query("shopSettings").first();
+    if (!s) throw Error();
+    await ctx.db.patch(s._id, { parcelsActivatedAt: now - 1, reassessmentSince: now });
+    await ctx.db.patch(f.connectionId, { domain: "8vvazz-uj.myshopify.com", syncedAt: now });
+    await ctx.db.patch(gmail._id, { lastSync: now });
+    await ctx.db.patch(a._id, { status: "cancelled", reason: "human_required" });
+    await ctx.db.patch(f.receiptId, {
+      humanReview: {
+        status: "open",
+        reason: "automatic_unavailable",
+        createdAt: now,
+        updatedAt: now,
+        requiresTeamAction: true,
+      },
+    });
+  });
+  return f;
+}
+test.each([
+  "ok",
+  "draft",
+  "duplicate",
+  "uncertain",
+  "tooEarly",
+  "refund",
+  "edited",
+  "shopDisabled",
+])("re-evaluate latest receipt without sending twice: %s", async (kind) => {
+  const f = await followUpFixture();
+  const id = f.receiptId;
+  if (kind === "tooEarly") vi.setSystemTime(Date.now() - 1);
+  const a = await requireRow(f);
+  const r = await receipt(f);
+  if (!r?.humanReview) throw Error();
+  const h = r.humanReview;
+  await f.t.run(async (ctx) => {
+    if (kind === "uncertain") await ctx.db.patch(a._id, { status: "uncertain", attempts: 1 });
+    if (kind === "duplicate") await ctx.db.patch(id, { automationBlock: "duplicate_request" });
+    if (kind === "draft")
+      await ctx.db.patch(id, { humanReview: { ...h, editedDraft: "en cours" } });
+    if (kind === "refund")
+      await ctx.db.patch(id, { classification: { ...classification, category: "refund" } });
+    if (kind === "shopDisabled") await ctx.db.patch(f.shop.shopId, { status: "disabled" });
+  });
+  const s = await f.t.query(internal.reassessment.source, { id });
+  if (kind !== "ok" && kind !== "edited") {
+    expect(s.reason).not.toBeNull();
+    return;
+  }
+  expect(s.reason).toBeNull();
+  if (s.reason !== null) throw Error(s.reason);
+  const args = {
+    id,
+    key: s.key,
+    started: Date.now(),
+    result: {
+      reason: "ready",
+      intent: "ask",
+      language: "fr",
+      text: "Pourriez-vous nous communiquer votre numéro de commande ?",
+      confidence: 0.97,
+    },
+  };
+  expect(await f.t.mutation(internal.reassessment.finish, args)).toBe("queued");
+  expect(await f.t.mutation(internal.reassessment.finish, args)).toBe("changed");
+  const created = await f.t.run((ctx) => ctx.db.query("automaticReplies").order("desc").first());
+  if (!created?.reassessment) throw Error();
+  if (kind === "edited")
+    await f.t.run((ctx) => ctx.db.patch(id, { humanReview: { ...h, editedDraft: "stop" } }));
+  const sent = await f.t.mutation(internal.automaticReplies.claimSend, { id: created._id });
+  if (kind === "edited") expect(sent).toBeNull();
+  else expect(sent?.gmail).toMatchObject({ strictThread: true });
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: created._id })).toBeNull();
+});

@@ -1,0 +1,345 @@
+import { v } from "convex/values";
+import { internal } from "./_generated/api";
+import {
+  type ActionCtx,
+  env,
+  internalAction,
+  internalMutation,
+  internalQuery,
+} from "./_generated/server";
+import { effectiveReplyPolicy, validMessageId } from "./lib/automaticReplyPolicy";
+import { normalizeOrder, ORDER_QUERY, shopifyGraphql } from "./lib/commerceProviders";
+import type { FlowResult } from "./lib/flowLogistics";
+import { type Checked, inspectAgain, retryWindow } from "./lib/reassessment";
+import { compose, planAgain } from "./lib/reassessmentCopy";
+import { holdRelated } from "./lib/relatedRequest";
+import { containsPrivateOrderLink, hasDirectTrackingLink } from "./lib/savDelivery";
+import { requiresSavApproval } from "./lib/savGate";
+import { AUTO_REPLY_DELAY, PROCESS_VERSION } from "./lib/savProcess";
+import { fetchReturnQuote } from "./lib/savReturnOrder";
+import { trackingUpdateShop } from "./lib/storefrontTrackingShops";
+import { accessToken } from "./shopifySync";
+
+const arg = { id: v.id("emailReceipts") };
+const minute = 60000;
+export const enable = internalMutation({
+  args: { organizationId: v.id("organizations"), shops: v.array(v.id("shops")) },
+  handler: async (ctx, { organizationId, shops }) => {
+    if (requiresSavApproval() || shops.length !== 9 || new Set(shops).size !== 9)
+      throw new Error("Scope");
+    const now = Date.now();
+    for (const shopId of shops) {
+      const s = await ctx.db
+        .query("shopSettings")
+        .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
+        .unique();
+      const c = await ctx.db
+        .query("shopifyConnections")
+        .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
+        .unique();
+      if (
+        !s?.parcelsActivatedAt ||
+        !effectiveReplyPolicy(s).enabled ||
+        !c ||
+        c.status !== "active" ||
+        !trackingUpdateShop(c.domain) ||
+        (await ctx.db.get(shopId))?.organizationId !== organizationId
+      )
+        throw new Error("Disabled");
+      if (!s.reassessmentSince) await ctx.db.patch(s._id, { reassessmentSince: now });
+    }
+    return shops.length;
+  },
+});
+export const source = internalQuery({ args: arg, handler: (ctx, { id }) => inspectAgain(ctx, id) });
+
+type Verdict = {
+  reason: string;
+  text?: string;
+  confidence?: number;
+  language?: string;
+  intent?: string;
+};
+async function decide(ctx: ActionCtx, s: Checked): Promise<Verdict> {
+  const hold = (reason: string) => ({ reason });
+  const o = s.order,
+    parcel = s.shipment;
+  const key = env.OPENAI_API_KEY;
+  if (!key) return hold("provider_unavailable");
+  let allowed: "ask" | "progress" | "cost" | "pickup" = "ask",
+    stage = "unidentified",
+    grams: number | undefined;
+  if (o) {
+    const cred = await ctx.runQuery(internal.shopifyConnection.credentials, {
+      connectionId: o.connectionId,
+    });
+    if (
+      !cred ||
+      cred.generation !== o.generation ||
+      cred.shopId !== s.shopId ||
+      cred.domain !== s.domain
+    )
+      return hold("stale_order");
+    const raw = (await shopifyGraphql(cred.domain, await accessToken(ctx, cred), ORDER_QUERY, {
+      id: o.gid,
+    })) as { order: unknown };
+    const live = normalizeOrder(raw.order);
+    if (
+      live.gid !== o.gid ||
+      live.name !== o.name ||
+      live.email !== s.to ||
+      live.cancelled ||
+      live.financialStatus !== "PAID" ||
+      Number(live.refunded) !== 0 ||
+      live.fulfillmentStatus !== o.fulfillmentStatus ||
+      live.detailsTruncated ||
+      live.sourceUpdatedAt !== o.sourceUpdatedAt
+    )
+      return hold("stale_order");
+    if (
+      !parcel ||
+      live.tracking.length !== 1 ||
+      live.tracking[0].number !== parcel.number ||
+      o.fulfillmentStatus !== "FULFILLED"
+    )
+      return hold("tracking_unavailable");
+    if (s.category === "return_exchange") {
+      if (
+        !/frais|co[uû]t|combien/i.test(s.body) ||
+        s.first ||
+        parcel.status !== "Delivered" ||
+        o.items.length !== 1 ||
+        o.items[0].quantity !== 1 ||
+        !s.scan ||
+        s.scan > s.receivedAt ||
+        s.receivedAt - s.scan > 30 * 86400000 ||
+        !s.previous ||
+        !/retour/i.test(s.previous)
+      )
+        return hold("return_history");
+      const quote = await fetchReturnQuote(ctx, {
+        shopId: s.shopId,
+        connectionId: o.connectionId,
+        generation: o.generation,
+        gid: o.gid,
+        itemId: o.items[0].id,
+      });
+      if (quote.updatedAt !== o.sourceUpdatedAt) return hold("stale_order");
+      grams = quote.grams;
+      allowed = "cost";
+      stage = "delivered";
+    } else {
+      const f: FlowResult | null = await ctx.runAction(internal.flowpallet.forOrder, {
+        input: { domain: s.domain, shopId: s.shopId, gid: o.gid, name: o.name },
+      });
+      if (
+        f?.stage !== "Shipped" ||
+        f.ticketUnavailable ||
+        f.trackingUnavailable ||
+        f.parcels.length !== 1 ||
+        f.parcels[0].number !== parcel.number ||
+        Date.now() - f.checkedAt > minute
+      )
+        return hold("tracking_unavailable");
+      const p = f.parcels[0];
+      if (s.prior ? !f.ticket?.messages.length : !!f.ticket) return hold("supplier_wait");
+      if (
+        parcel.error ||
+        !parcel.syncedAt ||
+        Date.now() - parcel.syncedAt > 12 * 3600000 ||
+        !["InfoReceived", "InTransit", "OutForDelivery"].includes(parcel.status) ||
+        !s.scan ||
+        s.scan < o.placedAt ||
+        s.scan > Date.now() ||
+        Date.now() - s.scan > 5 * 86400000 ||
+        (parcel.status === "OutForDelivery" && Date.now() - s.scan > 12 * 3600000) ||
+        p.degraded ||
+        p.status !== parcel.status ||
+        !p.lastScan ||
+        p.lastScan < o.placedAt ||
+        p.lastScan > Date.now() ||
+        (s.late && !s.prior)
+      )
+        return hold("tracking_unavailable");
+      if (s.previous && !s.prior && !s.newScan && !s.hasReference) return hold("waiting_update");
+      allowed = /recog(?:er|ida)|retirarlo en persona/i.test(s.body) ? "pickup" : "progress";
+      stage = parcel.status;
+    }
+  }
+  const plan = await planAgain(key, s, allowed, stage);
+  if (!plan) return hold("review_required");
+  const text = compose(s, plan, grams);
+  if (!text || hasDirectTrackingLink(text) || containsPrivateOrderLink(text))
+    return hold("review_required");
+  return {
+    reason: "ready",
+    intent: plan.choice,
+    confidence: plan.confidence,
+    language: plan.language,
+    text,
+  };
+}
+
+const verdict = v.object({
+  reason: v.string(),
+  text: v.optional(v.string()),
+  confidence: v.optional(v.number()),
+  language: v.optional(v.string()),
+  intent: v.optional(v.string()),
+});
+export const finish = internalMutation({
+  args: { ...arg, key: v.optional(v.string()), result: verdict, started: v.number() },
+  handler: async (ctx, { id, key, result, started }): Promise<string> => {
+    const r = await ctx.db.get(id);
+    const now = Date.now();
+    if (
+      !r?.ticketVisible ||
+      r.humanReview?.status !== "open" ||
+      now - started > 90000 ||
+      (r.reassessment?.at ?? 0) >= started
+    )
+      return "changed";
+    const current = await inspectAgain(ctx, id);
+    if (
+      (current.reason === null ? current.key : undefined) !== key ||
+      (!key && current.reason !== result.reason)
+    )
+      return "changed";
+    const attempts = (r.reassessment?.attempts ?? 0) + 1;
+    const { reason, text, intent, confidence, language } = result;
+    if (reason !== "ready") {
+      const retry = [
+        "tracking_unavailable",
+        "stale_order",
+        "waiting_update",
+        "supplier_wait",
+        "provider_unavailable",
+        "already_sent",
+      ].includes(reason);
+      const next = now + Math.min(360, 30 * 2 ** Math.min(4, attempts - 1)) * minute;
+      const retryAt = retry && next < r.receivedAt + retryWindow ? next : undefined;
+      await ctx.db.patch(id, { reassessment: { at: now, attempts, reason, retryAt } });
+      return reason;
+    }
+    if (
+      current.reason !== null ||
+      !key ||
+      !text ||
+      !language ||
+      !confidence ||
+      !intent ||
+      (await holdRelated(ctx, r))
+    )
+      return "changed";
+    const { conversationId, revision, messageId, from, to, prior } = current;
+    const reply = await ctx.db.insert("automaticReplies", {
+      shopId: r.shopId,
+      receiptId: id,
+      conversationId,
+      revision,
+      processVersion: PROCESS_VERSION,
+      createdAt: now,
+      expiresAt: now + 5 * minute,
+      nextAttemptAt: now,
+      status: "ready",
+      attempts: 0,
+      replyToken: crypto.randomUUID(),
+      contextKey: key,
+      reassessment: { fingerprint: key, prior, checkedAt: now },
+      plan: {
+        intent: `followup_${intent}`,
+        requiresAction: false,
+        confidence,
+        customerLocale: language,
+      },
+      payload: {
+        from,
+        to: [to],
+        reply_to: from,
+        text,
+        subject: `Re: ${current.subject
+          .replace(/[\r\n]/g, " ")
+          .replace(/^re:\s*/i, "")
+          .slice(0, 450)}`,
+        headers: {
+          "In-Reply-To": messageId,
+          References: [...current.references, messageId]
+            .filter(validMessageId)
+            .slice(-20)
+            .join(" "),
+          "Auto-Submitted": "auto-replied",
+          "X-Auto-Response-Suppress": "All",
+          "X-HandleFast-Auto-Reply": "1",
+        },
+      },
+    });
+    await ctx.db.patch(id, { reassessment: { at: now, attempts, reason: "queued" } });
+    await ctx.db.patch(conversationId, { autoReplyReservedAt: now });
+    await ctx.scheduler.runAfter(0, internal.automaticReplyProcessing.send, { id: reply });
+    return "queued";
+  },
+});
+export const evaluate = internalAction({
+  args: { ...arg, commit: v.optional(v.boolean()) },
+  returns: verdict,
+  handler: async (ctx, { id, commit }): Promise<Verdict> => {
+    const started = Date.now();
+    const s: Awaited<ReturnType<typeof inspectAgain>> = await ctx.runQuery(
+      internal.reassessment.source,
+      { id },
+    );
+    const result: Verdict =
+      s.reason === null
+        ? await decide(ctx, s).catch(() => ({ reason: "provider_unavailable" }))
+        : { reason: s.reason };
+    if (!commit) return result;
+    const reason: string = await ctx.runMutation(internal.reassessment.finish, {
+      id,
+      result,
+      started,
+      key: s.reason === null ? s.key : undefined,
+    });
+    return { reason };
+  },
+});
+export const sweep = internalMutation({
+  args: { cursor: v.optional(v.string()), since: v.optional(v.number()) },
+  handler: async (ctx, { cursor, since }) => {
+    if (requiresSavApproval()) return;
+    const now = Date.now();
+    const page = await ctx.db
+      .query("emailReceipts")
+      .withIndex("by_ticketVisible_and_receivedAt", (q) =>
+        q
+          .eq("ticketVisible", true)
+          .gte("receivedAt", since ?? now - retryWindow)
+          .lte("receivedAt", now - AUTO_REPLY_DELAY),
+      )
+      .paginate({ cursor: cursor ?? null, numItems: 60, maximumBytesRead: 1000000 });
+    for (const r of page.page) {
+      if (
+        r.humanReview?.status !== "open" ||
+        r.humanReview.job ||
+        !r.autoReplyEligibility?.eligible ||
+        (r.reassessment && (!r.reassessment.retryAt || r.reassessment.retryAt > now))
+      )
+        continue;
+      const s = await ctx.db
+        .query("shopSettings")
+        .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
+        .unique();
+      if (
+        !s?.reassessmentSince ||
+        !effectiveReplyPolicy(s).enabled ||
+        (!r.reassessment && r.receivedAt < s.reassessmentSince)
+      )
+        continue;
+      await ctx.scheduler.runAfter(0, internal.reassessment.evaluate, { id: r._id, commit: true });
+    }
+    if (!page.isDone)
+      await ctx.scheduler.runAfter(500, internal.reassessment.sweep, {
+        cursor: page.continueCursor,
+        since: since ?? now - retryWindow,
+      });
+  },
+});

@@ -63,6 +63,7 @@ import { readableText } from "./lib/mailSignals";
 import { manualReplyTarget } from "./lib/manualReply";
 import { instructionsSent } from "./lib/parcelDesk";
 import { productDecision, productStep, sensitiveProduct } from "./lib/productPolicy";
+import { inspectAgain } from "./lib/reassessment";
 import {
   forReceipt,
   refundSent,
@@ -1630,7 +1631,24 @@ export const claimSend = internalMutation({
       await stop(ctx, row, "unsafe_link");
       return null;
     }
-    if (row.closure) {
+    if (row.reassessment) {
+      const current = await inspectAgain(ctx, receipt._id, id);
+      if (
+        !connection ||
+        row.attempts ||
+        Date.now() - row.reassessment.checkedAt > 60000 ||
+        current.reason !== null ||
+        current.key !== row.reassessment.fingerprint ||
+        current.prior !== row.reassessment.prior ||
+        current.revision !== row.revision ||
+        current.from !== row.payload.from ||
+        current.to !== row.payload.to[0] ||
+        current.conversationId !== row.conversationId
+      ) {
+        await stop(ctx, row, "context_changed");
+        return null;
+      }
+    } else if (row.closure) {
       if (!connection || !(await validClosureSend(ctx, row))) {
         await stop(ctx, row, "context_or_deadline_changed");
         return null;
