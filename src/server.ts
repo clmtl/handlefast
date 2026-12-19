@@ -4,6 +4,13 @@ import { uploadIncomingEmail } from "./lib/email-upload";
 
 const workerHandler = {
   fetch(request: Request) {
+    const url = new URL(request.url);
+    if (url.hostname === "handlefast.io") {
+      url.protocol = "https:";
+      url.hostname = "app.handlefast.io";
+      url.port = "";
+      return Response.redirect(url.href, 307);
+    }
     return handler.fetch(request);
   },
   async email(message, env) {

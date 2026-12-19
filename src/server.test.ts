@@ -130,3 +130,25 @@ describe("durable Worker upload", () => {
     expect(request).not.toHaveBeenCalled();
   });
 });
+
+describe("production domains", () => {
+  test.each([
+    "/",
+    "/dashboard?label=important",
+    "//invalid.example/path",
+  ])("redirects the apex safely for %s", async (path) => {
+    const res = await worker.fetch(new Request(`https://handlefast.io${path}`));
+    expect(res.status).toBe(307);
+    expect(res.headers.get("location")).toBe(`https://app.handlefast.io${path}`);
+  });
+  test.each([
+    "app.handlefast.io",
+    "handlefast.bk201li.workers.dev",
+    "handlefast-staging.bk201li.workers.dev",
+  ])("serves %s directly", async (host) => {
+    const handler = (await import("@tanstack/react-start/server-entry")).default;
+    const req = new Request(`https://${host}/dashboard`);
+    await worker.fetch(req);
+    expect(handler.fetch).toHaveBeenCalledWith(req);
+  });
+});
