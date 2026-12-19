@@ -102,8 +102,11 @@ export async function replyTarget(
     threadId: parent?.gmailThreadId,
     after: parent?.receivedAt,
     earlier: row.claim?.earlier,
-    ignoreSentId: row.claim?.ignoreId ?? row.refund?.ignoreId,
-    strictThread: row.closure || row.identification || row.claim || row.refund ? true : undefined,
+    ignoreSentId: row.reassessment?.prior ?? row.claim?.ignoreId ?? row.refund?.ignoreId,
+    strictThread:
+      row.reassessment || row.closure || row.identification || row.claim || row.refund
+        ? true
+        : undefined,
   };
 }
 
