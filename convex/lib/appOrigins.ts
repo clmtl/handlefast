@@ -2,9 +2,12 @@
 const liveOrigins = ["https://app.handlefast.io", "https://handlefast.bk201li.workers.dev"];
 
 export function productionOrigins(siteUrl: string) {
-  return liveOrigins.includes(siteUrl) ? liveOrigins : [];
+  // The backup is for sign-in and daily use. Google grants stay on registered origins.
+  return liveOrigins.includes(siteUrl) ? [...liveOrigins, "https://handlefast.shopifast.io"] : [];
 }
 
 export function gmailRedirectOrigin(siteUrl: string, origin?: string) {
-  return origin && productionOrigins(siteUrl).includes(origin) ? origin : new URL(siteUrl).origin;
+  return origin && liveOrigins.includes(siteUrl) && liveOrigins.includes(origin)
+    ? origin
+    : new URL(siteUrl).origin;
 }

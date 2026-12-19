@@ -8,6 +8,8 @@ const checks = [
   [`${app}/`, 200, "home"],
   [`${app}/sign-in`, 200, "login"],
   [`${app}/api/auth/get-session`, 200, "anonymous"],
+  ["https://handlefast.shopifast.io/sign-in", 200, "login"],
+  ["https://handlefast.shopifast.io/api/auth/get-session", 200, "anonymous"],
   ["https://handlefast.bk201li.workers.dev/sign-in", 200, "login"],
 ] as const;
 
