@@ -102,6 +102,19 @@ async function followUp(ctx: QueryCtx, row: Reply) {
 }
 
 const result = v.object({
+  conversationId: v.optional(v.id("supportConversations")),
+  next: v.optional(
+    v.union(
+      v.literal("decision"),
+      v.literal("retry"),
+      v.literal("improve"),
+      v.literal("verify"),
+      v.literal("duplicate"),
+    ),
+  ),
+  retryAt: v.optional(v.number()),
+  reassessed: v.optional(v.string()),
+  recovered: v.boolean(),
   id: v.id("emailReceipts"),
   shopId: v.id("shops"),
   receivedAt: v.number(),
@@ -209,7 +222,46 @@ async function observation(ctx: QueryCtx, r: Receipt): Promise<typeof result.typ
         !r.classification?.needsReview &&
         !review?.requiresTeamAction &&
         (reason === "human_required" || reason === "classification_or_rule")));
+  const reassessed = r.reassessment;
+  const open = r.ticketVisible && review?.status === "open" && !pending;
+  const cause = reassessed?.reason === "queued" ? reason : (reassessed?.reason ?? reason);
+  const next = !open
+    ? undefined
+    : cause === "duplicate_request"
+      ? "duplicate"
+      : reassessed?.retryAt && reassessed.retryAt > Date.now() - 300000
+        ? "retry"
+        : ["refund", "order_change", "cancellation", "product_issue"].includes(category ?? "") ||
+            [
+              "sensitive_request",
+              "specialist",
+              "identity_mismatch",
+              "approval_required",
+              "unsafe_recipient",
+              "uncertain",
+              "human_takeover",
+            ].includes(cause ?? "")
+          ? "decision"
+          : gap ||
+              [
+                "classification_or_rule",
+                "email_unavailable",
+                "return_history",
+                "tracking_unavailable",
+                "stale_order",
+                "generation_unavailable",
+                "provider_unavailable",
+                "waiting_update",
+                "processing_interrupted",
+              ].includes(cause ?? "")
+            ? "improve"
+            : "verify";
   return {
+    conversationId: message?.conversationId,
+    next,
+    retryAt: next === "retry" ? reassessed?.retryAt : undefined,
+    reassessed: reassessed?.reason,
+    recovered: ai.some((row) => !!row.reassessment),
     id: r._id,
     shopId: r.shopId,
     receivedAt: r.receivedAt,
