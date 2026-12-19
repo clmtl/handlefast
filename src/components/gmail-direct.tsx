@@ -78,7 +78,10 @@ export function GmailDirect({
           include_granted_scopes: false,
           select_account: true,
           ux_mode: "popup",
-          callback: ({ code }) => (code ? void perform(() => connect({ shopId, code })) : failed()),
+          callback: ({ code }) =>
+            code
+              ? void perform(() => connect({ shopId, code, origin: window.location.origin }))
+              : failed(),
           error_callback: failed,
         })
         .requestCode();
