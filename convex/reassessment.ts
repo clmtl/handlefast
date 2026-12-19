@@ -11,7 +11,7 @@ import { effectiveReplyPolicy, validMessageId } from "./lib/automaticReplyPolicy
 import { normalizeOrder, ORDER_QUERY, shopifyGraphql } from "./lib/commerceProviders";
 import type { FlowResult } from "./lib/flowLogistics";
 import { type Checked, inspectAgain, retryWindow } from "./lib/reassessment";
-import { compose, planAgain } from "./lib/reassessmentCopy";
+import { compose, planAgain, supplierUpdate } from "./lib/reassessmentCopy";
 import { holdRelated } from "./lib/relatedRequest";
 import { containsPrivateOrderLink, hasDirectTrackingLink } from "./lib/savDelivery";
 import { requiresSavApproval } from "./lib/savGate";
@@ -161,6 +161,12 @@ async function decide(ctx: ActionCtx, s: Checked): Promise<Verdict> {
         (s.late && !s.prior)
       )
         return hold("tracking_unavailable");
+      if (s.prior) {
+        const note = f.ticket?.messages.at(-1)?.text;
+        const update = note && supplierUpdate(s, note);
+        if (!update) return hold("supplier_wait");
+        return { reason: "ready", intent: "logistics_update", confidence: s.confidence, ...update };
+      }
       if (s.previous && !s.prior && !s.newScan && !s.hasReference) return hold("waiting_update");
       allowed = /recog(?:er|ida)|retirarlo en persona/i.test(s.body) ? "pickup" : "progress";
       stage = parcel.status;
