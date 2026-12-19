@@ -143,6 +143,7 @@ describe("production domains", () => {
   });
   test.each([
     "app.handlefast.io",
+    "handlefast.shopifast.io",
     "handlefast.bk201li.workers.dev",
     "handlefast-staging.bk201li.workers.dev",
   ])("serves %s directly", async (host) => {
