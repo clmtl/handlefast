@@ -62,6 +62,14 @@ export const receiptFields = {
   autoReplyEligibility: v.optional(v.object({ eligible: v.boolean(), revision: v.number() })),
   relatedRequest: v.optional(v.id("emailReceipts")),
   automationBlock: v.optional(v.string()),
+  reassessment: v.optional(
+    v.object({
+      at: v.number(),
+      reason: v.string(),
+      retryAt: v.optional(v.number()),
+      attempts: v.number(),
+    }),
+  ),
   automaticReplySuppressed: v.optional(v.boolean()),
   gmail: v.optional(v.object({ threadId: v.string(), sent: v.boolean() })),
   gmailCopy: v.optional(

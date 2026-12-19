@@ -263,6 +263,7 @@ export default defineSchema({
     .index("by_receiptId", ["receiptId"])
     .index("by_status_and_nextAttemptAt", ["status", "nextAttemptAt"]),
   emailReceipts: defineTable(receiptFields)
+    .index("by_ticketVisible_and_receivedAt", ["ticketVisible", "receivedAt"])
     .index("by_key", ["key"])
     .index("by_shopId_and_gmailCopy_sentMessageId", ["shopId", "gmailCopy.sentMessageId"])
     .index("by_sha256_and_status", ["sha256", "status"])
@@ -450,6 +451,7 @@ export default defineSchema({
     autoReplyRules: v.optional(v.array(replyRule)),
     autoReplyRevision: v.optional(v.number()),
     autoReplyActivatedAt: v.optional(v.number()),
+    reassessmentSince: v.optional(v.number()),
     parcelsActivatedAt: v.optional(v.number()),
     closuresActivatedAt: v.optional(v.number()),
     identificationActivatedAt: v.optional(v.number()),
