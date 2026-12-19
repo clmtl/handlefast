@@ -11,6 +11,7 @@ import {
   type QueryCtx,
   query,
 } from "./_generated/server";
+import { gmailRedirectOrigin } from "./lib/appOrigins";
 import {
   assertCanManageOrganization,
   listVisibleShops,
@@ -54,16 +55,16 @@ export const expected = internalQuery({
 });
 
 export const connect = action({
-  args: { ...shopArgs, code: v.string() },
+  args: { ...shopArgs, code: v.string(), origin: v.optional(v.string()) },
   returns: v.null(),
-  handler: async (ctx, { shopId, code }): Promise<null> => {
+  handler: async (ctx, { shopId, code, origin }): Promise<null> => {
     const { mailbox, sender } = await ctx.runQuery(internal.gmailConnections.expected, { shopId });
     try {
       if (!code || code.length > 4096) throw new GmailError("authorization");
       const token = await googleToken({
         grant_type: "authorization_code",
         code,
-        redirect_uri: new URL(env.SITE_URL).origin,
+        redirect_uri: gmailRedirectOrigin(env.SITE_URL, origin),
       });
       const profile = await gmailGet<{ emailAddress: string; historyId: string }>(
         token.access,
