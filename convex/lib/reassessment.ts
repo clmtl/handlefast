@@ -89,7 +89,22 @@ export async function inspectAgain(
     .withIndex("by_receiptId", (q) => q.eq("receiptId", id))
     .order("desc")
     .take(12);
-  const previous = rows.filter((x) => x._id !== ownId);
+  const previousRows = rows.filter((x) => x._id !== ownId);
+  // One recovery only for a definitively unsent clarification from direct intake.
+  const failed = previousRows.length === 1 ? previousRows[0] : null;
+  const retryAsk = !!(
+    failed?.reassessment &&
+    failed.status === "failed" &&
+    failed.reason === "provider_rejected" &&
+    failed.sendProvider === "gmail" &&
+    failed.acceptanceUncertain === false &&
+    !failed.providerId &&
+    !failed.approvedBy &&
+    failed.attempts === 1 &&
+    failed.plan?.intent === "followup_ask" &&
+    failed.shopId === r.shopId
+  );
+  const previous = retryAsk ? [] : previousRows;
   if (
     rows.length === 12 ||
     previous.some(
@@ -169,6 +184,14 @@ export async function inspectAgain(
     hasDirectTrackingLink(m.subject ?? "")
   )
     return stop("unsafe_recipient");
+  if (
+    retryAsk &&
+    (m.gmailThreadId ||
+      failed?.payload?.to[0] !== to ||
+      failed.payload.from !== target.from ||
+      failed.conversationId !== conversationId)
+  )
+    return stop("protected");
   const auth = m.headers.find((x) => x.name === "authentication-results")?.value.trim() ?? "";
   const form = shopifyContactAddress(m);
   if (
@@ -243,11 +266,19 @@ export async function inspectAgain(
   if (!cache || cache.mode === "manual" || !trackingUpdateShop(cache.domain) || cache.limited)
     return stop("incomplete_context");
   const order = cache.selected;
+  if (retryAsk && order) return stop("protected");
   if (m.attachmentCount || context.warnings.includes("truncated_input"))
     return stop("incomplete_context");
   if (order && (!cache.identityMatches || order.email !== to || cache.mode !== "automatic"))
     return stop("identity_mismatch");
-  const refs = emailOrderReferences(m);
+  const refs = emailOrderReferences(m).filter(
+    (ref) =>
+      !(
+        cache.matchedBy === "tracking" &&
+        /^YT\d{16}$/.test(ref) &&
+        cache.shipments.some((x) => x.active && x.number === ref)
+      ),
+  );
   if (refs.length > 1 || (order && refs.length && orderName(refs[0]) !== orderName(order.name)))
     return stop("identity_mismatch");
   const active = cache.shipments.filter((s) => s.active);
@@ -263,14 +294,7 @@ export async function inspectAgain(
   const s = active[0];
   if (context.reportedNumber && context.reportedNumber !== s?.number.toUpperCase())
     return stop("identity_mismatch");
-  if (
-    supplier &&
-    (supplier.gid !== order?.gid ||
-      !s ||
-      !prior?.sentAt ||
-      !context.scan ||
-      context.scan <= prior.sentAt)
-  )
+  if (supplier && (supplier.gid !== order?.gid || !s || !prior?.sentAt || !context.scan))
     return stop("supplier_wait");
   if (!order && (cache.candidates.length || !context.firstContact || cat === "return_exchange"))
     return stop("identity_mismatch");
@@ -323,7 +347,9 @@ export async function inspectAgain(
     shop: { name: shop.name, supportSignatureName: shop.supportSignatureName },
     timezone: context.timezone,
     scan: context.scan ?? null,
-    newScan: context.newScanAfterReply,
+    newScan:
+      context.newScanAfterReply ||
+      !!(last?.sentAt && context.scan && context.scan > last.sentAt && context.scan <= now),
     late: context.deadlineExceeded,
     first: context.firstContact,
     hasReference: refs.length > 0,

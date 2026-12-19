@@ -80,6 +80,7 @@ export const gmailTarget = v.object({
   ignoreSentId: v.optional(v.string()),
   earlier: v.optional(v.array(v.string())),
   strictThread: v.optional(v.boolean()),
+  directIntake: v.optional(v.boolean()),
 });
 export const sendClaim = v.object({
   token: v.string(),
@@ -103,6 +104,13 @@ export async function replyTarget(
     after: parent?.receivedAt,
     earlier: row.claim?.earlier,
     ignoreSentId: row.reassessment?.prior ?? row.claim?.ignoreId ?? row.refund?.ignoreId,
+    directIntake:
+      row.reassessment &&
+      !row.reassessment.prior &&
+      !parent?.gmailThreadId &&
+      parent?.from.address.toLowerCase() === row.payload?.to[0]
+        ? true
+        : undefined,
     strictThread:
       row.reassessment || row.closure || row.identification || row.claim || row.refund
         ? true
@@ -170,6 +178,30 @@ export async function currentThread(access: string, target: Target, payload: Ema
       `messages?${params}`,
     );
     if (found.messages?.length === 1) threadId = found.messages[0].threadId;
+    // Some original Cloudflare deliveries never had a Gmail mirror. Require
+    // an independent mailbox-wide check for both inbound and outbound traffic.
+    if (
+      !found.messages?.length &&
+      target.directIntake &&
+      target.after &&
+      !target.ignoreSentId &&
+      payload.to.length === 1
+    ) {
+      const address = payload.to[0];
+      if (!/^[a-z0-9._%+-]+@[a-z0-9.-]+$/i.test(address)) throw new GmailError("thread_changed");
+      const check = new URLSearchParams({
+        q: `in:anywhere after:${Math.floor(target.after / 1000) - 1} {from:${address} to:${address}}`,
+        includeSpamTrash: "true",
+        maxResults: "1",
+      });
+      const later = await gmailGet<{
+        messages?: unknown[];
+        resultSizeEstimate?: number;
+        nextPageToken?: string;
+      }>(access, `messages?${check}`);
+      if (later.resultSizeEstimate === 0 && !later.nextPageToken && !later.messages?.length)
+        return undefined;
+    }
   }
   if (target.strictThread && !threadId) throw new GmailError("thread_changed");
   if (threadId && target.after) {
