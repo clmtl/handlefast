@@ -298,6 +298,8 @@ export const auditThread = internalAction({
         delta: Number(m.internalDate) - s.at,
         sent,
         parent: field("message-id") === s.parent,
+        copyOfParent: field("x-handlefast-gmail-copy") === receiptId,
+        ses: field("message-id")?.endsWith("amazonses.com>") ? field("message-id") : undefined,
         customer:
           field(sent ? "to" : "from")
             ?.toLowerCase()
