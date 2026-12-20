@@ -118,7 +118,7 @@ type Route =
 type Operation = { urgent?: UrgentInquiry; before?: string } & (
   | { type: "open"; reason: IncidentReason }
   | { type: "found"; reason: IncidentReason; ticketId: string; reminded: boolean }
-  | { type: "remind"; ticketId: string; reason: IncidentReason }
+  | { type: "remind"; ticketId: string; reason: IncidentReason; pending?: boolean }
 );
 type BoundCase = {
   productClaim: (
@@ -151,6 +151,7 @@ type BoundCase = {
     reminded: boolean,
     before: string,
   ) => Promise<boolean>;
+  pendingUpdate: (reason: IncidentReason) => Promise<boolean>;
   hasOnlyInitial: (
     reason: IncidentReason,
     reminded?: boolean,
@@ -277,6 +278,67 @@ export async function readFlow(
     };
     const hasOnlyInitial = (reason: IncidentReason, reminded = false, u?: UrgentInquiry) =>
       onlyOurs(digest(caseText(reason, u)), reminderText, reminded);
+    // A holding response is not a resolution. Only accept the original
+    // merchant request + one plain response by a different supplier role.
+    const pendingUpdate = async (reason: IncidentReason) => {
+      if (
+        !activeId ||
+        !caseData.value ||
+        ![3, 7, 8].includes(reason) ||
+        !/^(pending|in ?process)$/i.test(caseData.value.status)
+      )
+        return false;
+      const all = z
+        .array(
+          z.object({
+            refundId: id,
+            replyRole: z.number().int(),
+            replyUserId: id,
+            textContent: z.string(),
+            card: z.unknown().optional(),
+            video: z.unknown().optional(),
+            imgList: z.array(z.unknown()).nullish(),
+          }),
+        )
+        .length(2)
+        .safeParse(await request(`refund/${activeId}/reply/list`));
+      if (
+        !all.success ||
+        all.data.some((x) => x.refundId !== activeId || x.card || x.video || x.imgList?.length)
+      )
+        return false;
+      const ours = all.data.find((x) => x.textContent.trim() === caseText(reason));
+      const answer = all.data.find((x) => x !== ours);
+      if (
+        !ours ||
+        !answer ||
+        ours.replyRole === answer.replyRole ||
+        ours.replyUserId === answer.replyUserId
+      )
+        return false;
+      const note = answer.textContent
+        .trim()
+        .replace(/^<p>|<\/p>$/gi, "")
+        .replace(/\s+/g, " ");
+      if (
+        /^(?:We will check with the carrier\. Once we have feedback, we will reply to you|We will contact our colleagues to handle the order|Please wait for (?:after-sales team )?confirmation)\.?$/i.test(
+          note,
+        )
+      )
+        return true;
+      const hold =
+        /^Tracking no\. ([A-Z0-9-]+) shows [“"]Shipment information received[”"] on [A-Za-z]+ \d{1,2}\. Please wait for after-sales team confirmation\.?$/i.exec(
+          note,
+        );
+      return !!(
+        hold &&
+        reason === 8 &&
+        parcels.status === "fulfilled" &&
+        parcels.value.length === 1 &&
+        parcels.value[0].number === hold[1] &&
+        parcels.value[0].status === "InfoReceived"
+      );
+    };
     const detailForWrite = async (change = false, cancelled = false) => {
       const rawDetail = await get(`order/${orderId}`);
       const detail = z
@@ -668,6 +730,7 @@ export async function readFlow(
       orderId,
       activeId,
       hasOnlyInitial,
+      pendingUpdate,
       perform: async (op) => {
         if (
           !(await detailForWrite(!!op.urgent)) ||
@@ -714,7 +777,9 @@ export async function readFlow(
         if (
           op.type === "remind" &&
           activeId === op.ticketId &&
-          (await hasOnlyInitial(op.reason, false, op.urgent))
+          (op.pending
+            ? !op.urgent && (await pendingUpdate(op.reason))
+            : await hasOnlyInitial(op.reason, false, op.urgent))
         ) {
           const done = await request(
             `refund/${activeId}/reply`,

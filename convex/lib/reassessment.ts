@@ -81,7 +81,7 @@ export async function inspectAgain(
   const block = hardStop(r);
   if (block) return stop(block);
   const now = Date.now();
-  if (now < r.receivedAt + AUTO_REPLY_DELAY || now - r.receivedAt > retryWindow)
+  if (now < r.receivedAt + AUTO_REPLY_DELAY || now - r.receivedAt > 14 * 24 * hour)
     return stop("outside_window");
   const settings = await ctx.db
     .query("shopSettings")
@@ -120,12 +120,20 @@ export async function inspectAgain(
     return stop("protected");
   const prior = previous.find((x) => x.status === "sent");
   const supplier =
-    prior?.incident?.reason === 3 && prior.providerId && prior.sendProvider === "gmail"
+    prior?.incident?.reason &&
+    [3, 7, 8].includes(prior.incident.reason) &&
+    prior.providerId &&
+    prior.sendProvider === "gmail"
       ? await ctx.db
           .query("supplierCases")
           .withIndex("by_replyId", (q) => q.eq("replyId", prior._id))
           .first()
       : null;
+  if (
+    now - r.receivedAt > retryWindow &&
+    (!supplier?.openedAt || now - supplier.openedAt > 14 * 24 * hour)
+  )
+    return stop("outside_window");
   const authorizedUpdate = !!(
     supplier &&
     prior?.incident?.reviewedAt &&
@@ -140,7 +148,11 @@ export async function inspectAgain(
     return stop("policy_changed");
   if (
     prior &&
-    (supplier?.state !== "answered" ||
+    (!supplier?.ticketId ||
+      !["answered", "closed", "open", "reminded"].includes(supplier.state) ||
+      supplier.reason !== prior.incident?.reason ||
+      supplier.input.gid !== prior.incident?.input.gid ||
+      supplier.input.shopId !== r.shopId ||
       supplier.change ||
       supplier.urgent?.conditional ||
       supplier.shopId !== r.shopId ||
@@ -465,6 +477,39 @@ export async function inspectAgain(
     !refs.length
   )
     return stop("waiting_update");
+  const follow =
+    supplier ??
+    (last?.incident &&
+    order &&
+    !prior &&
+    !missing &&
+    ["order_status", "delivery_issue", "tracking_issue", "delivery_deadline"].includes(cat)
+      ? await ctx.db
+          .query("supplierCases")
+          .withIndex("by_replyId", (q) => q.eq("replyId", last._id))
+          .first()
+      : null);
+  if (
+    follow &&
+    (follow.gid !== order?.gid ||
+      follow.shopId !== r.shopId ||
+      follow.input.domain !== cache.domain ||
+      follow.change ||
+      follow.urgent?.conditional ||
+      !follow.ticketId ||
+      ![3, 7, 8].includes(follow.reason) ||
+      !["answered", "closed", "open", "reminded"].includes(follow.state) ||
+      !last?.sentAt ||
+      last.approvedBy ||
+      last.sendProvider !== "gmail" ||
+      !last.providerId ||
+      last.conversationId !== conversationId ||
+      last.revision !== policy.revision ||
+      last.payload?.from !== target.from ||
+      last.payload.to.length !== 1 ||
+      last.payload.to[0] !== to)
+  )
+    return stop("supplier_wait");
   const key = await sha256(
     JSON.stringify([
       id,
@@ -509,8 +554,10 @@ export async function inspectAgain(
         : null,
       policy.revision,
       settings.reassessmentSince,
-      supplier?._id,
-      supplier?.state,
+      follow?._id,
+      follow?.state,
+      follow?.ticketId,
+      follow?.replyId,
       prior?.providerId,
     ]),
   );
@@ -530,6 +577,16 @@ export async function inspectAgain(
     messageId: m.messageId,
     references: m.references,
     prior: prior?.providerId,
+    inquiry: follow?.ticketId
+      ? {
+          ticket: follow.ticketId,
+          sent: last?.sentAt,
+          language: last?.plan?.customerLocale,
+          originalNumber: last?.incident?.number,
+          reason: follow.reason,
+          open: follow.state === "open" || follow.state === "reminded",
+        }
+      : undefined,
     category: cat,
     confidence: r.classification?.confidence ?? 0,
     lang: r.humanReview?.proposal?.customerLocale,
