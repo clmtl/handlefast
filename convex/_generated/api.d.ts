@@ -117,6 +117,7 @@ import type * as lib_refundPlanner from "../lib/refundPlanner.js";
 import type * as lib_refundPolicy from "../lib/refundPolicy.js";
 import type * as lib_refundShopify from "../lib/refundShopify.js";
 import type * as lib_relatedRequest from "../lib/relatedRequest.js";
+import type * as lib_savClarifications from "../lib/savClarifications.js";
 import type * as lib_savCopy from "../lib/savCopy.js";
 import type * as lib_savDelivery from "../lib/savDelivery.js";
 import type * as lib_savGate from "../lib/savGate.js";
@@ -293,6 +294,7 @@ declare const fullApi: ApiFromModules<{
   "lib/refundPolicy": typeof lib_refundPolicy;
   "lib/refundShopify": typeof lib_refundShopify;
   "lib/relatedRequest": typeof lib_relatedRequest;
+  "lib/savClarifications": typeof lib_savClarifications;
   "lib/savCopy": typeof lib_savCopy;
   "lib/savDelivery": typeof lib_savDelivery;
   "lib/savGate": typeof lib_savGate;
