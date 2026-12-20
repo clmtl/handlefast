@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import { internalAction, internalQuery } from "./_generated/server";
+import { internalAction, internalMutation, internalQuery } from "./_generated/server";
 import { shopifyGraphql } from "./lib/commerceProviders";
 import { discountQuery, evidence, refundQuery } from "./lib/refundShopify";
 import { accessToken } from "./shopifySync";
@@ -83,7 +83,8 @@ export const snapshot = internalQuery({
       r.shopId !== order.shopId ||
       r.organizationId !== order.organizationId ||
       !r.ticketVisible ||
-      r.humanReview?.status !== "open" ||
+      !r.humanReview ||
+      !["open", "waiting_customer"].includes(r.humanReview.status) ||
       r.humanReview.job ||
       r.humanReview.updatedBy ||
       r.humanReview.editedDraft !== undefined ||
@@ -152,8 +153,11 @@ const details = z.object({
 });
 const checkOrder = `query CheckedOrder($id: ID!) {order(id:$id){id name email cancelledAt displayFinancialStatus displayFulfillmentStatus totalPriceSet{presentmentMoney{amount currencyCode}} subtotalPriceSet{presentmentMoney{amount currencyCode}} totalRefundedSet{presentmentMoney{amount currencyCode}} shippingAddress{address1 address2 zip city countryCodeV2} currentTotalWeight refunds(first:2){id} transactions(first:20){id kind status gateway test amountSet{presentmentMoney{amount currencyCode}} parentTransaction{id}} lineItems(first:2){nodes{id currentQuantity}}}}`;
 export const checkedOrder = internalAction({
-  args: checkIds,
-  handler: async (ctx, { id, receiptId }): Promise<Record<string, unknown>> => {
+  args: { ...checkIds, recordVerifiedCents: v.optional(v.number()) },
+  handler: async (
+    ctx,
+    { id, receiptId, recordVerifiedCents },
+  ): Promise<Record<string, unknown>> => {
     const source = await ctx.runQuery(internal.refundChecks.snapshot, { id, receiptId });
     if (!source) return { state: "stale" };
     const o = source.order;
@@ -202,7 +206,7 @@ export const checkedOrder = internalAction({
         x.shippingAddress.city === o.destination?.city &&
         /\s\d+[a-z]?$/i.test(x.shippingAddress.address1 ?? ""),
     };
-    return {
+    const result = {
       ...preview,
       originalMethod:
         paid.length === 1 &&
@@ -215,5 +219,49 @@ export const checkedOrder = internalAction({
             (t) => !t.test && t.gateway === sale.gateway && t.parentTransaction?.id === sale.id,
           ),
     };
+    const refunds = x.transactions.filter((t) => t.kind === "REFUND");
+    if (
+      recordVerifiedCents &&
+      refunds[0]?.amountSet === recordVerifiedCents &&
+      refunds[0]?.gateway === "shopify_payments" &&
+      result.originalMethod &&
+      refunds.length === 1 &&
+      result.refundCount === 1 &&
+      ["PENDING", "SUCCESS"].includes(refunds[0].status) &&
+      (preview.matches || preview.emailEmpty)
+    ) {
+      await ctx.runMutation(internal.refundChecks.annotate, {
+        id,
+        receiptId,
+        cents: refunds[0].amountSet,
+        pending: refunds[0].status === "PENDING",
+      });
+    }
+    return result;
+  },
+});
+
+export const annotate = internalMutation({
+  args: { ...checkIds, cents: v.number(), pending: v.boolean() },
+  handler: async (ctx, { receiptId, id, cents, pending }) => {
+    const r = await ctx.db.get(receiptId),
+      o = await ctx.db.get(id);
+    const c = await ctx.db
+      .query("refundCases")
+      .withIndex("by_receipt", (q) => q.eq("receiptId", receiptId))
+      .unique();
+    if (
+      !c ||
+      !o ||
+      !r ||
+      c.shopId !== r.shopId ||
+      o.shopId !== r.shopId ||
+      c.state !== "review" ||
+      c.token ||
+      (c.orderId && c.orderId !== id)
+    )
+      return;
+    const note = `Shopify Payments · ${o.name} · ${(cents / 100).toFixed(2)} € · ${pending ? "remboursement en cours" : "remboursement confirmé"}. Ne pas rembourser une seconde fois. Vérifier tout écart avant clôture.`;
+    await ctx.db.patch(c._id, { note, checkedAt: Date.now(), updatedAt: Date.now() });
   },
 });
