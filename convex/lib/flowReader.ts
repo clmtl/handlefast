@@ -121,6 +121,21 @@ type Operation = { urgent?: UrgentInquiry; before?: string } & (
   | { type: "remind"; ticketId: string; reason: IncidentReason; pending?: boolean }
 );
 type BoundCase = {
+  reviewedQuestion: (
+    reason: 8 | 9 | 10,
+    text: string,
+    expected?: string,
+  ) => Promise<{
+    key: string;
+    ticket?: string;
+    address?: {
+      country: string;
+      city: string;
+      postcode: string;
+      address1: string;
+      address2?: string | null;
+    };
+  }>;
   productClaim: (
     s: ClaimSpec,
   ) => Promise<{ fingerprint: string; open: (photos: string[]) => Promise<string> }>;
@@ -729,6 +744,81 @@ export async function readFlow(
       },
       orderId,
       activeId,
+      // Operator checks can only add a message. Never change order lines, request
+      // money, or approve a replacement. Bind approval to the live thread.
+      reviewedQuestion: async (reason, text, expected) => {
+        const raw = await detailForWrite(true);
+        if (
+          !raw ||
+          !text.trim() ||
+          text.length > 900 ||
+          (activeId && !/^(pending|in ?process)$/i.test(caseData.value?.status ?? ""))
+        )
+          throw Error("Unavailable");
+        const address =
+          reason === 9
+            ? z
+                .object({
+                  shipping: z.object({
+                    country: z.string(),
+                    city: z.string(),
+                    postcode: z.string(),
+                    address1: z.string(),
+                    address2: z.string().nullish(),
+                  }),
+                })
+                .parse(raw).shipping
+            : undefined;
+        const replies = activeId
+          ? z
+              .array(
+                z.object({
+                  refundId: id,
+                  textContent: z.string().nullish(),
+                  replyTime: z.string().optional(),
+                  replyRole: z.number().optional(),
+                }),
+              )
+              .min(1)
+              .parse(await request(`refund/${activeId}/reply/list`))
+          : [];
+        if (
+          replies.some(
+            (x) =>
+              x.refundId !== activeId ||
+              x.textContent?.replace(/<[^>]+>/g, "").trim() === text.trim(),
+          )
+        )
+          throw Error("ExistingOrChanged");
+        const key = digest(
+          JSON.stringify([input, stage, orderId, activeId, address, replies, reason, text]),
+        );
+        if (!expected || expected !== key) return { key, address };
+        if (activeId) {
+          if (
+            (await request(
+              `refund/${activeId}/reply`,
+              undefined,
+              JSON.stringify({ textContent: text }),
+            )) !== true
+          )
+            throw Error("Unconfirmed");
+          return { key, ticket: activeId };
+        }
+        const ticket = id.parse(
+          await request(
+            "refund",
+            undefined,
+            JSON.stringify({
+              orderId,
+              applyReason: reason,
+              refundMode: 2,
+              initialMessage: { textContent: text },
+            }),
+          ),
+        );
+        return { key, ticket };
+      },
       hasOnlyInitial,
       pendingUpdate,
       perform: async (op) => {

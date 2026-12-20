@@ -393,3 +393,25 @@ export const productStatus = internalAction({
     }
   },
 });
+
+// Accessible only from the deployment operator console. Preview before posting,
+// and discard the approval if the provider state has changed.
+export const reviewedQuestion = internalAction({
+  args: {
+    input: flowInput,
+    reason: v.union(v.literal(8), v.literal(9), v.literal(10)),
+    text: v.string(),
+    confirm: v.optional(v.string()),
+  },
+  handler: async (_ctx, { input, reason, text, confirm }) => {
+    const live = await verify(input);
+    if (!live || live.data.ticketUnavailable) return null;
+    const result = await live.bound.reviewedQuestion(reason, text, confirm);
+    return {
+      ...result,
+      stage: live.data.stage,
+      existing: live.bound.activeId,
+      messages: live.data.ticket?.messages ?? [],
+    };
+  },
+});
