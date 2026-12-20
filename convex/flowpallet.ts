@@ -572,3 +572,26 @@ export const watchQuestion = internalAction({
     return null;
   },
 });
+
+// Operator diagnostic for one active thread. Never return credentials,
+// customer content, attachment URLs or provider identifiers.
+export const watchHealth = internalAction({
+  args: { input: flowInput, ticket: v.string(), anchor: v.string(), reminders: v.number() },
+  returns: v.string(),
+  handler: async (_ctx, { input, ticket, anchor, reminders }): Promise<string> => {
+    const live = await verify(input);
+    if (!live) return "unavailable";
+    if (live.bound.activeId !== ticket) return "changed";
+    try {
+      const result = await live.bound.watched(ticket, anchor, reminders);
+      return result.pending ? "pending" : "review";
+    } catch (err) {
+      if (err instanceof Error && "issues" in err && Array.isArray(err.issues))
+        return err.issues
+          .slice(0, 5)
+          .map((x) => String(x.path) + " " + String(x.code))
+          .join(", ");
+      return err instanceof Error ? err.name : "unavailable";
+    }
+  },
+});

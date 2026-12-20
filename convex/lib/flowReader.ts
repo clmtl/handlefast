@@ -1097,8 +1097,11 @@ const watchReplies = z
     z.object({
       refundId: id,
       replyTime: z.string(),
-      replyRole: z.number().int(),
-      replyUserId: id,
+      replyRole: z.number().int().nullish(),
+      replyUserId: z
+        .union([z.string(), z.number().int()])
+        .nullish()
+        .transform((x) => (x == null ? "" : String(x))),
       textContent: z.string().nullish(),
       card: z.unknown().optional(),
       imgList: z.array(z.unknown()).nullish(),
@@ -1120,11 +1123,20 @@ export function watchState(raw: unknown, ticket: string, anchor: string, reminde
   const hash = digest(JSON.stringify(rows));
   if (matches.length !== 1) return { hash, pending: false };
   const first = matches[0];
+  if (!first.replyUserId || first.replyRole == null) return { hash, pending: false };
   const after = rows.filter((m) => m !== first && m.replyTime >= first.replyTime);
   let own = 0;
   for (const m of after) {
     const body = plain(m.textContent ?? "");
-    if (m.card || m.imgList?.length || m.video || !body || m.replyTime === first.replyTime)
+    if (
+      !m.replyUserId ||
+      m.replyRole == null ||
+      m.card ||
+      m.imgList?.length ||
+      m.video ||
+      !body ||
+      m.replyTime === first.replyTime
+    )
       return { hash, pending: false };
     if (m.replyRole === first.replyRole && m.replyUserId === first.replyUserId) {
       if (own >= reminders || body !== followups[own]) return { hash, pending: false };

@@ -105,6 +105,46 @@ export const enroll = internalMutation({
       .query("flowWatches")
       .withIndex("by_ticket", (q) => q.eq("ticket", a.ticket))
       .unique();
+    if (
+      prev &&
+      prev.orderId === s.o._id &&
+      prev.anchor === a.anchor &&
+      prev.failures &&
+      !prev.reserved &&
+      !prev.lease &&
+      prev.nextCheck
+    ) {
+      await ctx.db.patch(prev._id, { nextCheck: Date.now() });
+      await ctx.scheduler.runAfter(0, internal.flowWatch.scan, {});
+    }
+    // A reply sent before the operator initiated the supplier request is
+    // not a later takeover. Never reset an attempted or uncertain write.
+    if (
+      prev &&
+      prev.orderId === s.o._id &&
+      prev.anchor === a.anchor &&
+      prev.started === a.started &&
+      prev.receiptId &&
+      prev.receiptId === a.receiptId &&
+      prev.paused &&
+      prev.note === "Surveillance Flowpallet en lecture seule." &&
+      !prev.reminders &&
+      !prev.reserved &&
+      !prev.lastEvent &&
+      prev.revision === s.policy.revision
+    ) {
+      const h = (await ctx.db.get(prev.receiptId))?.humanReview;
+      if (
+        h?.updatedBy &&
+        h.updatedAt < prev.started &&
+        h.status === "waiting_customer" &&
+        prev.checked &&
+        prev.checked - prev.started < 6 * hour
+      ) {
+        await ctx.db.patch(prev._id, { paused: false, nextCheck: Date.now(), lease: undefined });
+        await ctx.scheduler.runAfter(0, internal.flowWatch.scan, {});
+      }
+    }
     if (prev && (prev.orderId !== s.o._id || prev.anchor === a.anchor || a.started <= prev.started))
       return prev.orderId === s.o._id && prev.anchor === a.anchor ? prev._id : null;
     const values = {
@@ -195,7 +235,11 @@ export const checked = internalMutation({
     const h = r?.humanReview;
     const takeover =
       !!w.receiptId &&
-      (!h || h.status === "resolved" || !!h.updatedBy || !!h.job || h.editedDraft !== undefined);
+      (!h ||
+        h.status === "resolved" ||
+        (!!h.updatedBy && h.updatedAt >= w.started) ||
+        !!h.job ||
+        h.editedDraft !== undefined);
     const normal = await ctx.db
       .query("supplierCases")
       .withIndex("by_shopId_and_gid", (q) => q.eq("shopId", s.o.shopId).eq("gid", s.o.gid))

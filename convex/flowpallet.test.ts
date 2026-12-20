@@ -814,3 +814,19 @@ test("reviewed Flowpallet reminders only follow the correct unanswered question"
   expect(read([own, { ...reply, replyRole: 1 }]).pending).toBe(false);
   expect(() => read([own, { ...reply, refundId: "12" }])).toThrow();
 });
+
+test("an older ticket entry without author metadata cannot mask a later supplier reply", () => {
+  const old = { replyTime: "2026-01-01 09:00:00", refundId: "11", replyUserId: null };
+  const own = {
+    ...old,
+    replyTime: "2026-01-02 12:00:00",
+    replyRole: 1,
+    replyUserId: "22",
+    textContent: "Which carrier?",
+  };
+  const later = { ...old, replyTime: "2026-01-03 12:00:00" };
+  expect(watchState([old, own], "11", questionHash("Which carrier?"), 0).pending).toBe(true);
+  expect(watchState([old, own, later], "11", questionHash("Which carrier?"), 0).pending).toBe(
+    false,
+  );
+});
