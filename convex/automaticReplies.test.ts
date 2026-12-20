@@ -4336,6 +4336,51 @@ test.each([
     expect(
       await f.t.mutation(internal.savTickets.reconcileCopies, { primary, preview: true }),
     ).toBe(1);
+    await f.t.run(async (ctx) => {
+      const a = await ctx.db
+        .query("supportMessages")
+        .withIndex("by_receiptId", (q) => q.eq("receiptId", primary))
+        .first();
+      const copy = await ctx.db
+        .query("supportMessages")
+        .withIndex("by_receiptId", (q) => q.eq("receiptId", b._id))
+        .first();
+      if (!a || !copy) throw Error();
+      await ctx.db.patch(primary, {
+        classification: { ...classification, version: 2, category: "order_status" },
+      });
+      await ctx.db.patch(b._id, {
+        classification: { ...classification, version: 2, category: "delivery_deadline" },
+      });
+      await ctx.db.patch(a._id, {
+        subject: "RE: Bestellung #2207 bestätigt",
+        text: "Könntet ihr das Plüschtier so schnell wie möglich versenden?\n-------- Ursprüngliche Nachricht --------Von: Shop\nBestellung #2207\n   Paypal\n",
+      });
+      await ctx.db.patch(copy._id, {
+        subject: "Bestellung 2207",
+        text: "Ich bitte um schnelle Versendung des Artikels, wegen Weihnachten",
+      });
+    });
+    expect(
+      await f.t.mutation(internal.savTickets.reconcileCopies, { primary, preview: true }),
+    ).toBe(1);
+    await f.t.run(async (ctx) => {
+      const a = await ctx.db
+        .query("supportMessages")
+        .withIndex("by_receiptId", (q) => q.eq("receiptId", primary))
+        .first();
+      if (!a) throw Error();
+      await ctx.db.patch(a._id, { text: a.text + "Paypal dispute" });
+    });
+    expect(await reconcile()).toBe(0);
+    await f.t.run(async (ctx) => {
+      const a = await ctx.db
+        .query("supportMessages")
+        .withIndex("by_receiptId", (q) => q.eq("receiptId", primary))
+        .first();
+      if (!a) throw Error();
+      await ctx.db.patch(a._id, { text: a.text?.replace("Paypal dispute", "") });
+    });
     expect(await reconcile()).toBe(1);
     expect(await reconcile()).toBe(0);
     expect((await f.t.run((ctx) => ctx.db.get(b._id)))?.humanReview?.status).toBe("resolved");
