@@ -350,6 +350,30 @@ describe("browser-only Shopify installation", () => {
     await expect(
       w.client.action(api.shopifyGuidedActions.callback, { query: grant }),
     ).rejects.toThrow();
+    const request = new URL(
+      await w.client.action(api.shopifyGuidedActions.requestDiscounts, {
+        shopId: w.shopId,
+        contactWrite: true,
+        origin: "https://bad.example",
+      }),
+    );
+    expect(request.searchParams.get("scope")).toBe("read_orders,read_discounts,write_orders");
+    expect(request.searchParams.get("redirect_uri")).toBe(
+      "https://handlefast-staging.example/auth/shopify/callback",
+    );
+    const writeGrant = await callbackQuery(request.searchParams.get("state") ?? "");
+    p.state.granted = "read_discounts,write_orders,write_customers";
+    await expect(
+      w.client.action(api.shopifyGuidedActions.callback, { query: writeGrant }),
+    ).rejects.toThrow();
+    p.state.granted = "write_orders,read_discounts";
+    expect(await w.client.action(api.shopifyGuidedActions.callback, { query: writeGrant })).toBe(
+      w.shopId,
+    );
+    expect(await t.run((ctx) => ctx.db.query("shopifyConnections").first())).toMatchObject({
+      scopes: ["read_orders", "read_discounts", "write_orders"],
+      generation: connection?.generation,
+    });
     await expect(w.client.action(api.shopifyGuidedActions.callback, { query })).rejects.toThrow(
       "ShopifySessionExpired",
     );

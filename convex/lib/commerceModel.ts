@@ -14,6 +14,7 @@ export const connectionFields = {
   scopes: v.array(v.string()),
   discountRequest: v.optional(
     v.object({
+      contactWrite: v.optional(v.boolean()),
       hash: v.string(),
       profile: v.id("profiles"),
       generation: v.string(),

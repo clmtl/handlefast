@@ -240,25 +240,33 @@ export const callback = action({
 });
 
 import type { Doc } from "./_generated/dataModel";
+import { oauthRedirectOrigin } from "./lib/appOrigins";
 import { discountQuery } from "./lib/refundShopify";
 
 export const requestDiscounts = action({
-  args: { shopId: v.id("shops") },
+  args: {
+    shopId: v.id("shops"),
+    contactWrite: v.optional(v.boolean()),
+    origin: v.optional(v.string()),
+  },
   returns: v.string(),
-  handler: async (ctx, { shopId }): Promise<string> => {
+  handler: async (ctx, { shopId, contactWrite, origin }): Promise<string> => {
     const state = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) =>
       b.toString(16).padStart(2, "0"),
     ).join("");
     const data = await ctx.runMutation(internal.shopifyConnection.requestDiscounts, {
       shopId,
+      contactWrite,
       hash: await sha256(state),
     });
     const handle = data.domain.split(".")[0];
     const url = new URL(`https://admin.shopify.com/store/${handle}/oauth/authorize`);
     url.search = new URLSearchParams({
       client_id: data.clientId,
-      scope: "read_orders,read_discounts",
-      redirect_uri: `${data.origin}/auth/shopify/callback`,
+      scope: contactWrite
+        ? "read_orders,read_discounts,write_orders"
+        : "read_orders,read_discounts",
+      redirect_uri: `${oauthRedirectOrigin(data.origin, origin)}/auth/shopify/callback`,
       state,
     }).toString();
     return url.href;
@@ -293,7 +301,13 @@ async function finishDiscountAccess(
     .split(",")
     .map((s) => s.trim())
     .sort();
-  if (scopes.join(",") !== "read_discounts,read_orders")
+  if (
+    row.discountRequest?.contactWrite
+      ? !["read_discounts,read_orders,write_orders", "read_discounts,write_orders"].includes(
+          scopes.join(","),
+        )
+      : scopes.join(",") !== "read_discounts,read_orders"
+  )
     throw new ConvexError("InvalidShopifyScopes");
   const shop = z.object({
     shop: z.object({ id: z.literal(row.shopifyShopId), myshopifyDomain: z.literal(row.domain) }),

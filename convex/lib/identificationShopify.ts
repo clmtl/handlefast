@@ -83,7 +83,7 @@ export function searchTerms(s: Search) {
 export function identifyResults(raw: unknown, s: Search): Matches {
   const data = shape.parse(raw),
     scopes = data.currentAppInstallation.accessScopes.map((x) => x.handle);
-  if (!scopes.includes("read_orders")) throw Error("NoOrders");
+  if (!scopes.includes("read_orders") && !scopes.includes("write_orders")) throw Error("NoOrders");
   const rows: Matches["rows"] = [];
   for (const o of data.orders.nodes) {
     const address = normalizedEmail(o.email);
