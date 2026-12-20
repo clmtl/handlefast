@@ -146,6 +146,7 @@ import type * as lib_trackingNotice from "../lib/trackingNotice.js";
 import type * as lib_trackingScenario from "../lib/trackingScenario.js";
 import type * as lib_webhookSignatures from "../lib/webhookSignatures.js";
 import type * as onboarding from "../onboarding.js";
+import type * as orderContact from "../orderContact.js";
 import type * as orderContext from "../orderContext.js";
 import type * as orderInquiries from "../orderInquiries.js";
 import type * as orderTracking from "../orderTracking.js";
@@ -320,6 +321,7 @@ declare const fullApi: ApiFromModules<{
   "lib/trackingScenario": typeof lib_trackingScenario;
   "lib/webhookSignatures": typeof lib_webhookSignatures;
   onboarding: typeof onboarding;
+  orderContact: typeof orderContact;
   orderContext: typeof orderContext;
   orderInquiries: typeof orderInquiries;
   orderTracking: typeof orderTracking;

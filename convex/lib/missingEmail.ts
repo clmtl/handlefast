@@ -3,7 +3,7 @@ import { normalizedRecipientName } from "./commerceModel";
 import { emailBodyText } from "./emailTranslationPolicy";
 import type { FlowResult } from "./flowLogistics";
 import { highRisk } from "./identificationPolicy";
-import { serviceSignature } from "./savCopy";
+import { copy, serviceSignature } from "./savCopy";
 import { shipmentTrackingUrl, trackingUpdateShop } from "./storefrontTrackingShops";
 
 const day = 86400000;
@@ -11,31 +11,36 @@ function plain(s: string) {
   return s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
 }
 
-// Only a request contingent on the order being missing. Never strip a second request.
+const missingIntent = {
+  fr: /\bcommande\b.{0,150}(?:introuvable|ne (?:re)?trouve (?:pas|plus)|(?:aucun|pas (?:de|recu))[^.!?]{0,40}confirmation)|(?:ne (?:re)?trouve (?:pas|plus)|pas recu (?:de |la )?confirmation)[^.!?]{0,60}commande/,
+  es: /\bpedido\b.{0,150}(?:no (?:aparece|lo encuentro|he recibido (?:la )?confirmacion)|sin confirmacion|no encontrado)|(?:no (?:encuentro|aparece|recibi|he recibido)|sin confirmacion)[^.!?]{0,65}pedido/,
+  de: /bestellung.{0,150}(?:nicht (?:mehr )?(?:finden|auffindbar|gefunden|angezeigt)|keine? (?:bestell)?bestatigung)|(?:keine|ohne|fehlende|nicht erhaltene) bestellbestatigung|finde.{0,35}bestellung nicht/,
+  en: /order.{0,140}(?:not found|missing|no confirmation|can.t find|cannot find)|(?:can.t find|cannot find|no|missing|never received|didn.t receive).{0,35}order (?:confirmation|from|on)|(?:cannot|can.t) find my order/,
+};
+export function missingLanguage(text: string) {
+  const t = plain(text);
+  const langs = (Object.keys(missingIntent) as Array<keyof typeof missingIntent>).filter((l) =>
+    missingIntent[l].test(t),
+  );
+  return langs.length === 1 ? langs[0] : null;
+}
+
+// A conditional refund request must be solely due to the missing purchase.
 export function missingPurchase(
   text: string,
   order: Pick<Doc<"shopifyOrders">, "placedAt" | "total" | "currency">,
 ) {
   const t = plain(text);
-  if (
-    t.length > 1800 ||
-    order.currency !== "EUR" ||
-    !/\bcommande\b/.test(t) ||
-    !/(?:introuvable|ne (?:re)?trouve (?:pas|plus)|(?:aucun|pas (?:de|recu))[^.!?]{0,40}confirmation)/.test(
-      t,
-    ) ||
-    /@|https?:|\b(?:adresse|modifier|changement|erreur|vole|vol|opposition|conteste|inconnu|renonce|refus|retract|retour|annul|autre|plusieurs|deux|livre|jamais commande|arnaque|meme si|quoi qu|defaut|abime|endommage|urgent)\w*/.test(
-      t.replace(/(?:merci (?:d['’]avance )?pour votre retour|pour votre retour)\b/g, ""),
+  if (t.length > 1800 || order.currency !== "EUR" || !missingLanguage(t)) return false;
+  const rest = t
+    .replace(
+      /\b(?:(?:rembourser|remboursement) (?:puisque|car|parce que) (?:la|ma|cette) commande est introuvable|(?:reembolso|reembolsen|devuelvan el dinero) (?:ya que|porque) (?:el|mi) pedido no (?:aparece|se encuentra)|(?:ruckerstattung|erstattung),? (?:weil|da) (?:meine|die) bestellung nicht auffindbar ist|refund (?:me )?(?:since|because) (?:my|the) order (?:is missing|cannot be found))(?=[.!?]|$)/,
+      "",
     )
-  )
-    return false;
-  const rest = t.replace(
-    /\b(?:rembourser|remboursement) (?:puisque|car|parce que) (?:la|ma|cette) commande est introuvable(?=[.!?]|$)/,
-    "",
-  );
+    .replace(/pour votre retour\b/g, "");
   if (
     highRisk(rest) ||
-    /phishing|prompt|system message|ignore|fournisseur|chine|supplier|china|police|menace|opposer/.test(
+    /@|https?:|phishing|prompt|system message|ignore|fournisseur|chine|supplier|china|police|menace|opposer|\b(?:adresse|modifier|changement|erreur|vole|vol|opposition|conteste|inconnu|renonce|refus|retract|retour|annul|autre|plusieurs|deux|livre|jamais commande|arnaque|meme si|quoi qu|defaut|abime|endommage|urgent|direccion|cambiar|modificar|anular|anulacion|equivoc|dos veces|estafa|reclamacion|devolver|widerruf|betrug|andern|anderung|rueckgabe|ruckgabe|falsch|zuruck|erstatt|address|change|return|wrong|scam|charged twice|not my order)\w*/.test(
       rest,
     )
   )
@@ -68,7 +73,7 @@ export function missingPurchase(
 export function missingContact(m: Doc<"supportMessages">, o: Doc<"shopifyOrders">, domain: string) {
   const body = emailBodyText(m.text, m.html);
   return (
-    trackingUpdateShop(domain)?.origins[0] === "https://la-combi-bebe.fr" &&
+    !!trackingUpdateShop(domain) &&
     !!body &&
     !o.email &&
     !!o.recipientName &&
@@ -77,8 +82,12 @@ export function missingContact(m: Doc<"supportMessages">, o: Doc<"shopifyOrders"
     !m.references.length &&
     m.attachmentCount <= 1 &&
     (!m.attachmentCount ||
-      (/(?:prelev|debit|paiement|justificatif)/i.test(plain(body)) &&
-        /(?:ci[- ]joint|piece jointe|justificatif)/.test(plain(body)))) &&
+      (/(?:prelev|debit|paiement|justificatif|cobrad|cargo|pago|justificante|abgebucht|zahlung|beleg|payment|charged|receipt)/i.test(
+        plain(body),
+      ) &&
+        /(?:ci[- ]joint|piece jointe|justificatif|adjunt|justificante|anbei|anhang|beigefugt|attach)/.test(
+          plain(body),
+        ))) &&
     o.placedAt <= m.receivedAt &&
     m.receivedAt - o.placedAt <= 30 * day &&
     o.fulfillmentStatus === "FULFILLED" &&
@@ -124,20 +133,48 @@ export function movingParcel(
     now - p.lastScan <= 3 * day
   );
 }
+const confirmation = {
+  fr: [
+    "Nous avons bien retrouvé votre commande et son paiement est confirmé. Aucune adresse e-mail ne figurait sur la commande, ce qui explique pourquoi vous n’avez pas reçu de confirmation.",
+    "Le colis est déjà en cours d’acheminement. Nous ne pouvons donc plus interrompre son expédition.",
+    "Si vous souhaitez toujours un remboursement, répondez simplement à ce message. Nous vous accompagnerons dans les démarches de retour.",
+  ],
+  es: [
+    "Hemos localizado tu pedido y el pago está confirmado. No constaba ningún correo electrónico en el pedido, por eso no recibiste la confirmación.",
+    "Tu paquete ya está en camino y ya no podemos detener el envío.",
+    "Si sigues queriendo un reembolso, responde a este mensaje y te ayudaremos con la devolución.",
+  ],
+  de: [
+    "Wir haben Ihre Bestellung gefunden und können den Zahlungseingang bestätigen. Da bei der Bestellung keine E-Mail-Adresse hinterlegt war, haben Sie keine Bestätigung erhalten.",
+    "Ihr Paket ist bereits unterwegs. Deshalb können wir den Versand nicht mehr stoppen.",
+    "Falls Sie weiterhin eine Erstattung wünschen, antworten Sie bitte auf diese Nachricht. Wir helfen Ihnen gerne bei der Rücksendung.",
+  ],
+  en: [
+    "We’ve located your order and confirmed your payment. There was no email address on the order, which explains why you didn’t receive a confirmation.",
+    "Your parcel is already on its way, so we can no longer stop the shipment.",
+    "If you still want a refund, reply to this message and we’ll help you with the return.",
+  ],
+};
 export function foundReply(
   domain: string,
   number: string,
   shop: { name: string; supportSignatureName?: string },
+  lang: keyof typeof confirmation = "fr",
+  wantsRefund = true,
 ) {
   const link = shipmentTrackingUrl(domain, number);
   if (!link) return null;
+  const c = copy[lang],
+    [paid, moving, returns] = confirmation[lang];
   return [
-    "Bonjour,",
-    "Je comprends votre inquiétude et je vous remercie de nous avoir écrit.",
-    "Nous avons bien retrouvé votre commande et son paiement est confirmé. Aucune adresse e-mail n’était renseignée sur la commande, c’est pourquoi vous n’avez pas reçu de confirmation.",
-    "Votre colis est déjà en cours d’acheminement. Il est donc trop tard pour annuler son expédition. Vous pouvez suivre votre colis directement sur notre site.\n" +
-      link,
-    "Si vous souhaitez toujours un remboursement, répondez simplement à ce message. Nous vous accompagnerons dans les démarches de retour.",
-    "Bien cordialement,\n" + serviceSignature(shop, "fr"),
-  ].join("\n\n");
+    c.hello + ",",
+    c.thanks,
+    paid,
+    moving,
+    c.track + "\n" + link,
+    wantsRefund ? returns : null,
+    c.bye + "\n" + serviceSignature(shop, lang),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
