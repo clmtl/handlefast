@@ -94,8 +94,13 @@ export type EmailPayload = Infer<typeof emailPayload>;
 export const emailSendProvider = v.union(v.literal("resend"), v.literal("ses"), v.literal("gmail"));
 export const qualityVerdict = v.union(v.literal("correct"), v.literal("incorrect"));
 export const automaticReplyFields = {
+  contactOrder: v.optional(v.id("shopifyOrders")),
+  contactState: v.optional(
+    v.union(v.literal("checking"), v.literal("confirmed"), v.literal("review")),
+  ),
   reassessment: v.optional(
     v.object({
+      missingOrder: v.optional(v.id("shopifyOrders")),
       reviewedMissingOrder: v.optional(v.id("shopifyOrders")),
       prior: v.optional(v.string()),
       checkedAt: v.number(),

@@ -4,6 +4,7 @@ import { AUTO_REPLY_COOLDOWN, effectiveReplyPolicy, validMessageId } from "./aut
 import { trustedBuyer } from "./changePolicy";
 import { emailOrderReferences, orderName } from "./commerceModel";
 import { sha256 } from "./commerceSecrets";
+import { emailBodyText } from "./emailTranslationPolicy";
 import { humanReviewContext } from "./humanReviewContext";
 import { readableText } from "./mailSignals";
 import { manualReplyTarget } from "./manualReply";
@@ -277,7 +278,7 @@ export async function inspectAgain(
     )
       return stop("specialist");
   }
-  const body = readableText(m.text ?? m.snippet ?? "")
+  const body = readableText(missing ? emailBodyText(m.text, m.html) : (m.text ?? m.snippet ?? ""))
     .split(
       /(?:\n>|-----|On .+ wrote:|Le .+ écrit\s?:|El .+ escribió:|Am .+ schrieb|ursprüngliche Nachricht:)/i,
     )[0]
