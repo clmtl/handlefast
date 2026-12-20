@@ -5,6 +5,7 @@ import { emailOrderReferences } from "./commerceModel";
 import { readableText } from "./mailSignals";
 import { incidentRisk } from "./savIncidents";
 import { shopifyContactAddress } from "./shopifyContact";
+import { shipmentTrackingUrl } from "./storefrontTrackingShops";
 import { recordTicketActivity, systemActor } from "./ticketActivity";
 
 type R = Doc<"emailReceipts">;
@@ -156,4 +157,124 @@ export async function holdRelated(ctx: MutationCtx, r: R) {
     return true;
   }
   return false;
+}
+
+// Retain the entire copy. Only a confirmed answer sent AFTER both messages
+// can resolve the secondary thread. Never transfer status across shops.
+export async function resolveAnsweredCopy(ctx: MutationCtx, r: R, preview = false) {
+  const h = r.humanReview;
+  if (
+    !r.relatedRequest ||
+    !r.ticketVisible ||
+    r.automationBlock !== "duplicate_request" ||
+    r.status !== "processed" ||
+    r.triage?.bucket !== "sav" ||
+    r.expiresAt <= Date.now() ||
+    r.automaticReplySuppressed ||
+    !tracking(r) ||
+    r.classificationUpdatedBy ||
+    r.triageUpdatedBy ||
+    r.classificationJob ||
+    h?.status !== "open" ||
+    h.updatedBy ||
+    h.draftUpdatedBy ||
+    h.editedDraft !== undefined ||
+    h.job
+  )
+    return false;
+  const primary = await ctx.db.get(r.relatedRequest);
+  if (
+    !primary ||
+    primary.shopId !== r.shopId ||
+    primary.organizationId !== r.organizationId ||
+    !tracking(primary) ||
+    primary.relatedRequest ||
+    primary.expiresAt <= Date.now() ||
+    !["waiting_customer", "resolved"].includes(primary.humanReview?.status ?? "") ||
+    Math.abs(primary.receivedAt - r.receivedAt) > 20 * 60000
+  )
+    return false;
+  const [m, n] = await Promise.all([message(ctx, r), message(ctx, primary)]);
+  if (
+    !m?.conversationId ||
+    !n?.conversationId ||
+    m.attachmentCount ||
+    n.attachmentCount ||
+    !sameRequest(r, primary, m, n) ||
+    incidentRisk(plain(m)) ||
+    incidentRisk(plain(n)) ||
+    m.cc.length ||
+    n.cc.length ||
+    m.organizationId !== r.organizationId ||
+    n.organizationId !== r.organizationId
+  )
+    return false;
+  const conversation = await ctx.db.get(m.conversationId);
+  if (conversation?.ticketReceiptId !== r._id || conversation.shopId !== r.shopId) return false;
+  const copies = await ctx.db
+    .query("supportMessages")
+    .withIndex("by_conversationId_and_receivedAt", (q) => q.eq("conversationId", conversation._id))
+    .take(2);
+  if (copies.length !== 1 || copies[0]._id !== m._id) return false;
+  if (
+    await ctx.db
+      .query("automaticReplies")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", r._id))
+      .first()
+  )
+    return false;
+  const refs = emailOrderReferences(m);
+  if (refs.length !== 1) return false;
+  const x = await cachedOrderContext(ctx, r, m),
+    y = await cachedOrderContext(ctx, primary, n);
+  if (
+    !x?.identityMatches ||
+    !y?.identityMatches ||
+    x.mode !== "automatic" ||
+    y.mode !== "automatic" ||
+    !x.selected ||
+    x.selected._id !== y.selected?._id ||
+    x.selected.cancelled ||
+    x.selected.name.replace(/^#/, "").toUpperCase() !== refs[0].toUpperCase()
+  )
+    return false;
+  const parcels = x.shipments.filter((p) => p.active);
+  if (parcels.length !== 1) return false;
+  const url = shipmentTrackingUrl(x.domain, parcels[0].number);
+  if (!url) return false;
+  const replies = await ctx.db
+    .query("automaticReplies")
+    .withIndex("by_receiptId", (q) => q.eq("receiptId", primary._id))
+    .order("desc")
+    .take(10);
+  const answer = replies.find(
+    (a) =>
+      a.status === "sent" &&
+      a.providerId &&
+      a.sendProvider === "gmail" &&
+      !a.acceptanceUncertain &&
+      a.sentAt &&
+      a.sentAt >= Math.max(r.receivedAt, primary.receivedAt) &&
+      a.shopId === r.shopId &&
+      a.conversationId === n.conversationId &&
+      a.payload?.to.length === 1 &&
+      a.payload.to[0] === customer(m) &&
+      a.payload.text.includes(url),
+  );
+  if (!answer) return false;
+  if (preview) return true;
+  const now = Date.now();
+  await ctx.db.patch(r._id, {
+    humanReview: { ...h, status: "resolved", requiresTeamAction: undefined, updatedAt: now },
+  });
+  await ctx.db.patch(conversation._id, { status: "closed", updatedAt: now });
+  await recordTicketActivity(
+    ctx,
+    r,
+    "status_changed",
+    systemActor,
+    "Doublon traité. Gmail a confirmé une réponse avec le suivi de la même commande dans le fil principal. Aucun nouvel envoi.",
+    primary._id,
+  );
+  return true;
 }

@@ -240,3 +240,17 @@ export const mergeSingleMessageTicket = internalMutation({
     return true;
   },
 });
+
+import { resolveAnsweredCopy } from "./lib/relatedRequest";
+export const reconcileCopies = internalMutation({
+  args: { primary: v.id("emailReceipts"), preview: v.optional(v.boolean()) },
+  handler: async (ctx, { primary, preview }) => {
+    const copies = await ctx.db
+      .query("emailReceipts")
+      .withIndex("by_relatedRequest", (q) => q.eq("relatedRequest", primary))
+      .take(10);
+    let resolved = 0;
+    for (const r of copies) if (await resolveAnsweredCopy(ctx, r, preview)) resolved++;
+    return resolved;
+  },
+});
