@@ -7,6 +7,7 @@ import { sha256 } from "./commerceSecrets";
 import { humanReviewContext } from "./humanReviewContext";
 import { readableText } from "./mailSignals";
 import { manualReplyTarget } from "./manualReply";
+import { missingContact } from "./missingEmail";
 import { containsPrivateOrderLink, hasDirectTrackingLink } from "./savDelivery";
 import { requiresSavApproval } from "./savGate";
 import { incidentRisk } from "./savIncidents";
@@ -68,6 +69,7 @@ export async function inspectAgain(
   ctx: QueryCtx,
   id: Id<"emailReceipts">,
   ownId?: Id<"automaticReplies">,
+  reviewedMissingOrder?: Id<"shopifyOrders">,
 ) {
   const stop = (reason: string) => ({ reason }) as const;
   const r = await ctx.db.get(id);
@@ -127,6 +129,7 @@ export async function inspectAgain(
   );
   if (
     !authorizedUpdate &&
+    !reviewedMissingOrder &&
     (r.receivedAt < (settings.autoReplyActivatedAt ?? Infinity) ||
       policy.revision !== r.autoReplyEligibility?.revision)
   )
@@ -229,6 +232,34 @@ export async function inspectAgain(
     )
   )
     return stop("already_sent");
+  const cache = context.cached;
+  const cat = r.classification?.category ?? "";
+  const missing = !!(
+    cat === "order_confirmation" &&
+    !r.classification?.needsReview &&
+    settings.identificationActivatedAt &&
+    !form &&
+    m.from.address.toLowerCase() === to &&
+    !previousRows.length &&
+    context.firstContact &&
+    cache?.mode === "automatic" &&
+    cache.matchedBy === "name" &&
+    !cache.candidates.length &&
+    cache.selected &&
+    cache.selected.shopId === r.shopId &&
+    cache.selected.organizationId === r.organizationId &&
+    missingContact(m, cache.selected, cache.domain)
+  );
+  // Only an individually reviewed, pre-activation receipt can use this replay.
+  if (
+    reviewedMissingOrder &&
+    (!missing ||
+      cache?.selected?._id !== reviewedMissingOrder ||
+      r.receivedAt >= (settings.autoReplyActivatedAt ?? 0) ||
+      r.autoReplyEligibility?.revision !== 0 ||
+      policy.revision !== 1)
+  )
+    return stop("policy_changed");
   for (const table of [
     "refundCases",
     "productClaims",
@@ -251,25 +282,30 @@ export async function inspectAgain(
       /(?:\n>|-----|On .+ wrote:|Le .+ écrit\s?:|El .+ escribió:|Am .+ schrieb|ursprüngliche Nachricht:)/i,
     )[0]
     .trim();
-  const cat = r.classification?.category ?? "";
+
   const risk = `${body} ${m.subject ?? ""}`;
   if (
     !body ||
     body.length > 3500 ||
-    /\b(?:prompt|ignore previous|chargeback|paypal|phishing|system message|cancel|refund|rembourse|reembolso|stornierung|widerruf|erstattung|umtausch|dgccrf|consumo|supplier|china|chine)\b/i.test(
-      risk,
-    ) ||
-    (cat === "return_exchange" ? returnRisk(risk) : incidentRisk(risk))
+    (!missing &&
+      (/\b(?:prompt|ignore previous|chargeback|paypal|phishing|system message|cancel|refund|rembourse|reembolso|stornierung|widerruf|erstattung|umtausch|dgccrf|consumo|supplier|china|chine)\b/i.test(
+        risk,
+      ) ||
+        (cat === "return_exchange" ? returnRisk(risk) : incidentRisk(risk))))
   )
     return stop("sensitive_request");
-  const cache = context.cached;
+
   if (!cache || cache.mode === "manual" || !trackingUpdateShop(cache.domain) || cache.limited)
     return stop("incomplete_context");
   const order = cache.selected;
   if (retryAsk && order) return stop("protected");
-  if (m.attachmentCount || context.warnings.includes("truncated_input"))
+  if ((!missing && m.attachmentCount) || context.warnings.includes("truncated_input"))
     return stop("incomplete_context");
-  if (order && (!cache.identityMatches || order.email !== to || cache.mode !== "automatic"))
+  if (
+    order &&
+    !missing &&
+    (!cache.identityMatches || order.email !== to || cache.mode !== "automatic")
+  )
     return stop("identity_mismatch");
   const refs = emailOrderReferences(m).filter(
     (ref) =>
@@ -317,6 +353,19 @@ export async function inspectAgain(
       target.from,
       { ...JSON.parse(context.contextKey), reason: undefined },
       r.humanReview?.updatedAt,
+      missing
+        ? [
+            reviewedMissingOrder,
+            order?._id,
+            order?.sourceUpdatedAt,
+            order?.recipientName,
+            order?.total,
+            order?.placedAt,
+            s?.number,
+            s?.status,
+            s?.eventAt,
+          ]
+        : null,
       policy.revision,
       settings.reassessmentSince,
       supplier?._id,
@@ -327,6 +376,7 @@ export async function inspectAgain(
   return {
     reason: null,
     key,
+    missing,
     revision: policy.revision,
     shopId: r.shopId,
     conversationId,
