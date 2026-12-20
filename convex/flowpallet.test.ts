@@ -701,3 +701,30 @@ test("supplier holding reply permits only one verified information reminder", as
   await expect(verified.bound.perform(op)).rejects.toThrow();
   expect(posts).toBe(1);
 });
+
+test("reviewed questions bind preview to order and contents and post only on confirmation", async () => {
+  const writes: string[] = [];
+  const fetcher = async (url: RequestInfo | URL, options?: RequestInit) => {
+    const route = new URL(String(url)).pathname;
+    if (options?.method === "POST") {
+      writes.push(String(options.body));
+      return respond("111");
+    }
+    if (route.endsWith("/order/list")) return page([order]);
+    if (route.endsWith("/refund")) return respond(null);
+    if (route.endsWith("/tracking")) return respond({ orderId: order.orderId, items: [] });
+    return respond({ ...order, payStatus: "Paid" });
+  };
+  const f = await verifiedFlow(config, input, fetcher);
+  if (!f) throw Error();
+  const p = await f.bound.reviewedQuestion(8, "Carrier?");
+  await f.bound.reviewedQuestion(8, "Changed?", p.key);
+  expect(writes).toEqual([]);
+  expect((await f.bound.reviewedQuestion(8, "Carrier?", p.key)).ticket).toBe("111");
+  expect(JSON.parse(writes[0])).toEqual({
+    orderId: order.orderId,
+    refundMode: 2,
+    applyReason: 8,
+    initialMessage: { textContent: "Carrier?" },
+  });
+});
