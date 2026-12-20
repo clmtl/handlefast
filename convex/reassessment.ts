@@ -362,13 +362,14 @@ export const sweep = internalMutation({
   handler: async (ctx, { cursor, since }) => {
     if (requiresSavApproval()) return;
     const now = Date.now();
+    // Convex cursors bind both ends of the index range. Anchor every page
+    // to the first sweep time, even while the 15 minute threshold advances.
+    const start = since ?? now - retryWindow;
+    const through = start + retryWindow - AUTO_REPLY_DELAY;
     const page = await ctx.db
       .query("emailReceipts")
       .withIndex("by_ticketVisible_and_receivedAt", (q) =>
-        q
-          .eq("ticketVisible", true)
-          .gte("receivedAt", since ?? now - retryWindow)
-          .lte("receivedAt", now - AUTO_REPLY_DELAY),
+        q.eq("ticketVisible", true).gte("receivedAt", start).lte("receivedAt", through),
       )
       .paginate({ cursor: cursor ?? null, numItems: 60, maximumBytesRead: 1000000 });
     for (const r of page.page) {
@@ -394,7 +395,7 @@ export const sweep = internalMutation({
     if (!page.isDone)
       await ctx.scheduler.runAfter(500, internal.reassessment.sweep, {
         cursor: page.continueCursor,
-        since: since ?? now - retryWindow,
+        since: start,
       });
   },
 });

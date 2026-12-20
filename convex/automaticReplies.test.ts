@@ -4581,3 +4581,43 @@ test.each([
     expect((await f.t.run((ctx) => ctx.db.get(orderId)))?.email).toBe("client@example.com");
   }
 });
+
+test("reassessment keeps a fixed window past page one while the 15 minute threshold moves", async () => {
+  const f = await followUpFixture();
+  const now = Date.now();
+  const ids = await f.t.run(async (ctx) => {
+    const s = await ctx.db.query("shopSettings").unique();
+    const r = await ctx.db.get(f.receiptId);
+    if (!s || !r) throw Error();
+    await ctx.db.patch(s._id, { reassessmentSince: now - day });
+    const { _id, _creationTime, ...base } = r;
+    await ctx.db.patch(f.receiptId, { ticketVisible: false });
+    const ids = [];
+    for (let i = 0; i < 62; i++) {
+      const receivedAt = now - AUTO_REPLY_DELAY + (i - 60) * 100;
+      ids.push(
+        await ctx.db.insert("emailReceipts", {
+          ...base,
+          key: "receipt-" + i,
+          receivedAt,
+          ticketVisible: true,
+          reassessment: i < 60 ? { at: now, attempts: 1, reason: "protected" } : undefined,
+        }),
+      );
+    }
+    return ids;
+  });
+  await f.t.mutation(internal.reassessment.sweep, {});
+  const jobs = () =>
+    f.t.run((ctx) => ctx.db.system.query("_scheduled_functions").order("desc").take(20));
+  const next = (await jobs()).find(
+    (x) => x.name.includes("reassessment") && x.name.endsWith(":sweep"),
+  );
+  if (!next) throw Error("missing second page");
+  vi.setSystemTime(now + 500);
+  await f.t.mutation(internal.reassessment.sweep, next.args[0]);
+  const evaluated = (await jobs())
+    .filter((x) => x.name.endsWith(":evaluate"))
+    .map((x) => x.args[0].id);
+  expect(evaluated).toEqual([ids[60]]);
+});
