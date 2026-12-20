@@ -254,3 +254,160 @@ export const reconcileCopies = internalMutation({
     return resolved;
   },
 });
+
+import { aiActor } from "./lib/ticketActivity";
+
+// Operator-confirmed silent resolutions never generate an outbound message.
+// The supplier check is external (personal WhatsApp) and must be fresh.
+export const reviewedResolution = internalMutation({
+  args: {
+    receiptId: v.id("emailReceipts"),
+    evidence: v.union(
+      v.object({ kind: v.literal("answeredCopy"), primary: v.id("emailReceipts") }),
+      v.object({
+        kind: v.literal("dimensions"),
+        askedAt: v.number(),
+        silenceCheckedAt: v.number(),
+      }),
+    ),
+  },
+  handler: async (ctx, { receiptId, evidence }) => {
+    const r = await ctx.db.get(receiptId),
+      h = r?.humanReview,
+      now = Date.now();
+    if (
+      !r?.ticketVisible ||
+      r.status !== "processed" ||
+      r.triage?.bucket !== "sav" ||
+      r.expiresAt <= now ||
+      h?.status !== "open" ||
+      h.updatedBy ||
+      h.editedDraft !== undefined ||
+      h.job
+    )
+      return false;
+    const message = (id: Id<"emailReceipts">) =>
+      ctx.db
+        .query("supportMessages")
+        .withIndex("by_receiptId", (q) => q.eq("receiptId", id))
+        .unique();
+    const m = await message(receiptId);
+    if (!m?.conversationId || m.direction !== "inbound" || m.shopId !== r.shopId) return false;
+    const c = await ctx.db.get(m.conversationId);
+    if (c?.ticketReceiptId !== receiptId) return false;
+    const latest = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_conversationId_and_receivedAt", (q) => q.eq("conversationId", c._id))
+      .order("desc")
+      .first();
+    if (latest?._id !== m._id) return false;
+    const old = await ctx.db
+      .query("automaticReplies")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+      .take(10);
+    if (
+      old.length === 10 ||
+      old.some(
+        (a) =>
+          a.attempts ||
+          a.providerId ||
+          a.acceptanceUncertain ||
+          !["cancelled", "failed"].includes(a.status),
+      )
+    )
+      return false;
+    let note: string;
+    if (evidence.kind === "dimensions") {
+      if (
+        r.classification?.category !== "product_question" ||
+        !/(?:dimension|maße|abmessung|medidas|afmetingen)/iu.test(m.text ?? "") ||
+        m.attachmentCount ||
+        evidence.askedAt < r.receivedAt ||
+        evidence.silenceCheckedAt < evidence.askedAt + 86400000 ||
+        evidence.silenceCheckedAt > now ||
+        now - evidence.silenceCheckedAt > 300000 ||
+        old.some((a) => a.product?.answeredAt)
+      )
+        return false;
+      note =
+        "Dimensions demandées au fournisseur. Aucune réponse après 24 h, vérification effectuée. Aucun mail envoyé.";
+    } else {
+      const p = await ctx.db.get(evidence.primary),
+        pm = await message(evidence.primary);
+      if (
+        !p ||
+        !pm?.conversationId ||
+        p.organizationId !== r.organizationId ||
+        p._id === receiptId ||
+        p.expiresAt <= now ||
+        pm.shopId !== p.shopId ||
+        p.humanReview?.status !== "waiting_customer"
+      )
+        return false;
+      const reply = await ctx.db
+        .query("automaticReplies")
+        .withIndex("by_receiptId", (q) => q.eq("receiptId", p._id))
+        .order("desc")
+        .first();
+      if (
+        reply?.status !== "sent" ||
+        reply.sendProvider !== "gmail" ||
+        !reply.providerId ||
+        reply.payload?.to[0] !== pm.from.address.toLowerCase() ||
+        !reply.sentAt ||
+        reply.sentAt <= r.receivedAt
+      )
+        return false;
+      const orig = m.headers
+        .find((x) => x.name === "x-handlefast-original-message-id")
+        ?.value.trim();
+      if (
+        orig &&
+        p.gmail &&
+        p.shopId === r.shopId &&
+        orig === pm.messageId &&
+        m.headers.some((x) => x.name === "x-handlefast-spam" && x.value === "gmail") &&
+        m.headers.some(
+          (x) =>
+            x.name === "x-handlefast-original-from" &&
+            x.value.toLowerCase() === pm.from.address.toLowerCase(),
+        )
+      ) {
+        note = "Copie du relais Gmail. Réponse envoyée sur le message original authentifié.";
+      } else {
+        if (
+          r.automationBlock !== "duplicate_request" ||
+          !m.text ||
+          m.text.trim().length < 55 ||
+          m.from.address.toLowerCase() !== pm.from.address.toLowerCase()
+        )
+          return false;
+        const related = await ctx.db
+          .query("supportMessages")
+          .withIndex("by_conversationId_and_receivedAt", (q) =>
+            q.eq("conversationId", pm.conversationId),
+          )
+          .order("desc")
+          .take(10);
+        if (
+          !related.some(
+            (x) =>
+              x.direction === "inbound" &&
+              x.from.address === m.from.address &&
+              x.text?.trim() === m.text?.trim() &&
+              x.attachmentCount === m.attachmentCount &&
+              Math.abs(x.receivedAt - m.receivedAt) < 86400000,
+          )
+        )
+          return false;
+        note = "Demande identique déjà traitée dans le fil principal. Envoi Gmail vérifié.";
+      }
+    }
+    await ctx.db.patch(receiptId, {
+      humanReview: { ...h, status: "resolved", requiresTeamAction: undefined, updatedAt: now },
+    });
+    await ctx.db.patch(c._id, { status: "closed", updatedAt: now });
+    await recordTicketActivity(ctx, r, "status_changed", aiActor, note);
+    return true;
+  },
+});

@@ -5040,3 +5040,30 @@ test("operator reply must match the preview, is single-use, and still checks for
   );
   expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: x.id })).toBeNull();
 });
+
+test("supplier silence can only resolve a verified dimensions question after 24 hours", async () => {
+  const f = await followUpFixture();
+  const now = Date.now();
+  await f.t.run(async (ctx) => {
+    const m = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", f.receiptId))
+      .unique();
+    if (!m) throw Error();
+    await ctx.db.patch(m._id, { text: "Quelles sont les dimensions ?" });
+    await ctx.db.patch(f.receiptId, {
+      expiresAt: now + 30 * 86400000,
+      classification: { ...classification, category: "product_question" },
+    });
+  });
+  const args = {
+    receiptId: f.receiptId,
+    evidence: { kind: "dimensions" as const, askedAt: now, silenceCheckedAt: now },
+  };
+  expect(await f.t.mutation(internal.savTickets.reviewedResolution, args)).toBe(false);
+  vi.setSystemTime(now + 86400000);
+  expect(await f.t.mutation(internal.savTickets.reviewedResolution, args)).toBe(false);
+  args.evidence.silenceCheckedAt = Date.now();
+  expect(await f.t.mutation(internal.savTickets.reviewedResolution, args)).toBe(true);
+  expect((await receipt(f))?.humanReview?.status).toBe("resolved");
+});
