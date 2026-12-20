@@ -63,3 +63,27 @@ test("Gmail sends UTF-8 replies to the customer in the original thread, using th
     "payload",
   );
 });
+
+import { verifiedSpam } from "./gmailSync";
+
+test("only recover first-party authenticated customer mail with one referenced order", async () => {
+  const raw = (extra: string, subject = "Aw: Re: Bestellung #1009", auth = "dmarc=pass") =>
+    Buffer.from(
+      "From: Test <client@example.org>\r\nMessage-Id: <test@example.org>\r\nSubject: " +
+        subject +
+        "\r\nAuthentication-Results: mx.google.com; " +
+        auth +
+        " header.from=example.org;\r\n" +
+        extra +
+        "\r\nHello",
+    ).toString("base64url");
+  expect((await verifiedSpam(raw("")))?.ref).toBe("1009");
+  for (const data of [
+    raw("List-Id: list\r\n"),
+    raw("Reply-To: other@example.org\r\n"),
+    raw("", "Hello"),
+    raw("", "Order #1009 and #1010"),
+    raw("", undefined, "dmarc=fail"),
+  ])
+    expect(await verifiedSpam(data)).toBeNull();
+});

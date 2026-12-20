@@ -4,7 +4,7 @@ La connexion est facultative et s’applique à une boutique. Elle remplace le t
 
 ## Préparer la boîte
 
-Utiliser une boîte dédiée à la boutique. HandleFast lit les messages reçus et envoyés, y compris les archives et pièces jointes. Les brouillons, la corbeille et les spams sont exclus. Un message brut dépassant 25 Mo reste dans Gmail et déclenche un avertissement dans les réglages.
+Utiliser une boîte dédiée à la boutique. HandleFast lit les messages reçus et envoyés, y compris les archives et pièces jointes. Les brouillons et la corbeille sont exclus. Lors de la synchronisation courante, un message en spam peut être récupéré si Gmail authentifie son expéditeur par DMARC et qu’une seule commande de la boutique correspond au numéro dans l’objet et à son adresse. Les copies de relais restent exclues des réponses. Le déplacement dans la boîte de réception nécessite une autorisation gmail.modify déjà accordée. En lecture seule le message peut être importé, le libellé reste inchangé. Un message brut dépassant 25 Mo reste dans Gmail et déclenche un avertissement dans les réglages.
 
 - Vérifier que l’adresse SAV reçoit les originaux directement dans Gmail, même sans HandleFast. Les copies envoyées par le relais ne suffisent pas.
 - Le compte Google principal est à la fois l’expéditeur et l’adresse de réponse. Aucun alias SMTP n’est nécessaire. Conserver la livraison des anciennes adresses SAV vers ce compte pour les clients qui leur écrivent encore.

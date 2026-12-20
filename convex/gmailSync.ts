@@ -2,10 +2,14 @@
 
 import { Buffer } from "node:buffer";
 import { v } from "convex/values";
+import PostalMime from "postal-mime";
 import { internal } from "./_generated/api";
 import { internalAction } from "./_generated/server";
+import { validMailbox } from "./lib/automaticReplyPolicy";
+import { trustedBuyer } from "./lib/changePolicy";
+import { orderReferences } from "./lib/commerceModel";
 import { MAX_EMAIL_BYTES, RAW_EMAIL_CONTENT_TYPE } from "./lib/emailPolicy";
-import { accessToken, GmailError, gmailGet } from "./lib/gmailApi";
+import { GmailError, gmailApi, gmailGet, mailboxGrant } from "./lib/gmailApi";
 
 type Page = {
   nextPageToken?: string;
@@ -61,7 +65,7 @@ export const run = internalAction({
     const row = await ctx.runQuery(internal.gmailConnections.credentials, claim);
     if (!row) return null;
     try {
-      const access = await accessToken(row);
+      const { access, canMove } = await mailboxGrant(row);
       let result: Awaited<ReturnType<typeof changes>>;
       try {
         result = await changes(access, row);
@@ -95,7 +99,25 @@ export const run = internalAction({
           throw error;
         }
         const labels = message.labelIds ?? [];
-        if (labels.some((label) => ["SPAM", "TRASH", "DRAFT"].includes(label))) continue;
+        if (labels.some((label) => ["TRASH", "DRAFT"].includes(label))) continue;
+        if (labels.includes("SPAM")) {
+          if (labels.includes("SENT") || row.scanSince !== undefined || !message.raw) continue;
+          try {
+            const checked = await verifiedSpam(message.raw);
+            if (
+              !checked ||
+              !(await ctx.runQuery(internal.gmailConnections.customerOrder, {
+                id: row._id,
+                sender: checked.sender,
+                ref: checked.ref,
+              }))
+            )
+              continue;
+            if (canMove) await restoreInbox(access, messageId).catch(() => false);
+          } catch {
+            continue;
+          }
+        }
         const receivedAt = Math.min(Number(message.internalDate), Date.now());
         if (!message.raw || !Number.isFinite(receivedAt) || !message.threadId)
           throw new GmailError("message");
@@ -134,5 +156,83 @@ export const run = internalAction({
       });
     }
     return null;
+  },
+});
+
+export async function verifiedSpam(raw: string) {
+  if (raw.length > MAX_EMAIL_BYTES * 1.4) return null;
+  const m = await PostalMime.parse(Buffer.from(raw, "base64url"));
+  const sender = m.from?.address?.toLowerCase();
+  const auth = m.headers.find((h) => h.key === "authentication-results")?.value.trim();
+  const refs = orderReferences(m.subject ?? "");
+  if (
+    !sender ||
+    !validMailbox(sender) ||
+    !m.messageId ||
+    !auth ||
+    !/^mx\.google\.com;/i.test(auth) ||
+    !trustedBuyer(auth, sender) ||
+    refs.length !== 1 ||
+    m.headers.filter((h) => h.key === "from").length !== 1 ||
+    m.headers.some((h) =>
+      ["auto-submitted", "list-unsubscribe", "list-id", "x-handlefast-spam"].includes(h.key),
+    ) ||
+    m.replyTo?.some((x) => x.address?.toLowerCase() !== sender)
+  )
+    return null;
+  return { sender, ref: refs[0], messageId: m.messageId, body: m.text?.slice(0, 800) ?? "" };
+}
+
+async function restoreInbox(access: string, id: string) {
+  const response = await fetch(gmailApi + "messages/" + encodeURIComponent(id) + "/modify", {
+    method: "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
+    headers: { Authorization: "Bearer " + access, "Content-Type": "application/json" },
+    body: JSON.stringify({ removeLabelIds: ["SPAM"], addLabelIds: ["INBOX"] }),
+  });
+  if (!response.ok) return false;
+  const after = (await response.json()) as { id: string; labelIds?: string[] };
+  return after.id === id && !!after.labelIds?.includes("INBOX") && !after.labelIds.includes("SPAM");
+}
+
+export const checkRelay = internalAction({
+  args: { receiptId: v.id("emailReceipts"), restore: v.optional(v.boolean()) },
+  returns: v.object({ state: v.string(), body: v.optional(v.string()) }),
+  handler: async (ctx, { receiptId, restore }): Promise<{ state: string; body?: string }> => {
+    const relay = await ctx.runQuery(internal.gmailConnections.relaySource, { receiptId });
+    if (!relay) return { state: "unavailable" };
+    const g = await ctx.runQuery(internal.gmailConnections.credentials, { id: relay.connection });
+    if (!g) return { state: "unavailable" };
+    const { access, canMove } = await mailboxGrant(g);
+    const raw = await gmailGet<Raw>(access, "messages/" + relay.id + "?format=raw");
+    if (
+      !raw.raw ||
+      !raw.labelIds ||
+      raw.labelIds.some((x) => ["TRASH", "SENT", "DRAFT"].includes(x))
+    )
+      return { state: "excluded" };
+    const proof = await verifiedSpam(raw.raw);
+    if (
+      !proof ||
+      proof.sender !== relay.sender ||
+      proof.messageId !== relay.messageId ||
+      !(await ctx.runQuery(internal.gmailConnections.customerOrder, {
+        id: g._id,
+        sender: proof.sender,
+        ref: proof.ref,
+      }))
+    )
+      return { state: "unverified" };
+    const state = !raw.labelIds.includes("SPAM")
+      ? "not_spam"
+      : !canMove
+        ? "needs_modify"
+        : !restore
+          ? "ready"
+          : (await restoreInbox(access, relay.id))
+            ? "restored"
+            : "failed";
+    return { state, body: proof.body };
   },
 });
