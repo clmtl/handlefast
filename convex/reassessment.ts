@@ -13,7 +13,8 @@ import type { FlowResult } from "./lib/flowLogistics";
 import { foundReply, missingLanguage, movingParcel } from "./lib/missingEmail";
 import { type Checked, inspectAgain, retryWindow } from "./lib/reassessment";
 import { compose, planAgain, planTransit, supplierUpdate } from "./lib/reassessmentCopy";
-import { holdRelated } from "./lib/relatedRequest";
+import { dispatchChaser, holdRelated } from "./lib/relatedRequest";
+import { savLanguage } from "./lib/savCopy";
 import { containsPrivateOrderLink, hasDirectTrackingLink } from "./lib/savDelivery";
 import { requiresSavApproval } from "./lib/savGate";
 import { AUTO_REPLY_DELAY, PROCESS_VERSION } from "./lib/savProcess";
@@ -162,6 +163,7 @@ async function decide(ctx: ActionCtx, s: Checked): Promise<Verdict> {
     } else {
       const f: FlowResult | null = await ctx.runAction(internal.flowpallet.forOrder, {
         input: { domain: s.domain, shopId: s.shopId, gid: o.gid, name: o.name },
+        expectedTicket: s.inquiry?.ticket,
       });
       if (
         f?.stage !== "Shipped" ||
@@ -173,7 +175,89 @@ async function decide(ctx: ActionCtx, s: Checked): Promise<Verdict> {
       )
         return hold("tracking_unavailable");
       const p = f.parcels[0];
-      if (s.prior ? !f.ticket?.messages.length : !!f.ticket) return hold("supplier_wait");
+      if (!s.inquiry && f.ticket) return hold("supplier_wait");
+      if (
+        !p.degraded &&
+        !p.confirmLocally &&
+        p.lastScan &&
+        p.lastScan <= Date.now() &&
+        p.lastScan > Math.max(s.scan ?? 0, parcel.syncedAt ?? 0) &&
+        ["InTransit", "OutForDelivery"].includes(p.status) &&
+        ["InfoReceived", "InTransit", "Unavailable"].includes(parcel.status)
+      )
+        return hold("carrier_refresh");
+      if (
+        s.inquiry &&
+        !s.transit &&
+        !s.missing &&
+        s.inquiry.sent &&
+        s.inquiry.sent < Date.now() &&
+        (!s.inquiry.originalNumber || s.inquiry.originalNumber === parcel.number)
+      ) {
+        const scan = transitScan({ ...f, ticket: null }, o, parcel, Date.now());
+        if (
+          scan &&
+          scan > s.inquiry.sent &&
+          p.lastScan &&
+          p.lastScan > s.inquiry.sent &&
+          p.status === parcel.status &&
+          !p.degraded &&
+          s.late !== null
+        ) {
+          const language = savLanguage(s.inquiry.language);
+          if (!language) return hold("review_required");
+          if (!s.prior && !(await planAgain(key, s, "progress", parcel.status)))
+            return hold("review_required");
+          const text = transitReply(
+            language,
+            s.shop,
+            s.domain,
+            parcel.number,
+            scan,
+            s.timezone,
+            s.late,
+            false,
+          );
+          if (text && !hasDirectTrackingLink(text) && !containsPrivateOrderLink(text))
+            return { reason: "ready", intent: "carrier_update", confidence: 1, language, text };
+        }
+        if (s.inquiry.reason !== 3 || !s.prior || !f.ticket?.messages.length)
+          return hold("supplier_wait");
+      }
+      if (s.prior && !f.ticket?.messages.length) return hold("supplier_wait");
+      if (
+        !s.transit &&
+        !s.prior &&
+        !s.missing &&
+        !s.inquiry &&
+        !s.previous &&
+        ["order_status", "delivery_deadline"].includes(s.category) &&
+        s.confidence >= 0.85 &&
+        dispatchChaser(s.body) &&
+        s.late !== null
+      ) {
+        const scan = transitScan(f, o, parcel, Date.now());
+        if (!scan) return hold("tracking_unavailable");
+        const text = transitReply(
+          "de",
+          s.shop,
+          s.domain,
+          parcel.number,
+          scan,
+          s.timezone,
+          s.late,
+          false,
+        );
+        if (!text || hasDirectTrackingLink(text) || containsPrivateOrderLink(text))
+          return hold("review_required");
+        return {
+          reason: "ready",
+          intent: "dispatch_progress",
+          language: "de",
+          confidence: s.confidence,
+          text,
+        };
+      }
       if (s.transit) {
         const scan = transitScan(f, o, parcel, Date.now());
         if (!scan || s.late === null) return hold("tracking_unavailable");
@@ -320,7 +404,23 @@ export const finish = internalMutation({
       ) {
         await requestParcel(ctx, current.shipment, now);
       }
+      if (
+        reason === "carrier_refresh" &&
+        current.reason === null &&
+        current.shipment &&
+        current.order &&
+        !current.confirmation &&
+        (current.shipment.syncedAt ?? 0) < now - 30 * minute &&
+        (current.shipment.storefrontRefreshUntil ?? 0) < now
+      ) {
+        await requestParcel(ctx, current.shipment, now);
+        await ctx.db.patch(current.shipment._id, { autoTrackAt: now });
+        await ctx.scheduler.runAfter(0, internal.orderTracking.refreshStorefront, {
+          domain: current.domain,
+        });
+      }
       const retry = [
+        "carrier_refresh",
         "tracking_unavailable",
         "stale_order",
         "waiting_update",
@@ -328,7 +428,10 @@ export const finish = internalMutation({
         "provider_unavailable",
         "already_sent",
       ].includes(reason);
-      const next = now + Math.min(360, 30 * 2 ** Math.min(4, attempts - 1)) * minute;
+      const next =
+        reason === "carrier_refresh"
+          ? now + 3 * minute
+          : now + Math.min(360, 30 * 2 ** Math.min(4, attempts - 1)) * minute;
       const retryAt = retry && next < r.receivedAt + retryWindow ? next : undefined;
       await ctx.db.patch(id, { reassessment: { at: now, attempts, reason, retryAt } });
       return reason;

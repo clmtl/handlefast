@@ -20,9 +20,23 @@ async function lookup(input: FlowInput): Promise<FlowResult | null> {
 }
 
 export const forOrder = internalAction({
-  args: { input: flowInput, deadline: v.optional(v.boolean()) },
+  args: {
+    input: flowInput,
+    deadline: v.optional(v.boolean()),
+    expectedTicket: v.optional(v.string()),
+  },
   returns: v.union(flowResult, v.null()),
-  handler: async (_ctx, { input, deadline }): Promise<FlowResult | null> => {
+  handler: async (_ctx, { input, deadline, expectedTicket }): Promise<FlowResult | null> => {
+    if (expectedTicket) {
+      const f = await verify(input);
+      if (
+        !f ||
+        f.data.ticketUnavailable ||
+        (f.bound.activeId && f.bound.activeId !== expectedTicket)
+      )
+        return null;
+      return f.data;
+    }
     if (!deadline) return lookup(input);
     return (await verify(input, true))?.data ?? null;
   },
@@ -138,6 +152,7 @@ export const monitor = internalAction({
       });
       return null;
     }
+    let holding = false;
     const result = async (): Promise<
       "unavailable" | "closed" | "changed" | "answered" | "quiet" | "impossible"
     > => {
@@ -162,6 +177,19 @@ export const monitor = internalAction({
         }
       }
       if (
+        !change &&
+        !urgent &&
+        !reminded &&
+        (reason === 3 || reason === 7 || reason === 8) &&
+        !verified.data.trackingUnavailable &&
+        !verified.data.parcels.some((p) => p.degraded) &&
+        flowFingerprint(verified.data) === fingerprint &&
+        (await verified.bound.pendingUpdate(reason))
+      ) {
+        holding = true;
+        return "quiet";
+      }
+      if (
         verified.data.ticket?.unread ||
         !(change
           ? await verified.bound.quietChange(change, reminded)
@@ -179,7 +207,7 @@ export const monitor = internalAction({
     const status = await result().catch(() => "unavailable" as const);
     const proceed = await ctx.runMutation(internal.supplierInquiries.checked, {
       caseId,
-      result: status,
+      result: holding ? "holding" : status,
       ticketId,
     });
     if (proceed && verified) {
@@ -200,7 +228,7 @@ export const monitor = internalAction({
         : reason === 9 || reason === 10 || reason === 11
           ? false
           : await verified.bound
-              .perform({ type: "remind", ticketId, reason, urgent, before })
+              .perform({ type: "remind", ticketId, reason, urgent, before, pending: holding })
               .then((id) => id === ticketId)
               .catch(() => false);
       await ctx.runMutation(internal.supplierInquiries.reminded, { caseId, ok });

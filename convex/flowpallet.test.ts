@@ -643,3 +643,61 @@ test("reviewed inquiries are information-only and specify which fact needs verif
     expect(body).not.toContain("DELIVERY IMPOSSIBLE");
   }
 });
+
+test("supplier holding reply permits only one verified information reminder", async () => {
+  const thread = [
+    { refundId: "1234", replyRole: 1, replyUserId: "42", textContent: caseText(8) },
+    {
+      refundId: "1234",
+      replyRole: 2,
+      replyUserId: "43",
+      textContent:
+        "Tracking no. TEST shows “Shipment information received” on December 11. Please wait for after-sales team confirmation.",
+    },
+  ];
+  let posts = 0;
+  const verified = await verifiedFlow(config, input, async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    if (init?.method === "POST") {
+      expect(path.endsWith("/refund/1234/reply")).toBe(true);
+      expect(JSON.parse(String(init.body))).toEqual({ textContent: reminderText });
+      posts++;
+      thread.push({ ...thread[0], textContent: reminderText });
+      return respond(true);
+    }
+    if (path.endsWith("/order/list")) return page([order]);
+    if (path.endsWith("/tracking"))
+      return respond({
+        orderId: order.orderId,
+        items: [
+          {
+            originTrackingNo: "TEST",
+            status: "InfoReceived",
+            lastEventTimeUtc: "2025-01-03T00:00:00Z",
+          },
+        ],
+      });
+    if (path.endsWith("/refund/1234/reply/list")) return respond(thread);
+    if (path.endsWith("/refund"))
+      return respond({
+        id: "1234",
+        orderId: order.orderId,
+        storeId: "123",
+        refundStatus: "In process",
+      });
+    return respond({ ...order, payStatus: "Paid", processingRefundId: "1234" });
+  });
+  if (!verified) throw Error();
+  const op = { type: "remind", ticketId: "1234", reason: 8, pending: true } as const;
+  expect(await verified.bound.pendingUpdate(8)).toBe(true);
+  thread[1].replyRole = 1;
+  await expect(verified.bound.perform(op)).rejects.toThrow();
+  thread[1].replyRole = 2;
+  const text = thread[1].textContent;
+  thread[1].textContent = "Please wait for confirmation. Also change the order.";
+  await expect(verified.bound.perform(op)).rejects.toThrow();
+  thread[1].textContent = text;
+  expect(await verified.bound.perform(op)).toEqual("1234");
+  await expect(verified.bound.perform(op)).rejects.toThrow();
+  expect(posts).toBe(1);
+});

@@ -14,6 +14,7 @@ import {
 import { orderReferences } from "./lib/commerceModel";
 import type { Classification } from "./lib/emailClassificationPolicy";
 import { deliverEmail } from "./lib/emailTransport";
+import { dispatchChaser } from "./lib/relatedRequest";
 import { AUTO_REPLY_DELAY, PROCESS_VERSION, type ProcessRule } from "./lib/savProcess";
 import schema from "./schema";
 
@@ -4722,4 +4723,47 @@ test.each([
   if (kind === "refundReview")
     expect((await f.t.run((ctx) => ctx.db.query("refundCases").first()))?.state).toBe("review");
   expect((await f.t.query(internal.reassessment.source, { id })).reason).not.toBeNull();
+});
+
+test("answered logistics inquiry keeps polling, hands off on a manual takeover", async () => {
+  const { f, id, reserve } = await incidentFixture();
+  const caseId = (await reserve())?.open;
+  if (!caseId) throw Error();
+  await f.t.mutation(internal.automaticReplies.finishInquiry, { caseId, ticketId: "12" });
+  const send = await f.t.mutation(internal.automaticReplies.claimSend, { id });
+  if (!send?.gmail) throw Error();
+  await f.t.mutation(internal.automaticReplies.sent, { id, token: send.token, providerId: "1" });
+  const status = (result: "answered" | "quiet" | "holding") =>
+    f.t.mutation(internal.supplierInquiries.checked, { caseId, ticketId: "12", result });
+  expect(await status("answered")).toBe(false);
+  const c = await f.t.run((ctx) => ctx.db.get(caseId));
+  expect(c?.state).toBe("answered");
+  expect(c?.nextCheck).toBeGreaterThan(Date.now());
+  expect(await status("quiet")).toBe(false);
+  expect((await f.t.run((ctx) => ctx.db.get(caseId)))?.state).toBe("answered");
+  expect(await status("holding")).toBe(false);
+  expect((await f.t.run((ctx) => ctx.db.get(caseId)))?.state).toBe("open");
+  await f.t.run(async (ctx) => {
+    const r = await ctx.db.get(f.receiptId);
+    if (!r?.humanReview) throw Error();
+    await ctx.db.patch(f.receiptId, { humanReview: { ...r.humanReview, editedDraft: "Team" } });
+    await ctx.db.patch(caseId, { nextCheck: Date.now() });
+  });
+  await f.t.mutation(internal.supplierInquiries.scan, {});
+  expect((await f.t.run((ctx) => ctx.db.get(caseId)))?.nextCheck).toBeUndefined();
+  expect((await receipt(f))?.humanReview?.editedDraft).toBe("Team");
+});
+test("two simple requests for prompt dispatch qualify, a deadline or refund does not", () => {
+  expect(
+    dispatchChaser(
+      "Könntet ihr das Plüschtier so schnell wie möglich versenden?Mit Freundlichen Grüßen Lisa Müller\n-----",
+    ),
+  ).toBe(true);
+  expect(
+    dispatchChaser(
+      "Ich bitte um schnelle Versendung des Artikels, wegen Weihnachten Mit Freundlichen Grüßen Lisa Müller",
+    ),
+  ).toBe(true);
+  expect(dispatchChaser("Ich bitte um schnelle Versendung, sonst Stornierung")).toBe(false);
+  expect(dispatchChaser("Ich bitte um schnelle Versendung bis zum 21.12.")).toBe(false);
 });
