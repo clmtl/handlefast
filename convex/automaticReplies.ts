@@ -3126,7 +3126,21 @@ async function reviewSource(
     if (copy?.gmail?.sent && copy.gmail.threadId === parent.gmailThreadId)
       prior = copy.key.split(":").at(-1);
   }
-  if (previous.some((x) => x.attempts) && !prior) return null;
+  if (
+    previous.some((x) => x.attempts) &&
+    !prior &&
+    !(
+      r.gmailCopy?.status === "sent" &&
+      r.gmailCopy.sentMessageId &&
+      parent.gmailThreadId &&
+      previous.every(
+        (x) =>
+          !x.attempts ||
+          (x.status === "failed" && x.sendProvider === "gmail" && x.acceptanceUncertain === false),
+      )
+    )
+  )
+    return null;
   const dest = await manualReplyTarget(
     ctx,
     r,
