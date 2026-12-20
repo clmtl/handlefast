@@ -236,16 +236,23 @@ export const complete = internalMutation({
 
 export const storeMessage = internalMutation({
   args: {
-    ...leaseArgs,
+    ...idArgs,
+    lease: v.optional(v.string()),
+    relay: v.optional(v.id("emailReceipts")),
     messageId: v.string(),
     threadId: v.string(),
     sent: v.boolean(),
     receivedAt: v.number(),
     storageId: v.id("_storage"),
   },
-  handler: async (ctx, { id, lease, messageId, threadId, sent, receivedAt, storageId }) => {
+  handler: async (ctx, { id, lease, relay, messageId, threadId, sent, receivedAt, storageId }) => {
     const row = await ctx.db.get(id);
-    if (!row || row.lease !== lease) throw new ConvexError("StaleGmailSync");
+    if (!row) throw new ConvexError("StaleGmailSync");
+    if (relay) {
+      const source = await relaySourceFor(ctx, relay);
+      if (lease !== undefined || sent || source?.connection !== row._id || source.id !== messageId)
+        throw new ConvexError("StaleRelay");
+    } else if (!lease || row.lease !== lease) throw new ConvexError("StaleGmailSync");
     const route = await ready(ctx, row);
     const file = await ctx.db.system.get(storageId);
     if (
@@ -331,36 +338,37 @@ export const health = query({
 // this shop's Gmail and an actual order before accepting or moving anything.
 export const relaySource = internalQuery({
   args: { receiptId: v.id("emailReceipts") },
-  handler: async (ctx, { receiptId }) => {
-    const r = await ctx.db.get(receiptId);
-    if (
-      !r?.ticketVisible ||
-      r.humanReview?.status !== "open" ||
-      r.triage?.bucket !== "sav" ||
-      r.expiresAt <= Date.now()
-    )
-      return null;
-    const g = await gmailConnection(ctx, r.shopId);
-    const m = await ctx.db
-      .query("supportMessages")
-      .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
-      .unique();
-    const id = m?.subject?.match(/^\[Spam Gmail\] HFGM([0-9A-F]{10,24}) - /)?.[1].toLowerCase();
-    if (!m || !g || !id || m.shopId !== g.shopId || m.from.address.toLowerCase() !== g.mailbox)
-      return null;
-    const header = (name: string) => m.headers.find((x) => x.name === name)?.value.trim();
-    const sender = header("x-handlefast-original-from")?.toLowerCase();
-    const messageId = header("x-handlefast-original-message-id");
-    if (
-      header("x-handlefast-spam") !== "gmail" ||
-      header("auto-submitted") !== "auto-generated" ||
-      !sender ||
-      !messageId
-    )
-      return null;
-    return { connection: g._id, id, sender, messageId };
-  },
+  handler: async (ctx, { receiptId }) => relaySourceFor(ctx, receiptId),
 });
+async function relaySourceFor(ctx: QueryCtx, receiptId: Id<"emailReceipts">) {
+  const r = await ctx.db.get(receiptId);
+  if (
+    !r?.ticketVisible ||
+    r.humanReview?.status !== "open" ||
+    r.triage?.bucket !== "sav" ||
+    r.expiresAt <= Date.now()
+  )
+    return null;
+  const g = await gmailConnection(ctx, r.shopId);
+  const m = await ctx.db
+    .query("supportMessages")
+    .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+    .unique();
+  const id = m?.subject?.match(/^\[Spam Gmail\] HFGM([0-9A-F]{10,24}) - /)?.[1].toLowerCase();
+  if (!m || !g || !id || m.shopId !== g.shopId || m.from.address.toLowerCase() !== g.mailbox)
+    return null;
+  const header = (name: string) => m.headers.find((x) => x.name === name)?.value.trim();
+  const sender = header("x-handlefast-original-from")?.toLowerCase();
+  const messageId = header("x-handlefast-original-message-id");
+  if (
+    header("x-handlefast-spam") !== "gmail" ||
+    header("auto-submitted") !== "auto-generated" ||
+    !sender ||
+    !messageId
+  )
+    return null;
+  return { connection: g._id, id, sender, messageId };
+}
 
 export const customerOrder = internalQuery({
   args: { id: v.id("gmailConnections"), sender: v.string(), ref: v.string() },
@@ -384,5 +392,33 @@ export const customerOrder = internalQuery({
       )
       .take(2);
     return found.length === 1 && found[0].email === sender && found[0].connectionId === c._id;
+  },
+});
+
+export const auditSource = internalQuery({
+  args: { receiptId: v.id("emailReceipts") },
+  handler: async (ctx, { receiptId }) => {
+    const r = await ctx.db.get(receiptId);
+    if (!r?.ticketVisible || r.triage?.bucket !== "sav" || r.expiresAt <= Date.now()) return null;
+    const g = await gmailConnection(ctx, r.shopId);
+    const m = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+      .unique();
+    if (
+      !g ||
+      !m?.gmailThreadId ||
+      m.shopId !== g.shopId ||
+      !m.messageId ||
+      m.direction !== "inbound"
+    )
+      return null;
+    return {
+      id: g._id,
+      threadId: m.gmailThreadId,
+      parent: m.messageId,
+      at: m.receivedAt,
+      customer: m.from.address.toLowerCase(),
+    };
   },
 });
