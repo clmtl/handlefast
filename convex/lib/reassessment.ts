@@ -4,6 +4,7 @@ import { AUTO_REPLY_COOLDOWN, effectiveReplyPolicy, validMessageId } from "./aut
 import { trustedBuyer } from "./changePolicy";
 import { emailOrderReferences, orderName } from "./commerceModel";
 import { sha256 } from "./commerceSecrets";
+import { deliveryDeadline } from "./deliveryPolicy";
 import { emailBodyText } from "./emailTranslationPolicy";
 import { humanReviewContext } from "./humanReviewContext";
 import { readableText } from "./mailSignals";
@@ -11,12 +12,13 @@ import { manualReplyTarget } from "./manualReply";
 import { missingContact } from "./missingEmail";
 import { containsPrivateOrderLink, hasDirectTrackingLink } from "./savDelivery";
 import { requiresSavApproval } from "./savGate";
-import { incidentRisk } from "./savIncidents";
+import { incidentRisk, lastMovement } from "./savIncidents";
 import { AUTO_REPLY_DELAY } from "./savProcess";
 import { returnRisk } from "./savReturns";
 import { shopifyContactAddress } from "./shopifyContact";
 import { gmailConnection } from "./shopSender";
 import { trackingUpdateShop } from "./storefrontTrackingShops";
+import { transitCandidate } from "./transitUpdate";
 
 const hour = 3600000;
 export const retryWindow = 7 * 24 * hour;
@@ -49,10 +51,11 @@ export function hardStop(r: Doc<"emailReceipts">) {
   if (!isEditable(r)) return "protected";
   const c = r.classification;
   if (c?.source !== "ai") return "classification_review";
-  if (["refund", "product_issue", "order_change", "cancellation"].includes(c.category))
-    return "sensitive_request";
+  if (["product_issue", "order_change"].includes(c.category)) return "sensitive_request";
   if (
     ![
+      "refund",
+      "cancellation",
       "delivery_issue",
       "tracking_issue",
       "delivery_deadline",
@@ -261,6 +264,26 @@ export async function inspectAgain(
       policy.revision !== 1)
   )
     return stop("policy_changed");
+  const body = readableText(missing ? emailBodyText(m.text, m.html) : (m.text ?? m.snippet ?? ""))
+    .split(
+      /(?:\n>|-----|On .+ wrote:|Le .+ écrit\s?:|El .+ escribió:|Am .+ schrieb|ursprüngliche Nachricht:)/i,
+    )[0]
+    .trim();
+
+  const risk = `${body} ${m.subject ?? ""}`;
+  const financial = cat === "refund" || cat === "cancellation";
+  const transit = !!(
+    !prior &&
+    !missing &&
+    !retryAsk &&
+    !form &&
+    m.text &&
+    r.automationBlock !== "human_takeover" &&
+    (r.classification?.confidence ?? 0) >= 0.8 &&
+    transitCandidate(cat, body, m.subject ?? "", !!context.deadlineExceeded)
+  );
+  if (financial && !transit) return stop("sensitive_request");
+  let reviewKey: unknown;
   for (const table of [
     "refundCases",
     "productClaims",
@@ -273,22 +296,44 @@ export async function inspectAgain(
       .order("desc")
       .first();
     if (
+      transit &&
+      work &&
+      table === "refundCases" &&
+      "kind" in work &&
+      "state" in work &&
+      "eligible" in work &&
+      "revision" in work &&
+      work.state === "review" &&
+      work.kind === "manual" &&
+      work.receiptId === id &&
+      work.shopId === r.shopId &&
+      work.orderId &&
+      work.orderId === cache?.selected?._id &&
+      work.generation === cache.selected.generation &&
+      !work.approvedBy &&
+      !work.parent &&
+      !work.replyId &&
+      !work.parcelJob &&
+      !work.token &&
+      !work.nextCheck &&
+      !work.cents &&
+      !work.offer &&
+      !work.supplierConfirmed
+    ) {
+      reviewKey = [work._id, work.updatedAt];
+      continue;
+    }
+    if (
       work &&
       !["done", "dismissed", "closed"].includes("state" in work ? work.state : work.stage)
     )
       return stop("specialist");
   }
-  const body = readableText(missing ? emailBodyText(m.text, m.html) : (m.text ?? m.snippet ?? ""))
-    .split(
-      /(?:\n>|-----|On .+ wrote:|Le .+ écrit\s?:|El .+ escribió:|Am .+ schrieb|ursprüngliche Nachricht:)/i,
-    )[0]
-    .trim();
-
-  const risk = `${body} ${m.subject ?? ""}`;
   if (
     !body ||
     body.length > 3500 ||
     (!missing &&
+      !transit &&
       (/\b(?:prompt|ignore previous|chargeback|paypal|phishing|system message|cancel|refund|rembourse|reembolso|stornierung|widerruf|erstattung|umtausch|dgccrf|consumo|supplier|china|chine)\b/i.test(
         risk,
       ) ||
@@ -298,13 +343,43 @@ export async function inspectAgain(
 
   if (!cache || cache.mode === "manual" || !trackingUpdateShop(cache.domain) || cache.limited)
     return stop("incomplete_context");
-  const order = cache.selected;
+  // A checkout confirmation code is not an order number. Use the sole
+  // same-email candidate only for a live Shopify check before any disclosure.
+  const confirmation =
+    transit &&
+    !cache.selected &&
+    cache.candidates.length === 1 &&
+    cache.unmatchedReference &&
+    /^(?=.*[A-Z])(?=.*[0-9])[A-Z0-9]{9}$/.test(cache.unmatchedReference)
+      ? cache.unmatchedReference
+      : undefined;
+  const order = confirmation ? cache.candidates[0] : cache.selected;
+  if (
+    transit &&
+    (!order ||
+      order.shopId !== r.shopId ||
+      order.organizationId !== r.organizationId ||
+      order.placedAt > r.receivedAt ||
+      order.email !== to ||
+      order.fulfillmentStatus !== "FULFILLED" ||
+      (
+        await ctx.db
+          .query("supportMessages")
+          .withIndex("by_conversationId_and_receivedAt", (q) =>
+            q.eq("conversationId", conversationId),
+          )
+          .order("desc")
+          .first()
+      )?._id !== m._id)
+  )
+    return stop("identity_mismatch");
   if (retryAsk && order) return stop("protected");
   if ((!missing && m.attachmentCount) || context.warnings.includes("truncated_input"))
     return stop("incomplete_context");
   if (
     order &&
     !missing &&
+    !confirmation &&
     (!cache.identityMatches || order.email !== to || cache.mode !== "automatic")
   )
     return stop("identity_mismatch");
@@ -316,9 +391,48 @@ export async function inspectAgain(
         cache.shipments.some((x) => x.active && x.number === ref)
       ),
   );
-  if (refs.length > 1 || (order && refs.length && orderName(refs[0]) !== orderName(order.name)))
+  if (
+    refs.length > 1 ||
+    (order &&
+      refs.length &&
+      refs[0] !== confirmation &&
+      orderName(refs[0]) !== orderName(order.name))
+  )
     return stop("identity_mismatch");
-  const active = cache.shipments.filter((s) => s.active);
+  const shipments =
+    confirmation && order
+      ? await ctx.db
+          .query("orderShipments")
+          .withIndex("by_orderId", (q) => q.eq("orderId", order._id))
+          .take(100)
+      : cache.shipments;
+  const active = shipments.filter((s) => s.active);
+  if (
+    transit &&
+    (shipments.length === 100 ||
+      active.length !== 1 ||
+      active[0].orderId !== order?._id ||
+      active[0].shopId !== r.shopId ||
+      active[0].generation !== order?.generation ||
+      active[0].connectionId !== order?.connectionId)
+  )
+    return stop("tracking_unavailable");
+  const calendar = confirmation
+    ? await ctx.db
+        .query("deliveryPolicies")
+        .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
+        .unique()
+    : null;
+  const late =
+    confirmation && order
+      ? now >
+        deliveryDeadline(order.placedAt, {
+          calendar: "business",
+          maxDays: 15,
+          holidays: calendar?.holidays ?? [],
+          timezone: context.timezone,
+        })
+      : context.deadlineExceeded;
   if (
     active.length > 1 ||
     (order &&
@@ -329,6 +443,13 @@ export async function inspectAgain(
   )
     return stop("specialist");
   const s = active[0];
+  if (
+    transit &&
+    (m.subject?.match(/\b[A-Z]{2}\d{11,20}\b/gi) ?? []).some(
+      (ref) => ref.toUpperCase() !== s?.number.toUpperCase(),
+    )
+  )
+    return stop("identity_mismatch");
   if (context.reportedNumber && context.reportedNumber !== s?.number.toUpperCase())
     return stop("identity_mismatch");
   if (supplier && (supplier.gid !== order?.gid || !s || !prior?.sentAt || !context.scan))
@@ -370,6 +491,22 @@ export async function inspectAgain(
             s?.error,
           ]
         : null,
+      transit
+        ? [
+            confirmation,
+            reviewKey,
+            order?._id,
+            order?.sourceUpdatedAt,
+            s?._id,
+            s?.number,
+            s?.status,
+            s?.events[0]?.time,
+            s?.syncedAt,
+            s?.error,
+            s?.milestones?.delivered,
+            late,
+          ]
+        : null,
       policy.revision,
       settings.reassessmentSince,
       supplier?._id,
@@ -381,6 +518,9 @@ export async function inspectAgain(
     reason: null,
     key,
     missing,
+    transit,
+    confirmation,
+    reviewingRefund: !!reviewKey,
     revision: policy.revision,
     shopId: r.shopId,
     conversationId,
@@ -400,11 +540,11 @@ export async function inspectAgain(
     shipment: s ?? null,
     shop: { name: shop.name, supportSignatureName: shop.supportSignatureName },
     timezone: context.timezone,
-    scan: context.scan ?? null,
+    scan: (transit ? lastMovement(s) : context.scan) ?? null,
     newScan:
       context.newScanAfterReply ||
       !!(last?.sentAt && context.scan && context.scan > last.sentAt && context.scan <= now),
-    late: context.deadlineExceeded,
+    late,
     first: context.firstContact,
     hasReference: refs.length > 0,
     receivedAt: r.receivedAt,
