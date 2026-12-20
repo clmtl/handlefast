@@ -10,6 +10,7 @@ import {
 import { effectiveReplyPolicy, validMessageId } from "./lib/automaticReplyPolicy";
 import { normalizeOrder, ORDER_FIELDS, ORDER_QUERY, shopifyGraphql } from "./lib/commerceProviders";
 import type { FlowResult } from "./lib/flowLogistics";
+import type { IncidentStep } from "./lib/incidentModel";
 import { foundReply, missingLanguage, movingParcel } from "./lib/missingEmail";
 import { type Checked, inspectAgain, retryWindow } from "./lib/reassessment";
 import { compose, planAgain, planTransit, supplierUpdate } from "./lib/reassessmentCopy";
@@ -17,10 +18,16 @@ import { dispatchChaser, holdRelated } from "./lib/relatedRequest";
 import { savLanguage } from "./lib/savCopy";
 import { containsPrivateOrderLink, hasDirectTrackingLink } from "./lib/savDelivery";
 import { requiresSavApproval } from "./lib/savGate";
+import { flowFingerprint } from "./lib/savIncidents";
 import { AUTO_REPLY_DELAY, PROCESS_VERSION } from "./lib/savProcess";
 import { fetchReturnQuote } from "./lib/savReturnOrder";
 import { trackingUpdateShop } from "./lib/storefrontTrackingShops";
-import { compatibleTransit, transitReply, transitScan } from "./lib/transitUpdate";
+import {
+  compatibleTransit,
+  pickupInquiryReply,
+  transitReply,
+  transitScan,
+} from "./lib/transitUpdate";
 import { accessToken } from "./shopifySync";
 import { requestParcel } from "./storefrontTracking";
 
@@ -67,6 +74,7 @@ type Verdict = {
   confidence?: number;
   language?: string;
   intent?: string;
+  pickupFingerprint?: string;
 };
 async function decide(ctx: ActionCtx, s: Checked): Promise<Verdict> {
   const hold = (reason: string) => ({ reason });
@@ -178,7 +186,7 @@ async function decide(ctx: ActionCtx, s: Checked): Promise<Verdict> {
       if (!s.inquiry && f.ticket) return hold("supplier_wait");
       if (
         !p.degraded &&
-        !p.confirmLocally &&
+        // A refresh is read-only. Local confirmation is still required before sending.
         p.lastScan &&
         p.lastScan <= Date.now() &&
         p.lastScan > Math.max(s.scan ?? 0, parcel.syncedAt ?? 0) &&
@@ -256,6 +264,44 @@ async function decide(ctx: ActionCtx, s: Checked): Promise<Verdict> {
           language: "de",
           confidence: s.confidence,
           text,
+        };
+      }
+      if (
+        s.labelInquiryEnabled &&
+        parcel.status === "InfoReceived" &&
+        parcel.registered &&
+        !parcel.error &&
+        parcel.syncedAt &&
+        parcel.syncedAt <= Date.now() &&
+        Date.now() - parcel.syncedAt < 12 * 3600000 &&
+        !parcel.milestones?.delivered &&
+        p.status === "InfoReceived" &&
+        !p.degraded &&
+        p.lastScan &&
+        p.lastScan === s.scan &&
+        p.lastScan >= o.placedAt &&
+        p.lastScan <= Date.now() &&
+        !f.ticket
+      ) {
+        const plan = await planTransit(key, s);
+        if (plan.reason !== null) return hold(plan.reason);
+        if (plan.kind !== "request" || !compatibleTransit(plan.kind, s.category, s.body))
+          return hold("transit_intent");
+        const text = pickupInquiryReply(plan.language, s.shop, s.domain, parcel.number);
+        if (
+          !text ||
+          hasDirectTrackingLink(text) ||
+          containsPrivateOrderLink(text) ||
+          Date.now() - f.checkedAt > minute
+        )
+          return hold("review_required");
+        return {
+          reason: "ready",
+          intent: "pickup_inquiry",
+          language: plan.language,
+          confidence: plan.confidence,
+          text,
+          pickupFingerprint: flowFingerprint(f),
         };
       }
       if (s.transit) {
@@ -372,6 +418,7 @@ const verdict = v.object({
   confidence: v.optional(v.number()),
   language: v.optional(v.string()),
   intent: v.optional(v.string()),
+  pickupFingerprint: v.optional(v.string()),
 });
 export const finish = internalMutation({
   args: { ...arg, key: v.optional(v.string()), result: verdict, started: v.number() },
@@ -443,13 +490,45 @@ export const finish = internalMutation({
       !language ||
       !confidence ||
       !intent ||
-      current.transit !== ["transit_update", "transit_request"].includes(intent) ||
+      current.transit !==
+        ["transit_update", "transit_request", "pickup_inquiry"].includes(intent) ||
       (current.reviewingRefund && intent !== "transit_request") ||
       (await holdRelated(ctx, r))
     )
       return "changed";
     const { conversationId, revision, messageId, from, to, prior } = current;
+    let incident: IncidentStep | undefined;
+    if (intent === "pickup_inquiry") {
+      const o = current.order,
+        p = current.shipment;
+      if (
+        !current.labelInquiryEnabled ||
+        !result.pickupFingerprint ||
+        !o ||
+        !p ||
+        p.status !== "InfoReceived" ||
+        !current.scan ||
+        !p.registered ||
+        p.error ||
+        current.scan < o.placedAt ||
+        current.scan > now ||
+        p.milestones?.delivered ||
+        !p.syncedAt ||
+        p.syncedAt > now ||
+        now - p.syncedAt >= 12 * 3600000
+      )
+        return "changed";
+      incident = {
+        input: { domain: current.domain, shopId: current.shopId, gid: o.gid, name: o.name },
+        number: p.number,
+        status: p.status,
+        lastScan: current.scan,
+        reason: 8 as const,
+        fingerprint: result.pickupFingerprint,
+      };
+    }
     const reply = await ctx.db.insert("automaticReplies", {
+      incident,
       shopId: r.shopId,
       receiptId: id,
       conversationId,

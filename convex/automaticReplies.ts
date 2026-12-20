@@ -1670,6 +1670,11 @@ export const claimSend = internalMutation({
         Date.now() - row.reassessment.checkedAt > 60000 ||
         current.reason !== null ||
         current.key !== row.reassessment.fingerprint ||
+        (row.plan?.intent === "followup_pickup_inquiry" &&
+          (!current.labelInquiryEnabled ||
+            !row.incident?.verifiedAt ||
+            row.incident.reason !== 8 ||
+            Date.now() - row.incident.verifiedAt > 60000)) ||
         current.prior !== row.reassessment.prior ||
         current.revision !== row.revision ||
         current.from !== row.payload.from ||
@@ -1809,7 +1814,9 @@ export const sent = internalMutation({
       await ctx.db.patch(row.gmailConnectionId, { sendProblem: undefined });
     const transitReview =
       row.change?.kind === "shippedCancel" ||
-      (row.reassessment && row.plan?.intent === "followup_transit_request");
+      (row.reassessment &&
+        (row.plan?.intent === "followup_transit_request" ||
+          row.plan?.intent === "followup_pickup_inquiry"));
     const inquiry = Boolean(
       transitReview ||
         row.claim?.wait ||
@@ -2403,9 +2410,59 @@ export const reserveIncident = internalMutation({
       return null;
     const receipt = await ctx.db.get(row.receiptId);
     if (!receipt) return null;
-    const info = step.reviewedAt
-      ? await reviewedInquiry(ctx, receipt, step.reviewedAt, row.revision)
-      : await inspect(ctx, receipt, row.revision);
+    const refreshed = row.reassessment ? await inspectAgain(ctx, receipt._id, id) : null;
+    if (
+      row.reassessment &&
+      (!refreshed ||
+        refreshed.reason !== null ||
+        !refreshed.labelInquiryEnabled ||
+        refreshed.revision !== row.revision ||
+        refreshed.key !== row.reassessment.fingerprint ||
+        row.plan?.intent !== "followup_pickup_inquiry" ||
+        row.attempts ||
+        now - row.reassessment.checkedAt > 60000 ||
+        step.reason !== 8 ||
+        step.urgent ||
+        step.reviewedAt ||
+        step.deadline ||
+        step.input.name !== refreshed.order?.name ||
+        step.number !== refreshed.shipment?.number ||
+        step.status !== "InfoReceived" ||
+        refreshed.shipment?.status !== step.status ||
+        refreshed.scan !== step.lastScan ||
+        !flow ||
+        flow.stage !== "Shipped" ||
+        flow.parcels.length !== 1 ||
+        flow.parcels[0].degraded ||
+        flow.parcels[0].number !== step.number ||
+        flow.parcels[0].lastScan !== step.lastScan ||
+        flow.parcels[0].status !== step.status)
+    ) {
+      await stop(ctx, row, "incident_changed");
+      return null;
+    }
+    const info =
+      refreshed?.reason === null
+        ? {
+            blocked: null,
+            incident: true,
+            deadline: false,
+            trusted: false,
+            sender: refreshed.to,
+            from: refreshed.from,
+            message: { conversationId: refreshed.conversationId },
+            context: {
+              contextKey: refreshed.key,
+              cached: {
+                selected: refreshed.order,
+                domain: refreshed.domain,
+                shipments: refreshed.shipment ? [refreshed.shipment] : [],
+              },
+            },
+          }
+        : step.reviewedAt
+          ? await reviewedInquiry(ctx, receipt, step.reviewedAt, row.revision)
+          : await inspect(ctx, receipt, row.revision);
     if (
       info.blocked !== null ||
       !(info.incident || (info.deadline && step.deadline)) ||

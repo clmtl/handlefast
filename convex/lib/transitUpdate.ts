@@ -159,3 +159,30 @@ export function transitReply(
     .filter(Boolean)
     .join("\n\n");
 }
+
+const pendingPickup: Record<SavLanguage, string> = {
+  fr: "Nous avons enregistré votre demande d’annulation à la date de votre message. L’expédition a été annoncée, mais la prise en charge du colis reste à confirmer. Nous avons demandé une vérification à notre équipe logistique. Nous vous indiquerons la suite sans que vous ayez à renouveler votre demande.",
+  de: "Wir haben Ihren Widerruf mit Eingang Ihrer Nachricht erfasst. Der Versand wurde angekündigt. Wir haben unser Logistikteam gebeten zu prüfen, ob das Paket bereits an den Paketdienst übergeben wurde. Wir melden uns mit den nächsten Schritten. Sie müssen Ihren Widerruf nicht erneut erklären.",
+  es: "Hemos registrado tu solicitud de cancelación con la fecha de tu mensaje. El envío se ha anunciado y hemos pedido a nuestro equipo de logística que compruebe si el transportista ya ha recogido el paquete. Te indicaremos los próximos pasos sin que tengas que repetir tu solicitud.",
+  en: "We recorded your cancellation request when your message arrived. A shipping label was created and we’ve asked our logistics team to check whether the carrier has collected your parcel. We’ll let you know the next steps. You don’t need to repeat your request.",
+  it: "Abbiamo registrato la richiesta di annullamento alla data del messaggio. La spedizione è stata annunciata e abbiamo chiesto al nostro team logistico di verificare se il corriere ha ritirato il pacco. Ti informeremo sui prossimi passi senza che sia necessario ripetere la richiesta.",
+  nl: "We hebben uw annuleringsverzoek op de datum van uw bericht geregistreerd. De zending is aangemeld en we hebben ons logistieke team gevraagd of de vervoerder het pakket al heeft opgehaald. We laten u weten wat de volgende stappen zijn. U hoeft uw verzoek niet te herhalen.",
+  pt: "Registámos o pedido de cancelamento na data da sua mensagem. O envio foi anunciado e pedimos à nossa equipa de logística que verifique se a transportadora já recolheu a encomenda. Indicaremos os próximos passos sem que tenha de repetir o pedido.",
+};
+export function pickupInquiryReply(
+  l: SavLanguage,
+  shop: Parameters<typeof serviceSignature>[0],
+  domain: string,
+  number: string,
+) {
+  const link = shipmentTrackingUrl(domain, number);
+  const c = copy[l];
+  return link
+    ? [
+        c.hello + ",",
+        pendingPickup[l],
+        c.track + "\n" + link,
+        c.bye + "\n" + serviceSignature(shop, l),
+      ].join("\n\n")
+    : null;
+}
