@@ -10,6 +10,7 @@ import { humanReviewContext } from "./humanReviewContext";
 import { readableText } from "./mailSignals";
 import { manualReplyTarget } from "./manualReply";
 import { missingContact } from "./missingEmail";
+import { ambiguousCancellation, openQuestion } from "./savClarifications";
 import { containsPrivateOrderLink, hasDirectTrackingLink } from "./savDelivery";
 import { requiresSavApproval } from "./savGate";
 import { incidentRisk, lastMovement } from "./savIncidents";
@@ -62,6 +63,7 @@ export function hardStop(r: Doc<"emailReceipts">) {
       "order_status",
       "order_confirmation",
       "presales",
+      "other",
       "return_exchange",
     ].includes(c.category)
   )
@@ -291,13 +293,47 @@ export async function inspectAgain(
     /\p{Script=Greek}/u.test(body)
   )
     return stop("classification_review");
+  const canClarify =
+    !prior &&
+    !previous.length &&
+    !missing &&
+    context.firstContact &&
+    !thread.some((x) => x.status === "sent") &&
+    !m.attachmentCount &&
+    m.gmailThreadId &&
+    !context.warnings.includes("truncated_input") &&
+    r.automationBlock !== "human_takeover" &&
+    (r.classification?.confidence ?? 0) >= 0.95 &&
+    !emailOrderReferences(m).length;
+  const question =
+    cat === "other" &&
+    canClarify &&
+    form === to &&
+    m.text &&
+    openQuestion(readableText(m.text), to);
+  if (cat === "other" && !question) return stop("classification_review");
+  const cancelNumber =
+    cat === "cancellation" &&
+    canClarify &&
+    !form &&
+    !cache?.selected &&
+    !cache?.unmatchedReference &&
+    (cache?.candidates.length ?? 0) > 1 &&
+    ambiguousCancellation(m.subject ?? "", readableText(emailBodyText(m.text, m.html)));
+  const clarification = question
+    ? ("question" as const)
+    : cancelNumber
+      ? ("cancel_number" as const)
+      : null;
   const financial = cat === "refund" || cat === "cancellation";
   if (
     financial &&
     thread.some(
       (x) =>
         x.status === "sent" &&
-        (x.plan?.intent === "followup_transit_request" || x.change?.kind === "shippedCancel"),
+        (x.plan?.intent === "followup_transit_request" ||
+          x.plan?.intent === "followup_pickup_inquiry" ||
+          x.change?.kind === "shippedCancel"),
     )
   )
     return stop("specialist");
@@ -305,13 +341,14 @@ export async function inspectAgain(
     !prior &&
     !missing &&
     !retryAsk &&
+    !clarification &&
     !form &&
     m.text &&
     r.automationBlock !== "human_takeover" &&
     (r.classification?.confidence ?? 0) >= 0.8 &&
     transitCandidate(cat, body, m.subject ?? "", !!context.deadlineExceeded)
   );
-  if (financial && !transit) return stop("sensitive_request");
+  if (financial && !transit && !cancelNumber) return stop("sensitive_request");
   let reviewKey: unknown;
   for (const table of [
     "refundCases",
@@ -362,6 +399,7 @@ export async function inspectAgain(
     !body ||
     body.length > 3500 ||
     (!missing &&
+      !clarification &&
       !transit &&
       (/\b(?:prompt|ignore previous|chargeback|paypal|phishing|system message|cancel|refund|rembourse|reembolso|stornierung|widerruf|erstattung|umtausch|dgccrf|consumo|supplier|china|chine)\b/i.test(
         risk,
@@ -483,7 +521,11 @@ export async function inspectAgain(
     return stop("identity_mismatch");
   if (supplier && (supplier.gid !== order?.gid || !s || !prior?.sentAt || !context.scan))
     return stop("supplier_wait");
-  if (!order && (cache.candidates.length || !context.firstContact || cat === "return_exchange"))
+  if (
+    !order &&
+    !clarification &&
+    (cache.candidates.length || !context.firstContact || cat === "return_exchange")
+  )
     return stop("identity_mismatch");
   const last = thread.find((x) => x.status === "sent" && x.payload?.to[0] === to);
   if (
@@ -535,6 +577,7 @@ export async function inspectAgain(
       body,
       to,
       target.from,
+      clarification,
       { ...JSON.parse(context.contextKey), reason: undefined },
       r.humanReview?.updatedAt,
       missing
@@ -580,6 +623,7 @@ export async function inspectAgain(
   );
   return {
     reason: null,
+    clarification,
     key,
     missing,
     transit,
