@@ -5121,3 +5121,34 @@ test.each([
     expect((await f.t.run((ctx) => ctx.db.get(id)))?.reminders).toBe(1);
   }
 });
+
+test("schedule only the exact reviewed payment once and never initiate a new payment", async () => {
+  const f = await followUpFixture();
+  const { orderId } = await seedOrder(f);
+  const a = {
+    receiptId: f.receiptId,
+    text: "Remboursement lancé de 16,30 €.",
+    subject: "Votre commande",
+    language: "fr" as const,
+  };
+  const run = internal.automaticReplies.reviewedFollowup;
+  const p = await f.t.mutation(run, a);
+  const x = await f.t.mutation(run, { ...a, confirm: p.fingerprint });
+  const h = (await receipt(f))?.humanReview;
+  if (!x.id || !h) throw Error();
+  const reply = x.id;
+  await f.t.run(async (ctx) => {
+    await ctx.db.patch(reply, {
+      status: "sent",
+      providerId: "test",
+      sendProvider: "gmail",
+      sentAt: Date.now(),
+    });
+    await ctx.db.patch(f.receiptId, { humanReview: { ...h, status: "waiting_customer" } });
+  });
+  const args = { id: orderId, receiptId: f.receiptId, reply, cents: 1630 };
+  const schedule = internal.refundChecks.followReviewed;
+  expect(await f.t.mutation(schedule, { ...args, cents: 630 })).toBe(false);
+  expect(await f.t.mutation(schedule, args)).toBe(true);
+  expect(await f.t.mutation(schedule, args)).toBe(false);
+});

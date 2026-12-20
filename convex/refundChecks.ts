@@ -265,3 +265,139 @@ export const annotate = internalMutation({
     await ctx.db.patch(c._id, { note, checkedAt: Date.now(), updatedAt: Date.now() });
   },
 });
+
+// Preserve outstanding commitments when a reviewed conversation leaves the
+// operator's screen. No outgoing email or payment is issued by these checks.
+import { flagInquiry } from "./automaticReplies";
+import { recordTicketActivity, systemActor } from "./lib/ticketActivity";
+
+const commitment = { ...checkIds, reply: v.id("automaticReplies"), cents: v.optional(v.number()) };
+export const followReviewed = internalMutation({
+  args: commitment,
+  returns: v.boolean(),
+  handler: async (ctx, a) => {
+    const row = await ctx.db.get(a.reply),
+      r = await ctx.db.get(a.receiptId),
+      o = await ctx.db.get(a.id);
+    if (
+      !row?.reassessment?.reviewed ||
+      row.receiptId !== a.receiptId ||
+      row.status !== "sent" ||
+      !row.sentAt ||
+      !row.providerId ||
+      row.sendProvider !== "gmail" ||
+      !o ||
+      !r ||
+      o.shopId !== row.shopId ||
+      o.shopId !== r.shopId ||
+      o.organizationId !== r.organizationId ||
+      !r.ticketVisible ||
+      r.humanReview?.status !== "waiting_customer" ||
+      r.humanReview.updatedBy ||
+      r.humanReview.job ||
+      r.humanReview.editedDraft !== undefined ||
+      r.expiresAt <= Date.now() ||
+      (await ctx.db.get(row.conversationId))?.ticketReceiptId !== r._id
+    )
+      return false;
+    if (row.commitmentScheduled && (a.cents !== undefined || Date.now() < row.sentAt + 86400000))
+      return false;
+    if (a.cents !== undefined) {
+      if (
+        !Number.isSafeInteger(a.cents) ||
+        a.cents <= 0 ||
+        (o.email && row.payload?.to[0] !== o.email.toLowerCase()) ||
+        row.payload?.text.match(/\d+,\d{2} €/u)?.[0] !==
+          `${(a.cents / 100).toFixed(2).replace(".", ",")} €`
+      )
+        return false;
+      await ctx.scheduler.runAfter(0, internal.refundChecks.observeReviewed, {
+        ...a,
+        cents: a.cents,
+      });
+    } else {
+      if (
+        r.classification?.category !== "return_exchange" ||
+        !row.payload?.text.includes("20 %") ||
+        !o.email ||
+        row.payload.to[0] !== o.email.toLowerCase()
+      )
+        return false;
+      if (Date.now() < row.sentAt + 86400000)
+        await ctx.scheduler.runAt(row.sentAt + 86400000, internal.refundChecks.followReviewed, a);
+      else
+        await flagInquiry(
+          ctx,
+          r,
+          "Retour enregistré. Les instructions promises restent à confirmer après 24 h.",
+          "Vérifier les conditions au jour de la commande et transmettre les instructions au client si elles sont toujours dues.",
+        );
+    }
+    await ctx.db.patch(row._id, { commitmentScheduled: true });
+    return true;
+  },
+});
+export const observeReviewed = internalAction({
+  args: { ...commitment, cents: v.number() },
+  returns: v.null(),
+  handler: async (ctx, a): Promise<null> => {
+    const result: Record<string, unknown> | null = await ctx
+      .runAction(internal.refundChecks.checkedOrder, {
+        id: a.id,
+        receiptId: a.receiptId,
+        recordVerifiedCents: a.cents,
+      })
+      .catch(() => null);
+    if (result?.state === "stale") return null;
+    const tx = z
+      .array(z.tuple([z.string(), z.string(), z.string().nullable(), z.number()]))
+      .safeParse(result?.transactions);
+    const refunds = tx.success ? tx.data.filter((t) => t[0] === "REFUND") : [];
+    const known =
+      result?.originalMethod === true &&
+      (result.matches === true || result.emailEmpty === true) &&
+      result.refundCount === 1 &&
+      refunds.length === 1 &&
+      refunds[0][3] === a.cents &&
+      refunds[0][2] === "shopify_payments";
+    const status = known ? refunds[0][1] : "UNKNOWN";
+    await ctx.runMutation(internal.refundChecks.recordObservation, { ...a, status });
+    return null;
+  },
+});
+export const recordObservation = internalMutation({
+  args: { ...commitment, cents: v.number(), status: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { status, ...a }) => {
+    const r = await ctx.db.get(a.receiptId),
+      reply = await ctx.db.get(a.reply);
+    if (
+      !r?.ticketVisible ||
+      r.humanReview?.status !== "waiting_customer" ||
+      r.humanReview.updatedBy ||
+      r.expiresAt <= Date.now() ||
+      reply?.receiptId !== r._id ||
+      reply.status !== "sent" ||
+      !reply.sentAt
+    )
+      return null;
+    if (status === "PENDING" || (status === "UNKNOWN" && Date.now() - reply.sentAt < 86400000)) {
+      await ctx.scheduler.runAfter(6 * 3600000, internal.refundChecks.observeReviewed, a);
+    } else if (status === "SUCCESS")
+      await recordTicketActivity(
+        ctx,
+        r,
+        "status_changed",
+        systemActor,
+        "Remboursement confirmé par Shopify Payments. Ne pas renouveler.",
+      );
+    else
+      await flagInquiry(
+        ctx,
+        r,
+        "Vérifier le remboursement déjà lancé dans Shopify.",
+        "Le prestataire ne confirme plus la transaction attendue. Ne pas rembourser une seconde fois.",
+      );
+    return null;
+  },
+});
