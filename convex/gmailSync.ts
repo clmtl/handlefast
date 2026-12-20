@@ -239,6 +239,72 @@ export const checkRelay = internalAction({
           : (await restoreInbox(access, relay.id))
             ? "restored"
             : "failed";
+    if (
+      restore &&
+      raw.threadId &&
+      Number(raw.internalDate) > 0 &&
+      Number(raw.internalDate) <= Date.now()
+    ) {
+      const bytes = Buffer.from(raw.raw, "base64url");
+      if (bytes.length <= MAX_EMAIL_BYTES) {
+        const storageId = await ctx.storage.store(
+          new Blob([new Uint8Array(bytes)], { type: RAW_EMAIL_CONTENT_TYPE }),
+        );
+        await ctx.runMutation(internal.gmailConnections.storeMessage, {
+          relay: receiptId,
+          id: g._id,
+          messageId: relay.id,
+          threadId: raw.threadId,
+          receivedAt: Number(raw.internalDate),
+          sent: false,
+          storageId,
+        });
+      }
+    }
     return { state, body: proof.body };
+  },
+});
+
+// Inspect only the Gmail thread linked to a visible ticket. Never infer
+// consent to reply from this read or present a suggested reply as sent.
+export const auditThread = internalAction({
+  args: { receiptId: v.id("emailReceipts") },
+  handler: async (ctx, { receiptId }): Promise<unknown> => {
+    const s = await ctx.runQuery(internal.gmailConnections.auditSource, { receiptId });
+    if (!s) return null;
+    const row = await ctx.runQuery(internal.gmailConnections.credentials, { id: s.id });
+    if (!row) return null;
+    const { access } = await mailboxGrant(row);
+    const thread = await gmailGet<{
+      messages: {
+        id: string;
+        internalDate: string;
+        labelIds?: string[];
+        snippet?: string;
+        payload?: { headers?: { name: string; value: string }[] };
+      }[];
+    }>(
+      access,
+      "threads/" +
+        encodeURIComponent(s.threadId) +
+        "?format=full&fields=messages(id,internalDate,labelIds,snippet,payload(headers))",
+    );
+    return thread.messages.slice(-12).map((m) => {
+      const field = (k: string) =>
+        m.payload?.headers?.find((h) => h.name.toLowerCase() === k)?.value.trim();
+      const sent = !!m.labelIds?.includes("SENT");
+      return {
+        id: m.id,
+        delta: Number(m.internalDate) - s.at,
+        sent,
+        parent: field("message-id") === s.parent,
+        customer:
+          field(sent ? "to" : "from")
+            ?.toLowerCase()
+            .includes(s.customer) ?? false,
+        draft: m.labelIds?.includes("DRAFT") ?? false,
+        snippet: m.snippet?.slice(0, 200),
+      };
+    });
   },
 });
