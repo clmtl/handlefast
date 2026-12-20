@@ -94,3 +94,57 @@ test("supplier acknowledgment must be an exact, supported response", () => {
   expect(supplierUpdate(s, `${note} other instruction`)).toBeNull();
   expect(supplierUpdate({ ...s, prior: undefined }, note)).toBeNull();
 });
+
+import type { FlowResult } from "./lib/flowLogistics";
+import { foundReply, missingPurchase, movingParcel } from "./lib/missingEmail";
+
+test("no contact details: require an exact date and price without an independent refund instruction", () => {
+  const o = { placedAt: Date.parse("2026-03-08T23:30:00Z"), total: "35.49", currency: "EUR" };
+  const text =
+    "Commande introuvable. Achat le 09/03/2026 de 35,49 euros. Merci de me rembourser puisque la commande est introuvable.";
+  expect(missingPurchase(text, o)).toBe(true);
+  for (const value of [
+    text + " Je veux quand même annuler.",
+    text + " et me rembourser.",
+    text + " Débit le 10/03/2026.",
+    text + " 20€",
+    text.replace("35,49", "35,48"),
+    text.replace("09/", "08/"),
+    text + " Je vais déposer plainte.",
+  ])
+    expect(missingPurchase(value, o)).toBe(false);
+});
+test("no contact details: require a recent physical scan and a storefront URL", () => {
+  const now = Date.now();
+  const p = {
+    number: "YT1234567891234567",
+    status: "InTransit",
+    lastScan: now - 60000,
+    degraded: false,
+    carrier: "test",
+    localCarrier: "",
+    localNumber: "",
+  };
+  const f: FlowResult = {
+    stage: "Shipped",
+    ticket: null,
+    ticketUnavailable: false,
+    trackingUnavailable: false,
+    checkedAt: now,
+    parcels: [p],
+  };
+  const check = (data: FlowResult) => movingParcel(data, now - 7 * 86400000, p.number, now);
+  expect(check(f)).toBe(true);
+  for (const alt of [
+    { status: "InfoReceived" },
+    { degraded: true },
+    { number: "other" },
+    { lastScan: now - 4 * 86400000 },
+    { confirmLocally: true },
+    { status: "Delivered" },
+  ])
+    expect(check({ ...f, parcels: [{ ...p, ...alt }] })).toBe(false);
+  expect(foundReply("8vvazz-uj.myshopify.com", p.number, { name: "Test" })).toContain(
+    "https://la-combi-bebe.fr/pages/suivi-colis?nums=" + p.number,
+  );
+});

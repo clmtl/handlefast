@@ -4398,3 +4398,111 @@ test.each([
   else expect(sent?.gmail).toMatchObject({ strictThread: true });
   expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: created._id })).toBeNull();
 });
+
+test.each([
+  "fresh",
+  "reviewed",
+  "changed",
+  "wrongName",
+  "wrongAmount",
+  "otherEmail",
+  "unconditional",
+  "unsigned",
+  "duplicate",
+])("missing email confirmation after dispatch: %s", async (kind) => {
+  const f = await followUpFixture();
+  const id = f.receiptId;
+  const a = await requireRow(f);
+  const { orderId, shipmentId } = await seedOrder(f);
+  const now = Date.now();
+  const date = new Intl.DateTimeFormat("fr-FR", { timeZone: "Europe/Paris" })
+    .format(now - day)
+    .replaceAll("/", " ");
+  const reviewed = kind === "reviewed";
+  await f.t.run(async (ctx) => {
+    const s = await ctx.db.query("shopSettings").unique(),
+      m = await ctx.db.query("supportMessages").first();
+    if (!s || !m) throw Error();
+    await ctx.db.delete(a._id);
+    await ctx.db.patch(s._id, {
+      identificationActivatedAt: now - day,
+      claimsActivatedAt: now - day,
+      refundsActivatedAt: now - day,
+      productsActivatedAt: now - day,
+      reassessmentSince: now - day,
+      autoReplyActivatedAt: reviewed ? now : now - day,
+      autoReplyRevision: 1,
+    });
+    await ctx.db.patch(id, {
+      classification: { ...classification, category: "order_confirmation", version: 2 },
+      autoReplyEligibility: { eligible: true, revision: reviewed ? 0 : 1 },
+    });
+    await ctx.db.patch(orderId, {
+      email: kind === "otherEmail" ? "other@example.org" : undefined,
+      recipientName: "alice martin",
+      total: kind === "wrongAmount" ? "25.40" : "25.49",
+    });
+    if (kind === "duplicate") {
+      const order = await ctx.db.get(orderId);
+      if (!order) throw Error();
+      const { _creationTime, _id, ...fields } = order;
+      await ctx.db.insert("shopifyOrders", { ...fields, gid: "gid://shopify/Order/2" });
+    }
+    await ctx.db.patch(shipmentId, { status: "Unavailable" });
+    await ctx.db.patch(m._id, {
+      from: { ...m.from, name: kind === "wrongName" ? "Alice Bernard" : "Alice Martin" },
+      headers: kind === "unsigned" ? [] : m.headers,
+      attachmentCount: 1,
+      subject: "Commande introuvable",
+      text: undefined,
+      html:
+        "<p>J’ai effectué une commande le " +
+        date +
+        " d’un montant de 25 € 49. Je n’ai reçu aucun mail de confirmation. Paiement ci-joint.</p>Merci de me rembourser " +
+        (kind === "unconditional"
+          ? "immédiatement."
+          : "puisque la commande est introuvable. Merci pour votre retour."),
+    });
+    if (!reviewed) {
+      await routeSupportReply(ctx, id);
+      const review = (await ctx.db.get(id))?.humanReview;
+      if (["fresh", "changed"].includes(kind)) {
+        expect(await ctx.db.query("orderInquiries").first()).toBeNull();
+        expect(review?.job).toBeDefined();
+      }
+      // The scheduled draft has finished before the 15-minute sweep.
+      if (review) await ctx.db.patch(id, { humanReview: { ...review, job: undefined } });
+    }
+  });
+  if (reviewed)
+    expect((await f.t.query(internal.reassessment.source, { id })).reason).toBe("policy_changed");
+  const args = { id, reviewedMissingOrder: reviewed ? orderId : undefined };
+  const x = await f.t.query(internal.reassessment.source, args);
+  if (!["fresh", "reviewed", "changed"].includes(kind)) {
+    expect(x.reason).not.toBeNull();
+    return;
+  }
+  expect(x.reason).toBeNull();
+  if (x.reason !== null) throw Error(x.reason);
+  expect(x.missing).toBe(true);
+  expect(
+    await f.t.mutation(internal.reassessment.finish, {
+      ...args,
+      key: x.key,
+      started: now,
+      result: {
+        reason: "ready",
+        intent: "missing_contact_shipped",
+        confidence: 1,
+        language: "fr",
+        text: "Votre commande est expédiée.",
+      },
+    }),
+  ).toBe("queued");
+  const row = await requireRow(f);
+  if (kind === "changed")
+    await f.t.run((ctx) => ctx.db.patch(orderId, { email: "other@example.org" }));
+  const sent = await f.t.mutation(internal.automaticReplies.claimSend, { id: row._id });
+  if (kind === "changed") expect(sent).toBeNull();
+  else expect(sent?.gmail).toMatchObject({ strictThread: true });
+});

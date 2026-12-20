@@ -7,6 +7,7 @@ import { AUTO_REPLY_WINDOW } from "./automaticReplyPolicy";
 import { emailOrderReferences } from "./commerceModel";
 import { currentClassification } from "./emailReceiptValidators";
 import { highRisk } from "./identificationPolicy";
+import { missingContact } from "./missingEmail";
 import { policy, refundContext } from "./refundDesk";
 import { PROCESS_VERSION } from "./savProcess";
 import { shopifyContactAddress } from "./shopifyContact";
@@ -70,6 +71,27 @@ export async function registerInquiry(ctx: MutationCtx, r: Doc<"emailReceipts">)
     .unique();
   if (!conn) return false;
   const cache = await cachedOrderContext(ctx, r, m);
+  // Reserve this precise exception for the second pass at +15 minutes.
+  // Leave the ticket visible if live verification does not succeed.
+  if (
+    !prev &&
+    cl.category === "order_confirmation" &&
+    !cl.needsReview &&
+    cache?.mode === "automatic" &&
+    cache.matchedBy === "name" &&
+    !cache.candidates.length &&
+    cache.selected &&
+    missingContact(m, cache.selected, cache.domain)
+  ) {
+    const settings = await ctx.db
+      .query("shopSettings")
+      .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
+      .unique();
+    if (settings?.reassessmentSince && r.receivedAt >= settings.reassessmentSince) {
+      await ensureHumanReview(ctx, r._id);
+      return true;
+    }
+  }
   const o = cache?.mode === "automatic" && cache.identityMatches ? cache.selected : null;
   const now = Date.now();
   const id = await ctx.db.insert("orderInquiries", {
