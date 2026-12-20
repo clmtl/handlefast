@@ -4874,3 +4874,99 @@ test.each([
   expect((await receipt(f))?.humanReview?.requiresTeamAction).toBe(true);
   expect((await receipt(f))?.humanReview?.status).toBe("open");
 });
+
+import {
+  ambiguousCancellation,
+  clarificationReply,
+  dispatchRegistration,
+  openQuestion,
+} from "./lib/savClarifications";
+
+test("order-free clarification only accepts a complete authenticated form question", async () => {
+  const text =
+    "Du hast eine neue Nachricht über das Kontaktformular deines\nOnlineshops erhalten.\nLändercode:\nDE\nE-Mail:\nclient@example.com\nText:\nHey, ich hätte nur eine Frage zu meiner Bestellung.";
+  expect(openQuestion(text, "client@example.com")).toBe(true);
+  expect(openQuestion(text, "different@example.com")).toBe(false);
+  expect(openQuestion(text + " Bitte stornieren!", "client@example.com")).toBe(false);
+  const f = await followUpFixture();
+  await f.t.run(async (ctx) => {
+    const m = await ctx.db.query("supportMessages").first();
+    const previous = await ctx.db.query("automaticReplies").first();
+    if (previous) await ctx.db.delete(previous._id);
+    if (!m) throw Error();
+    await ctx.db.patch(f.receiptId, {
+      classification: {
+        ...classification,
+        version: 2,
+        category: "other",
+        needsReview: true,
+        confidence: 0.99,
+      },
+    });
+    await ctx.db.patch(m._id, {
+      subject: "Neue Kundennachricht",
+      text,
+      from: { address: "mailer@shopify.com" },
+      replyTo: [{ address: "client@example.com" }],
+      gmailThreadId: "12345",
+      headers: [
+        {
+          name: "authentication-results",
+          value:
+            "mx.google.com; dkim=pass header.i=@shopify.com; dmarc=pass header.from=shopify.com;",
+        },
+      ],
+    });
+  });
+  const id = f.receiptId;
+  const s = await f.t.query(internal.reassessment.source, { id });
+  if (s.reason !== null) throw Error(s.reason);
+  expect(s.clarification).toBe("question");
+  const result = {
+    reason: "ready",
+    intent: "question",
+    language: "de",
+    confidence: 0.99,
+    text: clarificationReply("question", s.shop),
+  };
+  expect(
+    await f.t.mutation(internal.reassessment.finish, {
+      id,
+      result: { ...result, text: "Tracking" },
+      key: s.key,
+      started: Date.now(),
+    }),
+  ).toBe("changed");
+  expect(
+    await f.t.mutation(internal.reassessment.finish, {
+      id,
+      result,
+      key: s.key,
+      started: Date.now(),
+    }),
+  ).toBe("queued");
+});
+test("request only a missing number and never imply successful cancellation", () => {
+  const subject = "Stornierung dieser Bestellung";
+  const text =
+    "Sehr geehrte Damen und Herren, hiermit storniere ich diese Bestellung mit sofortiger Wirkung.";
+  expect(ambiguousCancellation(subject, text)).toBe(true);
+  for (const extra of [
+    " Falls möglich.",
+    " Bitte erstatten.",
+    " Teil 2",
+    " #123",
+    " Wenn es geht.",
+    " Nur einen Artikel.",
+  ])
+    expect(ambiguousCancellation(subject, text + extra)).toBe(false);
+  const copy = clarificationReply("cancel_number", { name: "Shop" });
+  expect(copy).toContain("noch nicht bestätigt");
+  expect(copy).not.toContain("https");
+});
+test("a dispatch acknowledgement does not claim handover before carrier confirmation", () => {
+  const copy = dispatchRegistration({ name: "Shop" }, "dp2iki-0b.myshopify.com", "TEST-123");
+  expect(copy).toContain("angemeldet");
+  expect(copy).toContain("pluschwelt.com/");
+  expect(copy).not.toMatch(/unterwegs|17track|übernommen|wurde versendet/i);
+});
