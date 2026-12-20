@@ -728,3 +728,62 @@ test("reviewed questions bind preview to order and contents and post only on con
     initialMessage: { textContent: "Carrier?" },
   });
 });
+
+test("do not replace address information or repeat a pending card", async () => {
+  const source = {
+    ...order,
+    processStatus: "Processing",
+    payStatus: "Paid",
+    processingRefundId: "35",
+    shipping: {
+      country: "Germany",
+      postcode: "10115",
+      consignee: "Sample Buyer",
+      city: "Berlin",
+      address1: "Beispielstraße",
+      phone: "unchanged",
+    },
+  };
+  const writes: string[] = [];
+  let card: unknown = null;
+  const fetcher = async (url: RequestInfo | URL, options?: RequestInit) => {
+    const route = new URL(String(url)).pathname;
+    if (options?.method === "POST") {
+      writes.push(String(options.body));
+      return respond(true);
+    }
+    if (route.endsWith("/order/list")) return page([source]);
+    if (route.endsWith("/refund"))
+      return respond({
+        id: "35",
+        storeId: 123,
+        orderId: order.orderId,
+        refundStatus: "In process",
+        replyList: [],
+      });
+    if (route.endsWith("/reply/list")) return respond([{ refundId: "35", card }]);
+    return respond(source);
+  };
+  const f = await verifiedFlow(config, input, fetcher);
+  if (!f) throw Error();
+  const req = {
+    ticket: "35",
+    street: "Beispielstraße",
+    house: "12",
+    name: "sample buyer",
+    city: "Berlin",
+    zip: "10115",
+  };
+  const p = await f.bound.houseNumber(req);
+  expect(p.state).toBe("preview");
+  expect((await f.bound.houseNumber({ ...req, house: "13" }, p.key)).state).toBe("preview");
+  card = { status: "pending" };
+  expect((await f.bound.houseNumber(req, p.key)).state).toBe("existing_card");
+  card = null;
+  expect(writes.length).toBe(0);
+  expect((await f.bound.houseNumber(req, p.key)).state).toBe("submitted_for_review");
+  expect(JSON.parse(writes[0]).address).toEqual({
+    ...source.shipping,
+    address1: "Beispielstraße 12",
+  });
+});

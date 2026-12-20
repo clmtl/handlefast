@@ -415,3 +415,51 @@ export const reviewedQuestion = internalAction({
     };
   },
 });
+
+// A house number can only be appended to an otherwise exact, verified
+// address on an existing case. The provider must still approve the card.
+export const reviewHouseNumber = internalAction({
+  args: {
+    id: v.id("shopifyOrders"),
+    receiptId: v.id("emailReceipts"),
+    input: flowInput,
+    ticket: v.string(),
+    street: v.string(),
+    house: v.string(),
+    confirm: v.optional(v.string()),
+  },
+  handler: async (
+    ctx,
+    { id, receiptId, input, ticket, street, house, confirm },
+  ): Promise<{ state: string; key?: string; cardFields?: string[] }> => {
+    const source = await ctx.runQuery(internal.refundChecks.snapshot, { id, receiptId });
+    const o = source?.order;
+    if (
+      !o ||
+      !o.email ||
+      source.customer !== o.email.toLowerCase() ||
+      o.shopId !== input.shopId ||
+      o.name !== input.name ||
+      o.gid !== input.gid ||
+      o.cancelled ||
+      o.fulfillmentStatus !== "UNFULFILLED" ||
+      o.financialStatus !== "PAID" ||
+      o.destination?.country !== "DE" ||
+      !o.recipientName
+    )
+      return { state: "order_changed" };
+    const live = await verify(input);
+    if (!live || live.data.ticketUnavailable) return { state: "unavailable" };
+    return live.bound.houseNumber(
+      {
+        ticket,
+        street,
+        house,
+        name: o.recipientName,
+        city: o.destination.city,
+        zip: o.destination.zip,
+      },
+      confirm,
+    );
+  },
+});

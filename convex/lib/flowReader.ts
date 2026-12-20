@@ -120,7 +120,19 @@ type Operation = { urgent?: UrgentInquiry; before?: string } & (
   | { type: "found"; reason: IncidentReason; ticketId: string; reminded: boolean }
   | { type: "remind"; ticketId: string; reason: IncidentReason; pending?: boolean }
 );
+type StreetCheck = {
+  ticket: string;
+  name: string;
+  zip: string;
+  city: string;
+  street: string;
+  house: string;
+};
 type BoundCase = {
+  houseNumber: (
+    check: StreetCheck,
+    confirm?: string,
+  ) => Promise<{ state: string; key?: string; cardFields?: string[] }>;
   reviewedQuestion: (
     reason: 8 | 9 | 10,
     text: string,
@@ -477,6 +489,62 @@ export async function readFlow(
       return (await conditionalState(u)) === before;
     };
     capture({
+      houseNumber: async (check, confirm) => {
+        if (
+          stage !== "Processing" ||
+          !activeId ||
+          check.ticket !== activeId ||
+          !/^[1-9]\d{0,3}[a-z]?$/i.test(check.house) ||
+          !/^\d{5}$/.test(check.zip) ||
+          !/^(pending|in ?process)$/i.test(caseData.value?.status ?? "")
+        )
+          return { state: "not_editable" };
+        const raw = await detailForWrite();
+        const nullable = z.string().nullish();
+        const a = z
+          .object({
+            shipping: z.object({
+              consignee: z.string().min(1),
+              country: z.string(),
+              city: z.string(),
+              state: nullable,
+              company: nullable,
+              postcode: z.string(),
+              address1: z.string(),
+              address2: nullable,
+              phone: nullable,
+              email: nullable,
+            }),
+          })
+          .parse(raw).shipping;
+        const norm = (s: string) => s.toLowerCase().trim().replace(/\s+/g, " ");
+        if (
+          !["DE", "GERMANY", "DEUTSCHLAND"].includes(a.country.toUpperCase()) ||
+          a.address2?.trim() ||
+          a.postcode !== check.zip ||
+          norm(a.consignee) !== norm(check.name) ||
+          norm(a.city) !== norm(check.city) ||
+          norm(a.address1) !== norm(check.street) ||
+          /\d/.test(a.address1)
+        )
+          return { state: "address_changed" };
+        const replies = z
+          .array(z.object({ refundId: id, card: z.unknown().nullish(), textContent: nullable }))
+          .min(1)
+          .parse(await request(`refund/${activeId}/reply/list`));
+        if (replies.some((x) => x.refundId !== activeId)) return { state: "mismatch" };
+        const card = replies.find((x) => x.card)?.card;
+        if (card) return { state: "existing_card", cardFields: Object.keys(card).slice(0, 20) };
+        const address = { ...a, address1: a.address1.trim() + " " + check.house };
+        const key = digest(JSON.stringify([input, orderId, activeId, address, replies]));
+        if (key !== confirm) return { state: "preview", key };
+        const ok = await request(
+          `refund/${activeId}/card/change_addr`,
+          undefined,
+          JSON.stringify({ address }),
+        );
+        return { state: ok === true ? "submitted_for_review" : "unconfirmed" };
+      },
       productClaim: async (spec) => {
         if (stage !== "Shipped" || activeId) throw Error("Unavailable");
         const check = async () => claimDetail(await detailForWrite(), spec);
@@ -747,7 +815,7 @@ export async function readFlow(
       // Operator checks can only add a message. Never change order lines, request
       // money, or approve a replacement. Bind approval to the live thread.
       reviewedQuestion: async (reason, text, expected) => {
-        const raw = await detailForWrite(true);
+        const raw = await detailForWrite(true, reason === 10 && stage === "Cancel");
         if (
           !raw ||
           !text.trim() ||
@@ -901,7 +969,12 @@ export async function verifiedFlow(raw: string, input: FlowInput, transport: typ
 
 function signedRequest(apiKey: string, apiSecret: string, transport: typeof fetch) {
   return async function request(
-    route: Route | "refund" | `refund/${string}/reply` | `refund/${string}/reply/list`,
+    route:
+      | Route
+      | "refund"
+      | `refund/${string}/card/change_addr`
+      | `refund/${string}/reply`
+      | `refund/${string}/reply/list`,
     params?: Record<string, string>,
     body?: string,
   ) {
