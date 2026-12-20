@@ -15,6 +15,7 @@ import { orderReferences } from "./lib/commerceModel";
 import type { Classification } from "./lib/emailClassificationPolicy";
 import { deliverEmail } from "./lib/emailTransport";
 import { dispatchChaser } from "./lib/relatedRequest";
+import { flowFingerprint } from "./lib/savIncidents";
 import { AUTO_REPLY_DELAY, PROCESS_VERSION, type ProcessRule } from "./lib/savProcess";
 import schema from "./schema";
 
@@ -4766,4 +4767,110 @@ test("two simple requests for prompt dispatch qualify, a deadline or refund does
   ).toBe(true);
   expect(dispatchChaser("Ich bitte um schnelle Versendung, sonst Stornierung")).toBe(false);
   expect(dispatchChaser("Ich bitte um schnelle Versendung bis zum 21.12.")).toBe(false);
+});
+
+test("do not ask mixed script presales spam for order information", async () => {
+  const f = await followUpFixture();
+  await f.t.run(async (ctx) => {
+    const m = await ctx.db.query("supportMessages").first();
+    if (!m) throw Error();
+    await ctx.db.patch(f.receiptId, {
+      classification: { ...classification, version: 2, category: "presales" },
+    });
+    await ctx.db.patch(m._id, { text: "ı ωαηηα ρυяcнαsє" });
+  });
+  expect((await f.t.query(internal.reassessment.source, { id: f.receiptId })).reason).toBe(
+    "classification_review",
+  );
+});
+test.each([
+  "ok",
+  "changed",
+  "unconfirmed",
+  "existing",
+])("withdrawal at label creation only requests collection evidence: %s", async (kind) => {
+  const f = await followUpFixture(),
+    id = f.receiptId;
+  const { shipmentId } = await seedOrder(f);
+  const now = Date.now();
+  await f.t.run(async (ctx) => {
+    const m = await ctx.db.query("supportMessages").first();
+    const settings = await ctx.db.query("shopSettings").first();
+    if (!m || !settings) throw Error();
+    await ctx.db.patch(settings._id, { incidentsActivatedAt: now - day });
+    await ctx.db.patch(id, {
+      classification: { ...classification, version: 2, confidence: 0.99, category: "cancellation" },
+    });
+    await ctx.db.patch(m._id, {
+      gmailThreadId: "12345",
+      subject: "Commande #SYNTHETIC1001",
+      text: "Je veux annuler ma commande.",
+    });
+    await ctx.db.patch(shipmentId, { status: "InfoReceived", registered: true });
+  });
+  const s = await f.t.query(internal.reassessment.source, { id });
+  if (s.reason !== null) throw Error(s.reason);
+  expect(s.labelInquiryEnabled).toBe(true);
+  const flow = {
+    stage: "Shipped",
+    trackingUnavailable: false,
+    ticketUnavailable: false,
+    checkedAt: now,
+    ticket: null,
+    parcels: [
+      {
+        number: "SYNTHETIC-NEVER-REGISTER",
+        status: "InfoReceived",
+        lastScan: now,
+        confirmLocally: true,
+        localNumber: "",
+        carrier: "",
+        localCarrier: "",
+        degraded: false,
+      },
+    ],
+  };
+  const result = {
+    reason: "ready",
+    intent: "pickup_inquiry",
+    confidence: 0.99,
+    language: "fr",
+    text: "Vérification en cours",
+    pickupFingerprint: flowFingerprint(flow),
+  };
+  expect(
+    await f.t.mutation(internal.reassessment.finish, { id, result, key: s.key, started: now }),
+  ).toBe("queued");
+  const row = await f.t.run((ctx) => ctx.db.query("automaticReplies").order("desc").first());
+  if (!row?.incident) throw Error();
+  expect(row.incident.reason).toBe(8);
+  expect(row.change).toBeUndefined();
+  if (kind === "changed") flow.parcels[0].status = "InTransit";
+  const claim = await f.t.mutation(internal.automaticReplies.reserveIncident, {
+    id: row._id,
+    flow,
+    activeId: kind === "existing" ? "123" : null,
+  });
+  if (kind === "changed" || kind === "existing") {
+    expect(claim).toBeNull();
+    return;
+  }
+  if (!claim?.open) throw Error("missing inquiry");
+  await f.t.mutation(internal.automaticReplies.finishInquiry, {
+    caseId: claim.open,
+    ticketId: kind === "ok" ? "123" : null,
+  });
+  const send = await f.t.mutation(internal.automaticReplies.claimSend, { id: row._id });
+  if (kind === "unconfirmed") {
+    expect(send).toBeNull();
+    return;
+  }
+  if (!send?.gmail) throw Error("missing Gmail");
+  await f.t.mutation(internal.automaticReplies.sent, {
+    id: row._id,
+    token: send.token,
+    providerId: "1",
+  });
+  expect((await receipt(f))?.humanReview?.requiresTeamAction).toBe(true);
+  expect((await receipt(f))?.humanReview?.status).toBe("open");
 });
