@@ -4288,7 +4288,57 @@ test.each([
   });
   expect(b?.relatedRequest).toBe(["same", "otherShop"].includes(mode) ? f.receiptId : undefined);
   if (mode === "otherShop") expect((await receipt(f))?.automationBlock).toBe("duplicate_request");
-  if (mode === "same") expect((await receipt(f))?.automationBlock).toBeUndefined();
+  if (mode === "same") {
+    expect((await receipt(f))?.automationBlock).toBeUndefined();
+    if (!b) throw Error();
+    const row = await requireRow(f);
+    const { orderId, shipmentId } = await seedOrder(f);
+    const primary = f.receiptId;
+    const reconcile = () => f.t.mutation(internal.savTickets.reconcileCopies, { primary });
+    const now = Date.now();
+    const h = { reason: "automatic_rule" as const, createdAt: now, updatedAt: now };
+    await f.t.run(async (ctx) => {
+      await ctx.db.patch(f.connectionId, { domain: "8vvazz-uj.myshopify.com" });
+      await ctx.db.patch(orderId, { name: "#2207" });
+      await ctx.db.patch(shipmentId, { number: "YT1234567891234567" });
+      await ctx.db.patch(primary, { humanReview: { ...h, status: "waiting_customer" } });
+      await ctx.db.patch(b._id, { humanReview: { ...h, status: "open" } });
+    });
+    expect(await reconcile()).toBe(0);
+    const payload = {
+      from: "sav@example.org",
+      to: ["client@example.com"],
+      reply_to: "sav@example.org",
+      subject: "Re: Suivi",
+      text: "https://la-combi-bebe.fr/pages/suivi-colis?nums=YT1234567891234567",
+      headers: {},
+    };
+    await f.t.run((ctx) =>
+      ctx.db.patch(row._id, {
+        payload,
+        status: "sent",
+        sendProvider: "gmail",
+        providerId: "confirmed",
+        sentAt: now,
+      }),
+    );
+    expect(await reconcile()).toBe(0);
+    await f.t.run((ctx) =>
+      ctx.db.patch(row._id, {
+        sentAt: now + 2000,
+        payload: { ...payload, to: ["other@example.com"] },
+      }),
+    );
+    expect(await reconcile()).toBe(0);
+    await f.t.run((ctx) => ctx.db.patch(row._id, { payload }));
+    expect(
+      await f.t.mutation(internal.savTickets.reconcileCopies, { primary, preview: true }),
+    ).toBe(1);
+    expect(await reconcile()).toBe(1);
+    expect(await reconcile()).toBe(0);
+    expect((await f.t.run((ctx) => ctx.db.get(b._id)))?.humanReview?.status).toBe("resolved");
+    expect((await receipt(f))?.humanReview?.status).toBe("waiting_customer");
+  }
 });
 
 test("operator replay cannot claim a live automated inquiry or override a stale review", async () => {

@@ -100,6 +100,7 @@ import {
 } from "./lib/ticketActivity";
 import { knowledge, remember } from "./productKnowledge";
 import { markTicketAnswered } from "./savTickets";
+import { requestParcel } from "./storefrontTracking";
 
 async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision: number) {
   if (requiresSavApproval()) return { blocked: "approval_required" } as const;
@@ -272,6 +273,31 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
   const selected = context.cached?.selected;
   const active = context.cached?.shipments.filter((s) => s.active) ?? [];
   const primary = active[0];
+  // Populate the shop tracking page while the 15 minute reply delay is running.
+  if (
+    settings?.reassessmentSince &&
+    receipt.receivedAt >= settings.reassessmentSince &&
+    Date.now() < receipt.receivedAt + AUTO_REPLY_DELAY &&
+    ["order_status", "delivery_deadline", "delivery_issue", "tracking_issue"].includes(
+      classification.category,
+    ) &&
+    context.cached?.mode === "automatic" &&
+    context.cached.identityMatches &&
+    selected?.email === sender &&
+    !selected.cancelled &&
+    selected.financialStatus === "PAID" &&
+    selected.fulfillmentStatus === "FULFILLED" &&
+    !Number(selected.refunded) &&
+    active.length === 1 &&
+    primary.shopId === receipt.shopId &&
+    primary.status === "Unavailable" &&
+    !primary.storefrontTrackingRequestedAt &&
+    !message.attachmentCount &&
+    !incidentRisk(original) &&
+    (contact || trustedBuyer(authentication, sender))
+  ) {
+    await requestParcel(ctx, primary, Date.now());
+  }
   // Lower only the routing threshold. A separate model decision and all provider guards still apply.
   const verifiedTracking = !!(
     selected &&
@@ -1797,6 +1823,10 @@ export const sent = internalMutation({
       token: undefined,
       reason: undefined,
     });
+    if (providerId && row.sendProvider === "gmail")
+      await ctx.scheduler.runAfter(5000, internal.savTickets.reconcileCopies, {
+        primary: row.receiptId,
+      });
     if (row.reassessment?.missingOrder && row.plan?.intent === "followup_missing_contact_shipped")
       await ctx.scheduler.runAfter(0, internal.orderContact.fill, { id });
     const receipt = await ctx.db.get(row.receiptId);

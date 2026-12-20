@@ -254,10 +254,7 @@ export function decideIncident(opts: {
       deliveryBusinessDay(now, policy) &&
       new Intl.DateTimeFormat("en-CA", { timeZone: calendar.timezone }).format(order.placedAt) !==
         new Intl.DateTimeFormat("en-CA", { timeZone: calendar.timezone }).format(now);
-    parts.push(
-      c.delay + (opts.policy ? ` ${c.where}` : ""),
-      `${t[5]} · ${days + (today ? 1 : 0)}. ${c.within}`,
-    );
+    parts.push(`${c.delay} ${c.where}`, `${t[5]} · ${days + (today ? 1 : 0)}. ${c.within}`);
   }
   if (url) parts.push(`${c.track} · ${url}`);
   parts.push(c.bye);
