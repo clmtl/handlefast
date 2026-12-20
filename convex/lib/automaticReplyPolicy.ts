@@ -96,6 +96,7 @@ export const qualityVerdict = v.union(v.literal("correct"), v.literal("incorrect
 export const automaticReplyFields = {
   reassessment: v.optional(
     v.object({
+      reviewedMissingOrder: v.optional(v.id("shopifyOrders")),
       prior: v.optional(v.string()),
       checkedAt: v.number(),
       fingerprint: v.string(),

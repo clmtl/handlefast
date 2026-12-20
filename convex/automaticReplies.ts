@@ -1632,7 +1632,12 @@ export const claimSend = internalMutation({
       return null;
     }
     if (row.reassessment) {
-      const current = await inspectAgain(ctx, receipt._id, id);
+      const current = await inspectAgain(
+        ctx,
+        receipt._id,
+        id,
+        row.reassessment.reviewedMissingOrder,
+      );
       if (
         !connection ||
         row.attempts ||
