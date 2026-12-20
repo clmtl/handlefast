@@ -160,7 +160,7 @@ async function decide(ctx: ActionCtx, s: Checked): Promise<Verdict> {
       if (s.prior ? !f.ticket?.messages.length : !!f.ticket) return hold("supplier_wait");
       if (s.missing) {
         if (
-          !movingParcel(f, o.placedAt, parcel.number, Date.now()) ||
+          !movingParcel(f, o.placedAt, parcel.number, Date.now(), parcel) ||
           parcel.error ||
           (parcel.status !== "Unavailable" && parcel.status !== p.status)
         )

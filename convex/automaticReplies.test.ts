@@ -4419,6 +4419,7 @@ test.each([
     .format(now - day)
     .replaceAll("/", " ");
   const reviewed = kind === "reviewed";
+  vi.stubEnv("TRACK17_API_KEY", "test");
   await f.t.run(async (ctx) => {
     const s = await ctx.db.query("shopSettings").unique(),
       m = await ctx.db.query("supportMessages").first();
@@ -4469,6 +4470,7 @@ test.each([
       if (["fresh", "changed"].includes(kind)) {
         expect(await ctx.db.query("orderInquiries").first()).toBeNull();
         expect(review?.job).toBeDefined();
+        expect((await ctx.db.get(shipmentId))?.storefrontTrackingRequestedAt).toBe(now);
       }
       // The scheduled draft has finished before the 15-minute sweep.
       if (review) await ctx.db.patch(id, { humanReview: { ...review, job: undefined } });

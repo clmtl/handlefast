@@ -3,10 +3,13 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { ensureHumanReview } from "../humanReviews";
 import { cachedOrderContext } from "../orderContext";
+import { requestParcel } from "../storefrontTracking";
 import { AUTO_REPLY_WINDOW } from "./automaticReplyPolicy";
+import { trustedBuyer } from "./changePolicy";
 import { emailOrderReferences } from "./commerceModel";
 import { currentClassification } from "./emailReceiptValidators";
 import { highRisk } from "./identificationPolicy";
+import { manualReplyTarget } from "./manualReply";
 import { missingContact } from "./missingEmail";
 import { policy, refundContext } from "./refundDesk";
 import { PROCESS_VERSION } from "./savProcess";
@@ -88,6 +91,21 @@ export async function registerInquiry(ctx: MutationCtx, r: Doc<"emailReceipts">)
       .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
       .unique();
     if (settings?.reassessmentSince && r.receivedAt >= settings.reassessmentSince) {
+      // Warm the same shop tracker the buyer will open during the 15 minute delay.
+      // No response is authorized by this request. The send gate checks both providers.
+      const active = cache.shipments.filter((p) => p.active);
+      const target = await manualReplyTarget(ctx, r);
+      const auth = m.headers.find((h) => h.name === "authentication-results")?.value.trim() ?? "";
+      if (
+        active.length === 1 &&
+        active[0].shopId === r.shopId &&
+        target?.to === m.from.address.toLowerCase() &&
+        !m.cc.length &&
+        !shopifyContactAddress(m) &&
+        trustedBuyer(auth, target.to)
+      ) {
+        await requestParcel(ctx, active[0], Date.now());
+      }
       await ensureHumanReview(ctx, r._id);
       return true;
     }

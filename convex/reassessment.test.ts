@@ -135,6 +135,21 @@ test("no contact details: require a recent physical scan and a storefront URL", 
   };
   const check = (data: FlowResult) => movingParcel(data, now - 7 * 86400000, p.number, now);
   expect(check(f)).toBe(true);
+  const cached = { ...f, parcels: [{ ...p, confirmLocally: true }] };
+  const local = {
+    number: p.number,
+    status: p.status,
+    syncedAt: now,
+    events: [{ time: p.lastScan, description: "Movement", location: "" }],
+  };
+  expect(movingParcel(cached, now - 86400000, p.number, now, local)).toBe(true);
+  expect(movingParcel(cached, now - 86400000, p.number, now, { ...local, events: [] })).toBe(false);
+  expect(movingParcel(cached, now - 86400000, p.number, now, { ...local, number: "other" })).toBe(
+    false,
+  );
+  expect(
+    movingParcel(cached, now - 86400000, p.number, now, { ...local, syncedAt: now - 86400000 }),
+  ).toBe(false);
   for (const alt of [
     { status: "InfoReceived" },
     { degraded: true },
