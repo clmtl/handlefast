@@ -35,6 +35,7 @@ import type * as emailReceipts from "../emailReceipts.js";
 import type * as emailRetention from "../emailRetention.js";
 import type * as emailTranslation from "../emailTranslation.js";
 import type * as emailTriage from "../emailTriage.js";
+import type * as flowWatch from "../flowWatch.js";
 import type * as flowpallet from "../flowpallet.js";
 import type * as gmailConnections from "../gmailConnections.js";
 import type * as gmailReconciliation from "../gmailReconciliation.js";
@@ -212,6 +213,7 @@ declare const fullApi: ApiFromModules<{
   emailRetention: typeof emailRetention;
   emailTranslation: typeof emailTranslation;
   emailTriage: typeof emailTriage;
+  flowWatch: typeof flowWatch;
   flowpallet: typeof flowpallet;
   gmailConnections: typeof gmailConnections;
   gmailReconciliation: typeof gmailReconciliation;

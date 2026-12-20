@@ -11,6 +11,7 @@ import {
 import { noticeFields, policyFields, versionFields } from "./lib/deliveryPolicy";
 import { receiptFields } from "./lib/emailReceiptValidators";
 import { translation } from "./lib/emailTranslationPolicy";
+import { flowInput } from "./lib/flowLogistics";
 import { inquiryFields } from "./lib/identificationPolicy";
 import { supplierCaseFields } from "./lib/incidentModel";
 import { savProcedureOverride, savProfileValidator, savWorkflow } from "./lib/legacySavFields";
@@ -176,6 +177,30 @@ export default defineSchema({
     .index("by_number", ["number"])
     .index("by_connectionId", ["connectionId"])
     .index("by_active_and_nextAttemptAt", ["active", "nextAttemptAt"]),
+  flowWatches: defineTable({
+    input: flowInput,
+    ticket: v.string(),
+    anchor: v.string(),
+    started: v.number(),
+    claim: v.boolean(),
+    receiptId: v.optional(v.id("emailReceipts")),
+    orderId: v.id("shopifyOrders"),
+    revision: v.number(),
+    nextCheck: v.optional(v.number()),
+    checked: v.optional(v.number()),
+    lease: v.optional(v.string()),
+    reminders: v.number(),
+    reserved: v.optional(v.number()),
+    paused: v.boolean(),
+    failures: v.number(),
+    note: v.string(),
+    observed: v.optional(v.string()),
+    stage: v.string(),
+    lastEvent: v.optional(v.number()),
+  })
+    .index("by_ticket", ["ticket"])
+    .index("by_nextCheck", ["nextCheck"])
+    .index("by_orderId_and_started", ["orderId", "started"]),
   supplierCases: defineTable(supplierCaseFields)
     .index("by_replyId", ["replyId"])
     .index("by_shopId_and_gid", ["shopId", "gid"])
