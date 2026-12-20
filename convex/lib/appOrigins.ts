@@ -6,8 +6,10 @@ export function productionOrigins(siteUrl: string) {
   return liveOrigins.includes(siteUrl) ? [...liveOrigins, "https://handlefast.shopifast.io"] : [];
 }
 
-export function gmailRedirectOrigin(siteUrl: string, origin?: string) {
+export function oauthRedirectOrigin(siteUrl: string, origin?: string) {
   return origin && liveOrigins.includes(siteUrl) && liveOrigins.includes(origin)
     ? origin
     : new URL(siteUrl).origin;
 }
+
+export const gmailRedirectOrigin = oauthRedirectOrigin;

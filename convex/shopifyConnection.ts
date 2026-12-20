@@ -18,6 +18,7 @@ export const status = query({
     domain: v.union(v.string(), v.null()),
     connected: v.boolean(),
     discounts: v.boolean(),
+    contactWrite: v.boolean(),
     primaryLocale: v.union(v.string(), v.null()),
     canManage: v.boolean(),
     canRefresh: v.boolean(),
@@ -36,6 +37,7 @@ export const status = query({
     return {
       domain: row?.domain ?? null,
       connected: row?.status === "active",
+      contactWrite: row?.status === "active" && row.scopes.includes("write_orders"),
       discounts: !!row?.scopes.includes("read_discounts"),
       primaryLocale: row?.status === "active" ? (row.primaryLocale ?? null) : null,
       canManage: ["owner", "admin"].includes(membership.role),
@@ -193,9 +195,9 @@ export const uninstalled = internalMutation({
 });
 
 export const requestDiscounts = internalMutation({
-  args: { shopId: v.id("shops"), hash: v.string() },
+  args: { shopId: v.id("shops"), hash: v.string(), contactWrite: v.optional(v.boolean()) },
   returns: v.object({ domain: v.string(), clientId: v.string(), origin: v.string() }),
-  handler: async (ctx, { shopId, hash }) => {
+  handler: async (ctx, { shopId, hash, contactWrite }) => {
     const { membership, profile } = await requireShopMembership(ctx, shopId);
     assertCanManageOrganization(membership);
     const row = await ctx.db
@@ -204,13 +206,14 @@ export const requestDiscounts = internalMutation({
       .unique();
     if (
       row?.status !== "active" ||
-      row.scopes.length !== 1 ||
-      row.scopes[0] !== "read_orders" ||
+      [...row.scopes].sort().join(",") !==
+        (contactWrite ? "read_discounts,read_orders" : "read_orders") ||
       !env.SITE_URL
     )
       throw new ConvexError("ConnectionChanged");
     await ctx.db.patch(row._id, {
       discountRequest: {
+        contactWrite,
         generation: row.generation,
         hash,
         profile: profile._id,
@@ -248,7 +251,9 @@ export const grantDiscounts = internalMutation({
       await ctx.db.patch(a.id, {
         token: a.credential.token,
         tokenExpiresAt: a.credential.expires,
-        scopes: ["read_orders", "read_discounts"],
+        scopes: req.contactWrite
+          ? ["read_orders", "read_discounts", "write_orders"]
+          : ["read_orders", "read_discounts"],
         discountRequest: undefined,
       });
     return null;

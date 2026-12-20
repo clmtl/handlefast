@@ -74,6 +74,13 @@ export function ShopifySettings({ shopId }: { shopId: Id<"shops"> }) {
                 La dernière synchronisation a échoué. Une nouvelle tentative est prévue.
               </p>
             )}
+            {status.discounts && (
+              <p className="text-sm text-muted-foreground">
+                Shopify accorde un droit de modification des commandes. HandleFast l’utilise pour
+                ajouter un e-mail manquant après vérification. Tout changement d’adresse existante
+                reste à valider.
+              </p>
+            )}
             <div className="flex flex-wrap gap-2">
               {status.discounts ? (
                 <Badge variant="secondary">Réductions en lecture seule</Badge>
@@ -89,6 +96,30 @@ export function ShopifySettings({ shopId }: { shopId: Id<"shops"> }) {
                     }
                   >
                     Autoriser la lecture des réductions
+                  </Button>
+                )
+              )}
+              {status.contactWrite ? (
+                <Badge variant="secondary">Ajout des e-mails manquants autorisé</Badge>
+              ) : (
+                status.discounts &&
+                status.canManage && (
+                  <Button
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() =>
+                      void perform(async () => {
+                        window.location.assign(
+                          await discounts({
+                            shopId,
+                            contactWrite: true,
+                            origin: window.location.origin,
+                          }),
+                        );
+                      }, "Impossible de demander l’accès aux commandes.")
+                    }
+                  >
+                    Autoriser l’ajout des e-mails manquants
                   </Button>
                 )
               )}
