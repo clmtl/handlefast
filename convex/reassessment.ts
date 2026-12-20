@@ -15,6 +15,7 @@ import { foundReply, missingLanguage, movingParcel } from "./lib/missingEmail";
 import { type Checked, inspectAgain, retryWindow } from "./lib/reassessment";
 import { compose, planAgain, planTransit, supplierUpdate } from "./lib/reassessmentCopy";
 import { dispatchChaser, holdRelated } from "./lib/relatedRequest";
+import { clarificationReply, dispatchRegistration } from "./lib/savClarifications";
 import { savLanguage } from "./lib/savCopy";
 import { containsPrivateOrderLink, hasDirectTrackingLink } from "./lib/savDelivery";
 import { requiresSavApproval } from "./lib/savGate";
@@ -80,6 +81,18 @@ async function decide(ctx: ActionCtx, s: Checked): Promise<Verdict> {
   const hold = (reason: string) => ({ reason });
   const o = s.order,
     parcel = s.shipment;
+  if (s.clarification) {
+    const text = clarificationReply(s.clarification, s.shop);
+    if (hasDirectTrackingLink(text) || containsPrivateOrderLink(text))
+      return hold("review_required");
+    return {
+      reason: "ready",
+      intent: s.clarification,
+      language: "de",
+      confidence: s.confidence,
+      text,
+    };
+  }
   const key = env.OPENAI_API_KEY;
   if (!key) return hold("provider_unavailable");
   let allowed: "ask" | "progress" | "cost" | "pickup" = "ask",
@@ -245,6 +258,37 @@ async function decide(ctx: ActionCtx, s: Checked): Promise<Verdict> {
         s.late !== null
       ) {
         const scan = transitScan(f, o, parcel, Date.now());
+        if (
+          !scan &&
+          s.late === false &&
+          parcel.status === "InfoReceived" &&
+          p.status === "InTransit" &&
+          !p.degraded &&
+          p.lastScan &&
+          p.lastScan <= Date.now() &&
+          Date.now() - p.lastScan < 72 * 3600000 &&
+          parcel.registered &&
+          !parcel.error &&
+          !parcel.milestones?.delivered &&
+          parcel.syncedAt &&
+          parcel.syncedAt >= p.lastScan &&
+          parcel.syncedAt <= Date.now() &&
+          Date.now() - parcel.syncedAt < 12 * 3600000 &&
+          s.scan &&
+          s.scan >= o.placedAt &&
+          s.scan < p.lastScan &&
+          parcel.events[0]?.time === s.scan
+        ) {
+          const text = dispatchRegistration(s.shop, s.domain, parcel.number);
+          if (text && !hasDirectTrackingLink(text) && !containsPrivateOrderLink(text))
+            return {
+              reason: "ready",
+              intent: "dispatch_registration",
+              language: "de",
+              confidence: s.confidence,
+              text,
+            };
+        }
         if (!scan) return hold("tracking_unavailable");
         const text = transitReply(
           "de",
@@ -490,6 +534,11 @@ export const finish = internalMutation({
       !language ||
       !confidence ||
       !intent ||
+      (current.clarification
+        ? current.clarification !== intent ||
+          language !== "de" ||
+          text !== clarificationReply(current.clarification, current.shop)
+        : ["cancel_number", "question"].includes(intent)) ||
       current.transit !==
         ["transit_update", "transit_request", "pickup_inquiry"].includes(intent) ||
       (current.reviewingRefund && intent !== "transit_request") ||
