@@ -180,12 +180,12 @@ async function decide(ctx: ActionCtx, s: Checked): Promise<Verdict> {
         if (s.previous && !s.newScan && s.category !== "refund" && s.category !== "cancellation")
           return hold("waiting_update");
         const plan = await planTransit(key, s);
+        if (plan.reason !== null) return hold(plan.reason);
         if (
-          !plan ||
           !compatibleTransit(plan.kind, s.category, s.body) ||
           (s.reviewingRefund && plan.kind !== "request")
         )
-          return hold("review_required");
+          return hold("transit_intent");
         const firm = plan.kind === "request";
         const text = transitReply(
           plan.language,
