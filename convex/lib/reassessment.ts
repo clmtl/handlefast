@@ -283,7 +283,24 @@ export async function inspectAgain(
     .trim();
 
   const risk = `${body} ${m.subject ?? ""}`;
+  // Mixed-script purchase spam can fool the intent classifier into asking for order data.
+  if (
+    cat === "presales" &&
+    /\p{Script=Latin}/u.test(body) &&
+    /\p{Script=Cyrillic}/u.test(body) &&
+    /\p{Script=Greek}/u.test(body)
+  )
+    return stop("classification_review");
   const financial = cat === "refund" || cat === "cancellation";
+  if (
+    financial &&
+    thread.some(
+      (x) =>
+        x.status === "sent" &&
+        (x.plan?.intent === "followup_transit_request" || x.change?.kind === "shippedCancel"),
+    )
+  )
+    return stop("specialist");
   const transit = !!(
     !prior &&
     !missing &&
@@ -604,6 +621,21 @@ export async function inspectAgain(
     late,
     first: context.firstContact,
     hasReference: refs.length > 0,
+    labelInquiryEnabled: !!(
+      settings.incidentsActivatedAt &&
+      r.receivedAt >= settings.incidentsActivatedAt &&
+      m.gmailThreadId &&
+      !form &&
+      !confirmation &&
+      !last &&
+      refs.length === 1 &&
+      context.firstContact &&
+      transit &&
+      cat === "cancellation" &&
+      !reviewKey &&
+      !r.automationBlock &&
+      (r.classification?.confidence ?? 0) >= 0.95
+    ),
     receivedAt: r.receivedAt,
     previous: last?.payload?.text.slice(0, 1200),
   } as const;
