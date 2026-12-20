@@ -99,6 +99,7 @@ import type * as lib_legacySavFields from "../lib/legacySavFields.js";
 import type * as lib_localTesting from "../lib/localTesting.js";
 import type * as lib_mailSignals from "../lib/mailSignals.js";
 import type * as lib_manualReply from "../lib/manualReply.js";
+import type * as lib_missingEmail from "../lib/missingEmail.js";
 import type * as lib_parcelCopy from "../lib/parcelCopy.js";
 import type * as lib_parcelDesk from "../lib/parcelDesk.js";
 import type * as lib_parcelPolicy from "../lib/parcelPolicy.js";
@@ -272,6 +273,7 @@ declare const fullApi: ApiFromModules<{
   "lib/localTesting": typeof lib_localTesting;
   "lib/mailSignals": typeof lib_mailSignals;
   "lib/manualReply": typeof lib_manualReply;
+  "lib/missingEmail": typeof lib_missingEmail;
   "lib/parcelCopy": typeof lib_parcelCopy;
   "lib/parcelDesk": typeof lib_parcelDesk;
   "lib/parcelPolicy": typeof lib_parcelPolicy;
