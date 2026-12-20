@@ -129,6 +129,12 @@ type StreetCheck = {
   house: string;
 };
 type BoundCase = {
+  watched: (
+    ticket: string,
+    anchor: string,
+    reminders: number,
+    expected?: string,
+  ) => Promise<{ hash: string; pending: boolean; sent?: boolean }>;
   houseNumber: (
     check: StreetCheck,
     confirm?: string,
@@ -489,6 +495,25 @@ export async function readFlow(
       return (await conditionalState(u)) === before;
     };
     capture({
+      watched: async (ticket, anchor, reminders, expected) => {
+        if (activeId !== ticket || !caseData.value) throw Error("TicketChanged");
+        const read = async () =>
+          watchState(await request(`refund/${ticket}/reply/list`), ticket, anchor, reminders);
+        const snapshot = await read();
+        if (!/^(pending|in ?process)$/i.test(caseData.value.status))
+          return { ...snapshot, pending: false };
+        if (!expected || expected !== snapshot.hash || !snapshot.pending || !followups[reminders])
+          return snapshot;
+        if (!(await detailForWrite(true, stage === "Cancel"))) throw Error("ChangedOrder");
+        const latest = await read();
+        if (!latest.pending || latest.hash !== expected) return latest;
+        const sent = await request(
+          `refund/${ticket}/reply`,
+          undefined,
+          JSON.stringify({ textContent: followups[reminders] }),
+        );
+        return { ...latest, sent: sent === true };
+      },
       houseNumber: async (check, confirm) => {
         if (
           stage !== "Processing" ||
@@ -1061,4 +1086,57 @@ export async function catalogCheck(
             .map((s) => s.thirdSkuId)
             .sort(),
   };
+}
+
+const followups = [
+  "Following up on the request above. Please confirm the outcome or the specific information still needed. Status only. No new order, substitution, payment, refund or shipment is authorized by this reminder.",
+  "24-hour follow-up on this product case. Please provide the verification result and any available evidence. This is a status check only. No replacement, payment or refund is authorized by this message.",
+];
+const watchReplies = z
+  .array(
+    z.object({
+      refundId: id,
+      replyTime: z.string(),
+      replyRole: z.number().int(),
+      replyUserId: id,
+      textContent: z.string().nullish(),
+      card: z.unknown().optional(),
+      imgList: z.array(z.unknown()).nullish(),
+      video: z.unknown().optional(),
+    }),
+  )
+  .min(1)
+  .max(100);
+const plain = (text: string) =>
+  text
+    .replace(/<[^>]+>/g, "")
+    .trim()
+    .replace(/\s+/g, " ");
+export const questionHash = (text: string) => digest(plain(text));
+export function watchState(raw: unknown, ticket: string, anchor: string, reminders: number) {
+  const rows = watchReplies.parse(raw).sort((a, b) => a.replyTime.localeCompare(b.replyTime));
+  if (rows.some((r) => r.refundId !== ticket)) throw Error("WrongTicket");
+  const matches = rows.filter((r) => questionHash(r.textContent ?? "") === anchor);
+  const hash = digest(JSON.stringify(rows));
+  if (matches.length !== 1) return { hash, pending: false };
+  const first = matches[0];
+  const after = rows.filter((m) => m !== first && m.replyTime >= first.replyTime);
+  let own = 0;
+  for (const m of after) {
+    const body = plain(m.textContent ?? "");
+    if (m.card || m.imgList?.length || m.video || !body || m.replyTime === first.replyTime)
+      return { hash, pending: false };
+    if (m.replyRole === first.replyRole && m.replyUserId === first.replyUserId) {
+      if (own >= reminders || body !== followups[own]) return { hash, pending: false };
+      own++;
+    } else if (
+      m.replyRole === first.replyRole ||
+      m.replyUserId === first.replyUserId ||
+      !/(?:Please bear with us while our after-sales team reviews your case|Please wait for after-sales team confirmation|We will contact our colleagues to handle the order|We will check with the carrier[.] Once we have feedback, we will reply to you)[.]?$/i.test(
+        body,
+      )
+    )
+      return { hash, pending: false };
+  }
+  return { hash, pending: own === reminders };
 }
