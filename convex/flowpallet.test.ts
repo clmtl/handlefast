@@ -787,3 +787,30 @@ test("do not replace address information or repeat a pending card", async () => 
     address1: "Beispielstraße 12",
   });
 });
+
+import { questionHash, watchState } from "./lib/flowReader";
+
+test("reviewed Flowpallet reminders only follow the correct unanswered question", () => {
+  const own = {
+    replyTime: "2026-01-02 12:00:00",
+    replyRole: 1,
+    replyUserId: "22",
+    refundId: "11",
+    textContent: "Which carrier?",
+  };
+  const reply = {
+    ...own,
+    replyTime: "2026-01-02 12:01:00",
+    replyRole: 2,
+    replyUserId: "23",
+    textContent: "Please wait for after-sales team confirmation.",
+  };
+  const read = (messages: unknown[]) =>
+    watchState(messages, "11", questionHash("Which carrier?"), 0);
+  expect(read([reply, own]).pending).toBe(true);
+  expect(read([{ ...reply, textContent: "Delivered" }, own]).pending).toBe(false);
+  expect(read([{ ...reply, card: { status: "pending" } }, own]).pending).toBe(false);
+  expect(read([own, own]).pending).toBe(false);
+  expect(read([own, { ...reply, replyRole: 1 }]).pending).toBe(false);
+  expect(() => read([own, { ...reply, refundId: "12" }])).toThrow();
+});

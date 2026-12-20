@@ -1,0 +1,291 @@
+import { v } from "convex/values";
+import { internal } from "./_generated/api";
+import type { Doc, Id } from "./_generated/dataModel";
+import { internalMutation, type MutationCtx } from "./_generated/server";
+import { flagInquiry } from "./automaticReplies";
+import { effectiveReplyPolicy } from "./lib/automaticReplyPolicy";
+import { type FlowInput, flowInput } from "./lib/flowLogistics";
+import { requiresSavApproval } from "./lib/savGate";
+import { recordTicketActivity, systemActor } from "./lib/ticketActivity";
+
+const hour = 3600000;
+type Watch = Doc<"flowWatches">;
+export function dueTime(x: Pick<Watch, "paused" | "started" | "reminders" | "claim">) {
+  if (x.paused) return null;
+  if (!x.reminders) return x.started + 6 * hour;
+  return x.claim && x.reminders === 1 ? x.started + 24 * hour : null;
+}
+async function source(ctx: MutationCtx, i: FlowInput) {
+  const o = await ctx.db
+    .query("shopifyOrders")
+    .withIndex("by_shopId_and_gid", (q) => q.eq("shopId", i.shopId).eq("gid", i.gid))
+    .unique();
+  if (!o || o.name !== i.name) return null;
+  const shop = await ctx.db.get(o.shopId),
+    conn = await ctx.db.get(o.connectionId);
+  if (
+    !shop ||
+    shop.status === "disabled" ||
+    shop.organizationId !== o.organizationId ||
+    conn?.status !== "active" ||
+    conn.shopId !== o.shopId ||
+    conn.domain !== i.domain ||
+    conn.generation !== o.generation
+  )
+    return null;
+  const policy = effectiveReplyPolicy(
+    await ctx.db
+      .query("shopSettings")
+      .withIndex("by_shopId", (q) => q.eq("shopId", i.shopId))
+      .unique(),
+  );
+  return {
+    o,
+    policy,
+    healthy: !conn.error && !!conn.syncedAt && Date.now() - conn.syncedAt < 3600000,
+  };
+}
+async function linked(ctx: MutationCtx, receiptId: Id<"emailReceipts">, o: Doc<"shopifyOrders">) {
+  const r = await ctx.db.get(receiptId);
+  if (
+    !r?.ticketVisible ||
+    r.shopId !== o.shopId ||
+    r.organizationId !== o.organizationId ||
+    r.expiresAt <= Date.now() ||
+    r.triage?.bucket !== "sav" ||
+    r.status !== "processed"
+  )
+    return null;
+  const m = await ctx.db
+    .query("supportMessages")
+    .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+    .unique();
+  if (
+    !m?.conversationId ||
+    m.shopId !== o.shopId ||
+    m.direction !== "inbound" ||
+    (await ctx.db.get(m.conversationId))?.ticketReceiptId !== receiptId
+  )
+    return null;
+  const link = await ctx.db
+    .query("orderLinks")
+    .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+    .unique();
+  if (
+    link
+      ? link.orderId !== o._id
+      : !o.email || m.from.address.toLowerCase() !== o.email.toLowerCase()
+  )
+    return null;
+  return r;
+}
+export const enroll = internalMutation({
+  args: {
+    input: flowInput,
+    ticket: v.string(),
+    anchor: v.string(),
+    stage: v.string(),
+    started: v.number(),
+    claim: v.boolean(),
+    receiptId: v.optional(v.id("emailReceipts")),
+  },
+  returns: v.union(v.id("flowWatches"), v.null()),
+  handler: async (ctx, a) => {
+    const s = await source(ctx, a.input);
+    if (
+      !s ||
+      !/^\d+$/.test(a.ticket) ||
+      !/^[a-f0-9]{64}$/.test(a.anchor) ||
+      a.started > Date.now() + 60000 ||
+      a.started < 0
+    )
+      return null;
+    if (a.receiptId && !(await linked(ctx, a.receiptId, s.o))) return null;
+    const prev = await ctx.db
+      .query("flowWatches")
+      .withIndex("by_ticket", (q) => q.eq("ticket", a.ticket))
+      .unique();
+    if (prev && (prev.orderId !== s.o._id || prev.anchor === a.anchor || a.started <= prev.started))
+      return prev.orderId === s.o._id && prev.anchor === a.anchor ? prev._id : null;
+    const values = {
+      ...a,
+      receiptId: a.receiptId ?? prev?.receiptId,
+      orderId: s.o._id,
+      revision: s.policy.revision,
+      paused: false,
+      reminders: 0,
+      failures: 0,
+      nextCheck: Date.now(),
+      note: "Suivi Flowpallet activé sur le serveur.",
+    };
+    if (prev) {
+      if (prev.reserved) return null;
+      await ctx.db.replace(prev._id, values);
+    }
+    const id = prev ? prev._id : await ctx.db.insert("flowWatches", values);
+    await ctx.scheduler.runAfter(0, internal.flowWatch.scan, {});
+    return id;
+  },
+});
+export const scan = internalMutation({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx) => {
+    const now = Date.now();
+    const list = await ctx.db
+      .query("flowWatches")
+      .withIndex("by_nextCheck", (q) => q.gt("nextCheck", 0).lte("nextCheck", now))
+      .take(12);
+    for (const w of list) {
+      // A crash after a reserved write is ambiguous. Never replay that write.
+      const lease = crypto.randomUUID();
+      await ctx.db.patch(w._id, {
+        lease,
+        nextCheck: now + 5 * 60000,
+        ...(w.reserved
+          ? {
+              reserved: undefined,
+              paused: true,
+              note: "Relance à vérifier dans Flowpallet. Aucun nouvel envoi.",
+            }
+          : {}),
+      });
+      await ctx.scheduler.runAfter(0, internal.flowpallet.watchQuestion, {
+        id: w._id,
+        lease,
+        input: w.input,
+        ticket: w.ticket,
+        anchor: w.anchor,
+        reminders: w.reminders,
+      });
+    }
+    return null;
+  },
+});
+const key = { id: v.id("flowWatches"), lease: v.string() };
+export const checked = internalMutation({
+  args: {
+    ...key,
+    state: v.union(
+      v.literal("offline"),
+      v.literal("closed"),
+      v.literal("pending"),
+      v.literal("answered"),
+    ),
+    stage: v.optional(v.string()),
+    hash: v.optional(v.string()),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, { id, lease, state, stage, hash }) => {
+    const w = await ctx.db.get(id),
+      now = Date.now();
+    if (!w || w.lease !== lease || w.reserved || !w.nextCheck || w.nextCheck < now) return false;
+    const s = await source(ctx, w.input);
+    if (!s || s.o._id !== w.orderId || state === "offline" || !s.healthy) {
+      await ctx.db.patch(id, {
+        lease: undefined,
+        checked: now,
+        failures: w.failures + 1,
+        nextCheck: now + Math.min(hour, 120000 * 2 ** Math.min(w.failures, 5)),
+        note: "Contrôle indisponible. Nouvelle vérification programmée, sans relance.",
+      });
+      return false;
+    }
+    const r = w.receiptId ? await linked(ctx, w.receiptId, s.o) : null;
+    const h = r?.humanReview;
+    const takeover =
+      !!w.receiptId &&
+      (!h || h.status === "resolved" || !!h.updatedBy || !!h.job || h.editedDraft !== undefined);
+    const normal = await ctx.db
+      .query("supplierCases")
+      .withIndex("by_shopId_and_gid", (q) => q.eq("shopId", s.o.shopId).eq("gid", s.o.gid))
+      .first();
+    const claims = await ctx.db
+      .query("productClaims")
+      .withIndex("by_orderId", (q) => q.eq("orderId", s.o._id))
+      .take(10);
+    const managed =
+      !!(normal && (normal.nextCheck || normal.ticketId === w.ticket)) ||
+      claims.length === 10 ||
+      claims.some((x) => x.ticketId === w.ticket || !!x.nextCheck);
+    const closed = state === "closed",
+      event = closed || state === "answered" || stage !== w.stage;
+    const paused =
+      w.paused ||
+      event ||
+      takeover ||
+      managed ||
+      s.o.cancelled ||
+      s.o.financialStatus === "REFUNDED" ||
+      !s.policy.enabled ||
+      s.policy.revision !== w.revision ||
+      requiresSavApproval();
+    const due = dueTime({ ...w, paused });
+    const reserve = !!(due && now >= due && state === "pending" && hash);
+    const note = closed
+      ? "Dossier Flowpallet clôturé ou remplacé."
+      : event
+        ? "Nouveau message ou changement dans Flowpallet. Relances suspendues."
+        : paused
+          ? "Surveillance Flowpallet en lecture seule."
+          : reserve
+            ? "Relance Flowpallet en cours."
+            : w.reminders
+              ? "Relance envoyée. Suivi Flowpallet actif."
+              : "En attente du fournisseur. Suivi Flowpallet actif.";
+    const notify =
+      !takeover &&
+      !managed &&
+      r &&
+      h &&
+      ((event && (hash !== w.observed || !w.paused)) ||
+        closed ||
+        (!paused && now - w.started >= 24 * hour && !w.lastEvent));
+    await ctx.db.patch(id, {
+      lease: reserve ? lease : undefined,
+      reserved: reserve ? now : undefined,
+      checked: now,
+      failures: 0,
+      observed: hash,
+      paused,
+      note,
+      lastEvent: notify ? now : w.lastEvent,
+      nextCheck: closed
+        ? undefined
+        : reserve
+          ? now + 5 * 60000
+          : Math.min(now + (paused ? hour : 600000), due ?? Infinity),
+    });
+    if (notify && r) {
+      const summary = event ? note : "Aucune réponse définitive du fournisseur après 24 h.";
+      await recordTicketActivity(ctx, r, "status_changed", systemActor, summary);
+      if (h?.status === "waiting_customer") await flagInquiry(ctx, r, summary);
+      if (event && r.classification?.category === "delivery_issue")
+        await ctx.scheduler.runAfter(0, internal.reassessment.evaluate, {
+          id: r._id,
+          commit: true,
+        });
+    }
+    return reserve;
+  },
+});
+export const finish = internalMutation({
+  args: { ...key, ok: v.boolean() },
+  returns: v.null(),
+  handler: async (ctx, { id, lease, ok }) => {
+    const w = await ctx.db.get(id);
+    if (!w?.reserved || w.lease !== lease) return null;
+    await ctx.db.patch(id, {
+      lease: undefined,
+      reserved: undefined,
+      reminders: w.reminders + (ok ? 1 : 0),
+      paused: !ok,
+      checked: Date.now(),
+      nextCheck: Date.now() + 600000,
+      note: ok
+        ? "Relance confirmée dans le ticket Flowpallet."
+        : "Envoi incertain. Vérifier le fil avant toute autre action.",
+    });
+    return null;
+  },
+});

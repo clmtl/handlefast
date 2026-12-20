@@ -23,6 +23,21 @@ export const status = query({
       .query("supplierCases")
       .withIndex("by_shopId_and_gid", (q) => q.eq("shopId", o.shopId).eq("gid", o.gid))
       .unique();
+    const extra = await ctx.db
+      .query("flowWatches")
+      .withIndex("by_orderId_and_started", (q) => q.eq("orderId", orderId))
+      .order("desc")
+      .first();
+    if (extra && (!c || extra.started > (c.openedAt ?? c._creationTime))) {
+      const hours = extra.reminders === 0 ? 6 : extra.claim && extra.reminders === 1 ? 24 : null;
+      return {
+        note: extra.note,
+        remindAt:
+          hours && !extra.paused && extra.nextCheck && !extra.reserved
+            ? extra.started + hours * 3600000
+            : undefined,
+      };
+    }
     return c ? { note: c.note, remindAt: c.state === "open" ? c.remindAt : undefined } : null;
   },
 });

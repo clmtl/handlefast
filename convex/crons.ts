@@ -56,4 +56,10 @@ crons.interval("product complaints", { minutes: 1 }, internal.claimCases.scan);
 crons.interval("recover order identification", { minutes: 1 }, internal.orderInquiries.scan);
 crons.interval("follow customer returns", { minutes: 5 }, internal.returnParcels.scan);
 crons.interval("recheck unanswered conversations", { minutes: 2 }, internal.reassessment.sweep, {});
+crons.interval(
+  "follow verified Flowpallet conversations",
+  { minutes: 2 },
+  internal.flowWatch.scan,
+  {},
+);
 export default crons;

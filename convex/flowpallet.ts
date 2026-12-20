@@ -1,11 +1,11 @@
 "use node";
-import { v } from "convex/values";
+import { type Infer, v } from "convex/values";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { action, env, internalAction } from "./_generated/server";
 import { changeKind, changeMeta, changeTarget } from "./lib/changePolicy";
 import { type FlowInput, type FlowResult, flowInput, flowResult } from "./lib/flowLogistics";
-import { readFlow, verifiedFlow } from "./lib/flowReader";
+import { questionHash, readFlow, verifiedFlow } from "./lib/flowReader";
 import { currentThread, accessToken as gmailAccess } from "./lib/gmailApi";
 import { incidentReason, urgentInquiry } from "./lib/incidentModel";
 import { flowFingerprint } from "./lib/savIncidents";
@@ -396,19 +396,57 @@ export const productStatus = internalAction({
 
 // Accessible only from the deployment operator console. Preview before posting,
 // and discard the approval if the provider state has changed.
+const questionResult = v.union(
+  v.null(),
+  v.object({
+    key: v.string(),
+    ticket: v.optional(v.string()),
+    address: v.optional(
+      v.object({
+        country: v.string(),
+        city: v.string(),
+        postcode: v.string(),
+        address1: v.string(),
+        address2: v.optional(v.union(v.string(), v.null())),
+      }),
+    ),
+    stage: v.string(),
+    existing: v.union(v.string(), v.null()),
+    messages: v.array(v.object({ date: v.string(), text: v.string() })),
+    watching: v.optional(v.boolean()),
+  }),
+);
 export const reviewedQuestion = internalAction({
   args: {
     input: flowInput,
     reason: v.union(v.literal(8), v.literal(9), v.literal(10)),
     text: v.string(),
+    claim: v.optional(v.boolean()),
+    receiptId: v.optional(v.id("emailReceipts")),
     confirm: v.optional(v.string()),
   },
-  handler: async (_ctx, { input, reason, text, confirm }) => {
+  returns: questionResult,
+  handler: async (
+    ctx,
+    { input, reason, text, confirm, claim, receiptId },
+  ): Promise<Infer<typeof questionResult>> => {
     const live = await verify(input);
     if (!live || live.data.ticketUnavailable) return null;
     const result = await live.bound.reviewedQuestion(reason, text, confirm);
+    const watching: boolean | undefined = result.ticket
+      ? !!(await ctx.runMutation(internal.flowWatch.enroll, {
+          input,
+          ticket: result.ticket,
+          started: Date.now(),
+          stage: live.data.stage,
+          claim: claim ?? false,
+          receiptId,
+          anchor: questionHash(text),
+        }))
+      : undefined;
     return {
       ...result,
+      watching,
       stage: live.data.stage,
       existing: live.bound.activeId,
       messages: live.data.ticket?.messages ?? [],
@@ -461,5 +499,76 @@ export const reviewHouseNumber = internalAction({
       },
       confirm,
     );
+  },
+});
+
+// Backfill a reviewed ticket without posting anything. Only an exact match
+// against the most recent messages on the bound provider order is eligible.
+export const adoptQuestion = internalAction({
+  args: {
+    input: flowInput,
+    ticket: v.string(),
+    text: v.string(),
+    started: v.number(),
+    claim: v.boolean(),
+    receiptId: v.optional(v.id("emailReceipts")),
+  },
+  returns: v.union(v.id("flowWatches"), v.null()),
+  handler: async (ctx, { text, ...a }): Promise<Id<"flowWatches"> | null> => {
+    const live = await verify(a.input);
+    const anchor = questionHash(text);
+    if (
+      !live ||
+      live.bound.activeId !== a.ticket ||
+      !live.data.ticket?.messages.some((m) => questionHash(m.text) === anchor)
+    )
+      return null;
+    return ctx.runMutation(internal.flowWatch.enroll, { ...a, stage: live.data.stage, anchor });
+  },
+});
+export const watchQuestion = internalAction({
+  args: {
+    id: v.id("flowWatches"),
+    lease: v.string(),
+    input: flowInput,
+    ticket: v.string(),
+    anchor: v.string(),
+    reminders: v.number(),
+  },
+  returns: v.null(),
+  handler: async (ctx, { id, lease, input, ticket, anchor, reminders }) => {
+    const live = await verify(input);
+    const read =
+      live && live.bound.activeId === ticket
+        ? await live.bound.watched(ticket, anchor, reminders).catch(() => null)
+        : null;
+    const state =
+      !live || live.data.ticketUnavailable
+        ? "offline"
+        : live.bound.activeId !== ticket
+          ? "closed"
+          : !read
+            ? "offline"
+            : read.pending
+              ? "pending"
+              : "answered";
+    const send = await ctx.runMutation(internal.flowWatch.checked, {
+      id,
+      lease,
+      state,
+      hash: read?.hash,
+      stage: live?.data.stage,
+    });
+    if (send && read && live) {
+      const fresh = await verify(input);
+      const ok = !!(
+        fresh &&
+        fresh.data.stage === live.data.stage &&
+        fresh.bound.activeId === ticket &&
+        (await fresh.bound.watched(ticket, anchor, reminders, read.hash).catch(() => null))?.sent
+      );
+      await ctx.runMutation(internal.flowWatch.finish, { id, lease, ok });
+    }
+    return null;
   },
 });

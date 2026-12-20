@@ -5067,3 +5067,57 @@ test("supplier silence can only resolve a verified dimensions question after 24 
   expect(await f.t.mutation(internal.savTickets.reviewedResolution, args)).toBe(true);
   expect((await receipt(f))?.humanReview?.status).toBe("resolved");
 });
+
+import { dueTime } from "./flowWatch";
+
+test("operator supplier deadlines have no calendar cutoff and stop after the allowed reminders", () => {
+  const w = { started: Date.now(), claim: false, paused: false, reminders: 0 };
+  expect(dueTime(w)).toBe(w.started + 6 * 3600000);
+  expect(dueTime({ ...w, reminders: 1 })).toBeNull();
+  expect(dueTime({ ...w, claim: true, reminders: 1 })).toBe(w.started + 24 * 3600000);
+  expect(dueTime({ ...w, claim: true, reminders: 2 })).toBeNull();
+  expect(dueTime({ ...w, paused: true })).toBeNull();
+});
+test.each([
+  "pending",
+  "answered",
+  "closed",
+  "offline",
+] as const)("server watches reserve at most one supplier reminder on %s", async (state) => {
+  const f = await fixture();
+  await seedOrder(f);
+  await f.t.run((ctx) => ctx.db.patch(f.connectionId, { syncedAt: Date.now() }));
+  const args = {
+    input: {
+      shopId: f.shop.shopId,
+      domain: "fixture.myshopify.com",
+      gid: "gid://shopify/Order/1",
+      name: "#SYNTHETIC1001",
+    },
+    ticket: "22",
+    stage: "Shipped",
+    anchor: "a".repeat(64),
+    started: Date.now() - 7 * 3600000,
+    claim: false,
+  };
+  const id = await f.t.mutation(internal.flowWatch.enroll, args);
+  if (!id) throw Error();
+  expect(await f.t.mutation(internal.flowWatch.enroll, args)).toBe(id);
+  expect(
+    await f.t.mutation(internal.flowWatch.enroll, {
+      ...args,
+      input: { ...args.input, name: "Other" },
+    }),
+  ).toBeNull();
+  await f.t.mutation(internal.flowWatch.scan, {});
+  const w = await f.t.run((ctx) => ctx.db.get(id));
+  if (!w?.lease) throw Error();
+  const check = { id, lease: w.lease, state, hash: "test", stage: "Shipped" };
+  expect(await f.t.mutation(internal.flowWatch.checked, check)).toBe(state === "pending");
+  expect(await f.t.mutation(internal.flowWatch.checked, check)).toBe(false);
+  if (state === "pending") {
+    await f.t.mutation(internal.flowWatch.finish, { id, lease: w.lease, ok: true });
+    await f.t.mutation(internal.flowWatch.finish, { id, lease: w.lease, ok: true });
+    expect((await f.t.run((ctx) => ctx.db.get(id)))?.reminders).toBe(1);
+  }
+});
