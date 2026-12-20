@@ -280,7 +280,7 @@ export function decideDeadline(o: {
       if (!s || !physical) {
         parts.push(
           s ? c.label : c.prep.replace("{order}", order.name),
-          c.delay,
+          `${c.delay} ${c.where}`,
           t.bands[deadlineBand(order.placedAt, cutoff, calendar)],
         );
       } else if (s.status === "OutForDelivery") {
@@ -308,7 +308,8 @@ export function decideDeadline(o: {
             cutoff >= deliveryDeadline(now, { ...calendar, calendar: "business", maxDays: 3 }))
         )
           parts.push(t.bands[12]);
-        else parts.push(c.delay, t.unknown);
+        else parts.push(t.unknown);
+        parts.push(`${c.delay} ${c.where}`);
       }
     }
     if (s) {

@@ -174,8 +174,12 @@ export function compose(s: Checked, p: Plan & { language: SavLanguage }, grams?:
         `${t[6]} · ${new Intl.DateTimeFormat(l, { dateStyle: "long", timeZone: s.timezone }).format(s.scan)}`,
       );
     parts.push(`${c.track}\n${url}`);
-    if (p.choice === "progress" && (!s.late || p.policy))
-      parts.push(c.delay + (p.policy ? ` ${c.where}` : ""));
+    const explain =
+      p.policy ||
+      p.deadline ||
+      ["delivery_deadline", "delivery_issue", "tracking_issue"].includes(s.category);
+    if (p.choice === "progress" && (!s.late || explain))
+      parts.push(c.delay + (explain ? ` ${c.where}` : ""));
     if (p.deadline || s.category === "delivery_deadline" || s.prior) parts.push(uncertain[l]);
   } else return null;
   return signSupportReply([...parts, c.bye].join("\n\n"), serviceSignature(s.shop, l));
