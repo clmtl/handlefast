@@ -21,10 +21,13 @@ export function transitCandidate(category: string, body: string, subject: string
 
 // An explicit present request must never be treated as a hypothetical cancellation.
 export function compatibleTransit(kind: string, category: string, body: string) {
-  if (kind === "request") return request.test(body);
+  if (kind === "request") return request.test(body) && !futureCancellation(body);
   if (category === "refund" || category === "cancellation") return false;
   if (kind === "delay") return !request.test(body);
-  if (kind !== "conditional") return false;
+  return kind === "conditional" && futureCancellation(body);
+}
+
+function futureCancellation(body: string) {
   const normalized = body.replace(/\s+/g, " ");
   const rest = normalized.replace(
     /\b(?:sinon|autrement|ou|o|de lo contrario|si no|en caso contrario|sonst|andernfalls|otherwise|or|altrimenti|caso contrário|anders)\s*,?\s*(?:j['’]annulerai|je demanderai (?:un|le) remboursement|cancelar[eé]|anular[eé]|pedir[eé] (?:un |el )?reembolso|storniere ich|werde ich .{0,30}stornieren|i(?: will|['’]ll) cancel|annullerò|cancelarei|annuleer ik)(?!\p{L})/iu,
@@ -76,6 +79,16 @@ export function transitScan(
     return s.registered && now - scan <= 36 * hour ? scan : null;
   return p.status === s.status && movingParcel(f, o.placedAt, s.number, now, s) ? scan : null;
 }
+
+export const uncertain: Record<SavLanguage, string> = {
+  fr: "Je ne peux pas vous garantir une date précise de livraison à ce stade.",
+  es: "Por ahora no podemos garantizar una fecha concreta de entrega.",
+  de: "Einen genauen Liefertermin können wir derzeit leider nicht garantieren.",
+  en: "We can’t guarantee a specific delivery date at this stage.",
+  it: "Al momento non possiamo garantire una data di consegna precisa.",
+  nl: "Op dit moment kunnen we geen exacte leverdatum garanderen.",
+  pt: "De momento, não podemos garantir uma data de entrega específica.",
+};
 
 const phrases: Record<SavLanguage, readonly [string, string, string]> = {
   fr: [
@@ -139,6 +152,7 @@ export function transitReply(
     p[0] + " " + t[6] + " · " + date + ".",
     c.track + "\n" + link,
     c.delay + " " + c.where,
+    firm ? null : uncertain[l],
     firm ? null : p[2],
     c.bye + "\n" + serviceSignature(shop, l),
   ]

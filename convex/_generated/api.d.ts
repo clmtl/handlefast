@@ -144,6 +144,7 @@ import type * as lib_ticketActivity from "../lib/ticketActivity.js";
 import type * as lib_ticketActivityPolicy from "../lib/ticketActivityPolicy.js";
 import type * as lib_trackingNotice from "../lib/trackingNotice.js";
 import type * as lib_trackingScenario from "../lib/trackingScenario.js";
+import type * as lib_transitUpdate from "../lib/transitUpdate.js";
 import type * as lib_webhookSignatures from "../lib/webhookSignatures.js";
 import type * as onboarding from "../onboarding.js";
 import type * as orderContact from "../orderContact.js";
@@ -319,6 +320,7 @@ declare const fullApi: ApiFromModules<{
   "lib/ticketActivityPolicy": typeof lib_ticketActivityPolicy;
   "lib/trackingNotice": typeof lib_trackingNotice;
   "lib/trackingScenario": typeof lib_trackingScenario;
+  "lib/transitUpdate": typeof lib_transitUpdate;
   "lib/webhookSignatures": typeof lib_webhookSignatures;
   onboarding: typeof onboarding;
   orderContact: typeof orderContact;
