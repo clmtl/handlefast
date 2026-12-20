@@ -25,7 +25,7 @@ export async function accessToken(ctx: ActionCtx, row: Doc<"shopifyConnections">
     !fresh.scope
       .split(",")
       .map((scope) => scope.trim())
-      .includes("read_orders")
+      .some((scope) => scope === "read_orders" || scope === "write_orders")
   )
     throw new Error("ShopifyOrdersPermissionMissing");
   await ctx.runMutation(internal.shopifySync.saveToken, {
