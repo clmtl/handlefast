@@ -48,15 +48,23 @@ export async function googleToken(grant: Record<string, string>) {
     throw new GmailError(result.error === "invalid_grant" ? "authorization" : "token");
   if (result.scope && !gmailScopes.every((scope) => result.scope?.split(" ").includes(scope)))
     throw new GmailError("permissions");
-  return { access: result.access_token, refresh: result.refresh_token };
+  return {
+    access: result.access_token,
+    refresh: result.refresh_token,
+    canMove:
+      result.scope?.split(" ").includes("https://www.googleapis.com/auth/gmail.modify") === true,
+  };
 }
 
-export async function accessToken(connection: Doc<"gmailConnections">) {
+export async function mailboxGrant(connection: Doc<"gmailConnections">) {
   const refresh_token = await decrypt(
     connection.encryptedRefresh,
     `gmail:${connection.shopId}:${connection.mailbox}`,
   );
-  return (await googleToken({ grant_type: "refresh_token", refresh_token })).access;
+  return googleToken({ grant_type: "refresh_token", refresh_token });
+}
+export async function accessToken(connection: Doc<"gmailConnections">) {
+  return (await mailboxGrant(connection)).access;
 }
 
 export async function gmailGet<T>(access: string, path: string): Promise<T> {
