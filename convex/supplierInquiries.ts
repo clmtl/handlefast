@@ -61,6 +61,73 @@ async function currentInquiryReceipt(
     return original;
   return latest;
 }
+function watchTracking(c: Doc<"supplierCases">) {
+  return (
+    !c.change &&
+    !c.urgent?.conditional &&
+    [3, 7, 8].includes(c.reason) &&
+    !!c.ticketId &&
+    !!c.openedAt &&
+    Date.now() - c.openedAt < 14 * 86400000
+  );
+}
+// Re-arm previously stopped investigations only when Gmail confirmed the
+// original acknowledgement. The monitor rechecks the exact remote thread.
+export const resumeTracking = internalMutation({
+  args: { receiptId: v.id("emailReceipts") },
+  returns: v.boolean(),
+  handler: async (ctx, { receiptId }) => {
+    const r = await ctx.db.get(receiptId);
+    if (
+      !r?.ticketVisible ||
+      r.humanReview?.status !== "open" ||
+      r.humanReview.updatedBy ||
+      r.humanReview.job ||
+      r.humanReview.editedDraft !== undefined ||
+      requiresSavApproval()
+    )
+      return false;
+    const reply = await ctx.db
+      .query("automaticReplies")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+      .order("desc")
+      .first();
+    if (
+      !reply?.incident ||
+      reply.status !== "sent" ||
+      reply.approvedBy ||
+      !reply.providerId ||
+      reply.sendProvider !== "gmail" ||
+      reply.shopId !== r.shopId
+    )
+      return false;
+    const c = await ctx.db
+      .query("supplierCases")
+      .withIndex("by_replyId", (q) => q.eq("replyId", reply._id))
+      .unique();
+    if (
+      !c ||
+      !watchTracking(c) ||
+      c.shopId !== r.shopId ||
+      c.gid !== reply.incident.input.gid ||
+      c.nextCheck ||
+      c.state !== "answered"
+    )
+      return false;
+    const settings = await ctx.db
+      .query("shopSettings")
+      .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
+      .unique();
+    const policy = effectiveReplyPolicy(settings);
+    if (!settings?.reassessmentSince || !policy.enabled || policy.revision !== reply.revision)
+      return false;
+    await ctx.db.patch(c._id, {
+      nextCheck: Date.now(),
+      note: "Contrôle de la réponse et du suivi en cours.",
+    });
+    return true;
+  },
+});
 async function end(
   ctx: MutationCtx,
   c: Doc<"supplierCases">,
@@ -68,15 +135,38 @@ async function end(
   note: string,
 ) {
   // A reply ends all reminders. Keep a read-only watch for an exact match, never interpret free text as proof.
-  const watch =
-    c.change &&
-    c.change.kind !== "reduce" &&
-    state !== "review" &&
-    c.openedAt &&
-    Date.now() - c.openedAt < 14 * 86400000;
-  await ctx.db.patch(c._id, { state, note, nextCheck: watch ? Date.now() + 3600000 : undefined });
   const row = await ctx.db.get(c.replyId);
+  const tracking =
+    watchTracking(c) &&
+    state !== "review" &&
+    row?.status === "sent" &&
+    row.sendProvider === "gmail" &&
+    !!row.providerId;
+  const watch =
+    tracking ||
+    (c.change &&
+      c.change.kind !== "reduce" &&
+      state !== "review" &&
+      c.openedAt &&
+      Date.now() - c.openedAt < 14 * 86400000);
+  await ctx.db.patch(c._id, { state, note, nextCheck: watch ? Date.now() + 3600000 : undefined });
   const receipt = row && (await currentInquiryReceipt(ctx, row, c));
+  if (
+    tracking &&
+    row?.status === "sent" &&
+    receipt?.ticketVisible &&
+    receipt.humanReview?.status === "open" &&
+    !receipt.humanReview.updatedBy &&
+    !receipt.humanReview.draftUpdatedBy &&
+    !receipt.humanReview.job &&
+    receipt.humanReview.editedDraft === undefined
+  ) {
+    await ctx.scheduler.runAfter(0, internal.reassessment.evaluate, {
+      id: receipt._id,
+      commit: true,
+    });
+    if (c.state === state) return;
+  }
   if (receipt && receipt.ticketVisible !== false) {
     if (c.change) {
       const latest = await ctx.db
@@ -113,6 +203,24 @@ export const scan = internalMutation({
         await end(ctx, c, "review", "Vérifier manuellement la suite de l’enquête.");
         continue;
       }
+      if (!c.change && !c.urgent?.conditional && watchTracking(c)) {
+        const row = await ctx.db.get(c.replyId);
+        const receipt = row && (await currentInquiryReceipt(ctx, row, c));
+        if (
+          !receipt?.ticketVisible ||
+          receipt.humanReview?.status !== "open" ||
+          receipt.humanReview.updatedBy ||
+          receipt.humanReview.editedDraft !== undefined ||
+          row?.status !== "sent"
+        ) {
+          await ctx.db.patch(c._id, {
+            nextCheck: undefined,
+            state: "review",
+            note: "Dossier repris ou conversation modifiée. Aucune relance envoyée.",
+          });
+          continue;
+        }
+      }
       const next = now + (c.urgent?.conditional ? 300000 : 3600000);
       await ctx.db.patch(c._id, {
         nextCheck:
@@ -146,6 +254,7 @@ export const checked = internalMutation({
       v.literal("changed"),
       v.literal("closed"),
       v.literal("quiet"),
+      v.literal("holding"),
       v.literal("unavailable"),
       v.literal("answered"),
     ),
@@ -153,7 +262,14 @@ export const checked = internalMutation({
   returns: v.boolean(),
   handler: async (ctx, { caseId, result, ticketId }) => {
     const c = await ctx.db.get(caseId);
-    if (!c || !["open", "reminded"].includes(c.state)) return false;
+    if (
+      !c ||
+      !(
+        ["open", "reminded"].includes(c.state) ||
+        (watchTracking(c) && !!c.nextCheck && ["answered", "closed"].includes(c.state))
+      )
+    )
+      return false;
     const cancel = result === "impossible";
     if (ticketId && ticketId !== c.ticketId) return false;
     if (cancel && (!ticketId || !c.urgent?.conditional || !c.before || ![7, 8].includes(c.reason)))
@@ -172,7 +288,9 @@ export const checked = internalMutation({
         "answered",
         c.change
           ? "Réponse ou changement détecté. Vérifier la demande dans Flowpallet et la commande avant confirmation au client. Remboursement manuel."
-          : "Un nouveau message figure dans le dossier Flowpallet. Le lire et répondre au client.",
+          : watchTracking(c)
+            ? "Réponse reçue. Surveillance du suivi pour confirmer le prochain mouvement."
+            : "Un nouveau message figure dans le dossier Flowpallet. Le lire et répondre au client.",
       );
       return false;
     }
@@ -186,6 +304,18 @@ export const checked = internalMutation({
       return false;
     }
     const now = Date.now();
+    if (c.state === "closed" || (c.state === "answered" && result !== "holding")) return false;
+    if (
+      result === "holding" &&
+      (!watchTracking(c) || c.urgent || c.remindedAt || ticketId !== c.ticketId)
+    )
+      return false;
+    if (c.state === "answered" && result === "holding" && !c.remindedAt && !c.urgent) {
+      await ctx.db.patch(c._id, {
+        state: "open",
+        note: "Réponse provisoire. Suivi automatique en cours, relance maintenue.",
+      });
+    }
     if (!c.ticketId || (!cancel && (c.remindedAt || !c.remindAt || now < c.remindAt))) return false;
     const reply = await ctx.db.get(c.replyId);
     const receipt = reply && (await currentInquiryReceipt(ctx, reply, c));

@@ -24,6 +24,35 @@ function plain(m: M) {
     .trim();
 }
 
+// Short shipping-speed chasers can arrive in separate threads a day apart.
+// Match only a single request; exclusions and the actual order are rechecked
+// before resolving the copy.
+export function dispatchChaser(text: string) {
+  const t = readableText(text.split(/\n>|-----/)[0])
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+  return (
+    !incidentRisk(t) &&
+    !/wenn|falls|nicht |adresse|geld|garant|express|bis (?:zum|am)|\d|https?:|und /i.test(t) &&
+    /^(?:könnt(?:et)? ihr (?:das |die |den |mein(?:e|en)? )?[\p{L} -]{0,40}so schnell wie möglich versenden|ich bitte um schnelle versendung(?: des artikels)?)(?:,? wegen weihnachten)?[?!. ]*(?:mit freundlichen grüßen [\p{L} '-]{2,64})?$/iu.test(
+      t,
+    )
+  );
+}
+function dispatchPair(a: R, b: R, m: M, n: M) {
+  return (
+    a.shopId === b.shopId &&
+    tracking(a) &&
+    tracking(b) &&
+    !m.attachmentCount &&
+    !n.attachmentCount &&
+    !m.cc.length &&
+    !n.cc.length &&
+    dispatchChaser(m.text ?? "") &&
+    dispatchChaser(n.text ?? "")
+  );
+}
 export function sameRequest(a: R, b: R, m: M, n: M) {
   if (
     a.organizationId !== b.organizationId ||
@@ -43,6 +72,7 @@ export function sameRequest(a: R, b: R, m: M, n: M) {
   const refs = emailOrderReferences(m),
     other = emailOrderReferences(n);
   if (refs.join("|") !== other.join("|")) return false;
+  if (refs.length === 1 && dispatchPair(a, b, m, n)) return true;
   if (
     x === y &&
     x.length >= 32 &&
@@ -191,7 +221,7 @@ export async function resolveAnsweredCopy(ctx: MutationCtx, r: R, preview = fals
     primary.relatedRequest ||
     primary.expiresAt <= Date.now() ||
     !["waiting_customer", "resolved"].includes(primary.humanReview?.status ?? "") ||
-    Math.abs(primary.receivedAt - r.receivedAt) > 20 * 60000
+    Math.abs(primary.receivedAt - r.receivedAt) > period
   )
     return false;
   const [m, n] = await Promise.all([message(ctx, r), message(ctx, primary)]);
@@ -201,6 +231,7 @@ export async function resolveAnsweredCopy(ctx: MutationCtx, r: R, preview = fals
     m.attachmentCount ||
     n.attachmentCount ||
     !sameRequest(r, primary, m, n) ||
+    (Math.abs(primary.receivedAt - r.receivedAt) > 20 * 60000 && !dispatchPair(r, primary, m, n)) ||
     incidentRisk(plain(m)) ||
     incidentRisk(plain(n)) ||
     m.cc.length ||
@@ -216,11 +247,22 @@ export async function resolveAnsweredCopy(ctx: MutationCtx, r: R, preview = fals
     .withIndex("by_conversationId_and_receivedAt", (q) => q.eq("conversationId", conversation._id))
     .take(2);
   if (copies.length !== 1 || copies[0]._id !== m._id) return false;
+  const attempts = await ctx.db
+    .query("automaticReplies")
+    .withIndex("by_receiptId", (q) => q.eq("receiptId", r._id))
+    .take(2);
   if (
-    await ctx.db
-      .query("automaticReplies")
-      .withIndex("by_receiptId", (q) => q.eq("receiptId", r._id))
-      .first()
+    attempts.length &&
+    !(
+      attempts.length === 1 &&
+      dispatchPair(r, primary, m, n) &&
+      attempts[0].status === "cancelled" &&
+      attempts[0].reason === "tracking_unavailable" &&
+      !attempts[0].approvedBy &&
+      !attempts[0].attempts &&
+      !attempts[0].providerId &&
+      !attempts[0].acceptanceUncertain
+    )
   )
     return false;
   const refs = emailOrderReferences(m);
