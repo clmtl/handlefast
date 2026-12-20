@@ -9,6 +9,7 @@ import { validMailbox } from "./lib/automaticReplyPolicy";
 import { trustedBuyer } from "./lib/changePolicy";
 import { orderReferences } from "./lib/commerceModel";
 import { MAX_EMAIL_BYTES, RAW_EMAIL_CONTENT_TYPE } from "./lib/emailPolicy";
+import { emailBodyText } from "./lib/emailTranslationPolicy";
 import { GmailError, gmailApi, gmailGet, mailboxGrant } from "./lib/gmailApi";
 
 type Page = {
@@ -180,7 +181,12 @@ export async function verifiedSpam(raw: string) {
     m.replyTo?.some((x) => x.address?.toLowerCase() !== sender)
   )
     return null;
-  return { sender, ref: refs[0], messageId: m.messageId, body: m.text?.slice(0, 800) ?? "" };
+  return {
+    sender,
+    ref: refs[0],
+    messageId: m.messageId,
+    body: emailBodyText(m.text, m.html).slice(0, 1200),
+  };
 }
 
 async function restoreInbox(access: string, id: string) {
