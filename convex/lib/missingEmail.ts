@@ -90,7 +90,13 @@ export function missingContact(m: Doc<"supportMessages">, o: Doc<"shopifyOrders"
   );
 }
 
-export function movingParcel(f: FlowResult, placedAt: number, number: string, now: number) {
+export function movingParcel(
+  f: FlowResult,
+  placedAt: number,
+  number: string,
+  now: number,
+  local?: Pick<Doc<"orderShipments">, "number" | "status" | "events" | "syncedAt" | "error">,
+) {
   const p = f.parcels[0];
   return (
     f.stage === "Shipped" &&
@@ -102,7 +108,15 @@ export function movingParcel(f: FlowResult, placedAt: number, number: string, no
     f.parcels.length === 1 &&
     p.number === number &&
     !p.degraded &&
-    !p.confirmLocally &&
+    (!p.confirmLocally ||
+      (!!local &&
+        local.number === number &&
+        local.status === p.status &&
+        !local.error &&
+        !!local.syncedAt &&
+        local.syncedAt <= now &&
+        now - local.syncedAt <= 12 * 3600000 &&
+        local.events.find((e) => e.time !== null)?.time === p.lastScan)) &&
     ["InTransit", "OutForDelivery"].includes(p.status) &&
     !!p.lastScan &&
     p.lastScan >= placedAt &&

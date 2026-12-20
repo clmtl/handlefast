@@ -125,7 +125,7 @@ export const lookup = internalMutation({
   },
 });
 
-async function requestParcel(
+export async function requestParcel(
   ctx: MutationCtx,
   shipment: Doc<"orderShipments">,
   now: number,

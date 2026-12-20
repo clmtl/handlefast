@@ -364,6 +364,9 @@ export async function inspectAgain(
             s?.number,
             s?.status,
             s?.eventAt,
+            s?.events[0]?.time,
+            s?.syncedAt,
+            s?.error,
           ]
         : null,
       policy.revision,
