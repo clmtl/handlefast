@@ -326,3 +326,63 @@ export const health = query({
     return connections.filter((row) => row !== null);
   },
 });
+
+// A forwarded spam alert is a pointer only. Verify against the original in
+// this shop's Gmail and an actual order before accepting or moving anything.
+export const relaySource = internalQuery({
+  args: { receiptId: v.id("emailReceipts") },
+  handler: async (ctx, { receiptId }) => {
+    const r = await ctx.db.get(receiptId);
+    if (
+      !r?.ticketVisible ||
+      r.humanReview?.status !== "open" ||
+      r.triage?.bucket !== "sav" ||
+      r.expiresAt <= Date.now()
+    )
+      return null;
+    const g = await gmailConnection(ctx, r.shopId);
+    const m = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+      .unique();
+    const id = m?.subject?.match(/^\[Spam Gmail\] HFGM([0-9A-F]{10,24}) - /)?.[1].toLowerCase();
+    if (!m || !g || !id || m.shopId !== g.shopId || m.from.address.toLowerCase() !== g.mailbox)
+      return null;
+    const header = (name: string) => m.headers.find((x) => x.name === name)?.value.trim();
+    const sender = header("x-handlefast-original-from")?.toLowerCase();
+    const messageId = header("x-handlefast-original-message-id");
+    if (
+      header("x-handlefast-spam") !== "gmail" ||
+      header("auto-submitted") !== "auto-generated" ||
+      !sender ||
+      !messageId
+    )
+      return null;
+    return { connection: g._id, id, sender, messageId };
+  },
+});
+
+export const customerOrder = internalQuery({
+  args: { id: v.id("gmailConnections"), sender: v.string(), ref: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, { id, sender, ref }) => {
+    const g = await ctx.db.get(id);
+    if (!g || !(await ready(ctx, g)) || sender === g.mailbox || sender === g.sender) return false;
+    const c = await ctx.db
+      .query("shopifyConnections")
+      .withIndex("by_shopId", (q) => q.eq("shopId", g.shopId))
+      .unique();
+    if (c?.status !== "active" || c.error || !c.syncedAt || Date.now() - c.syncedAt > 3600000)
+      return false;
+    const found = await ctx.db
+      .query("shopifyOrders")
+      .withIndex("by_shopId_and_generation_and_name", (q) =>
+        q
+          .eq("shopId", g.shopId)
+          .eq("generation", c.generation)
+          .eq("name", "#" + ref),
+      )
+      .take(2);
+    return found.length === 1 && found[0].email === sender && found[0].connectionId === c._id;
+  },
+});
