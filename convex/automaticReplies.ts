@@ -1657,7 +1657,24 @@ export const claimSend = internalMutation({
       await stop(ctx, row, "unsafe_link");
       return null;
     }
-    if (row.reassessment) {
+    if (row.reassessment?.reviewed) {
+      const current = await reviewSource(ctx, receipt._id, id);
+      if (
+        !connection ||
+        row.attempts ||
+        Date.now() - row.reassessment.checkedAt > 60000 ||
+        !current ||
+        current.key !== row.reassessment.fingerprint ||
+        current.prior !== row.reassessment.prior ||
+        current.revision !== row.revision ||
+        current.from !== row.payload.from ||
+        current.to !== row.payload.to[0] ||
+        current.conversationId !== row.conversationId
+      ) {
+        await stop(ctx, row, "context_changed");
+        return null;
+      }
+    } else if (row.reassessment) {
       const current = await inspectAgain(
         ctx,
         receipt._id,
@@ -3026,5 +3043,191 @@ export const checkedProduct = internalMutation({
     if (!valid) await stop(ctx, row, "product_changed");
     else await ctx.db.patch(id, { product: { ...row.product, verifiedAt: Date.now() } });
     return null;
+  },
+});
+
+// A deployment operator can review a specific reply to a specific inbound
+// message. A preview is not a reservation. Recheck at commit and at dispatch.
+async function reviewSource(
+  ctx: MutationCtx,
+  receiptId: Id<"emailReceipts">,
+  skip?: Id<"automaticReplies">,
+) {
+  const r = await ctx.db.get(receiptId),
+    h = r?.humanReview;
+  if (
+    requiresSavApproval() ||
+    !r?.ticketVisible ||
+    h?.status !== "open" ||
+    h.job ||
+    h.editedDraft !== undefined ||
+    h.updatedBy ||
+    r.source ||
+    r.proactiveNoticeId ||
+    r.relatedRequest ||
+    r.automationBlock === "duplicate_request" ||
+    Date.now() < r.receivedAt + AUTO_REPLY_DELAY ||
+    Date.now() - r.receivedAt > 14 * 86400000
+  )
+    return null;
+  const shop = await ctx.db.get(r.shopId);
+  const policy = effectiveReplyPolicy(
+    await ctx.db
+      .query("shopSettings")
+      .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
+      .unique(),
+  );
+  const g = await gmailConnection(ctx, r.shopId);
+  if (!shop || !policy.enabled || !g || shop.organizationId !== r.organizationId) return null;
+  const rows = await ctx.db
+    .query("automaticReplies")
+    .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+    .take(10);
+  const previous = rows.filter((x) => x._id !== skip);
+  if (
+    rows.length >= 10 ||
+    previous.some(
+      (x) =>
+        x.acceptanceUncertain ||
+        x.providerId ||
+        x.sentAt ||
+        !["cancelled", "failed"].includes(x.status) ||
+        (x.attempts && x.reason !== "provider_rejected"),
+    )
+  )
+    return null;
+  const parent = await ctx.db
+    .query("supportMessages")
+    .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+    .unique();
+  if (
+    !parent?.conversationId ||
+    parent.shopId !== r.shopId ||
+    parent.cc.length ||
+    !validMessageId(parent.messageId)
+  )
+    return null;
+  const conversation = await ctx.db.get(parent.conversationId);
+  if (conversation?.ticketReceiptId !== receiptId) return null;
+  const last = await ctx.db
+    .query("supportMessages")
+    .withIndex("by_conversationId_and_receivedAt", (q) =>
+      q.eq("conversationId", parent.conversationId),
+    )
+    .order("desc")
+    .first();
+  let prior: string | undefined;
+  if (
+    last?.direction === "outbound" &&
+    last.receiptId &&
+    previous.some((x) => x.reason === "provider_rejected")
+  ) {
+    const copy = await ctx.db.get(last.receiptId);
+    if (copy?.gmail?.sent && copy.gmail.threadId === parent.gmailThreadId)
+      prior = copy.key.split(":").at(-1);
+  }
+  if (previous.some((x) => x.attempts) && !prior) return null;
+  const dest = await manualReplyTarget(
+    ctx,
+    r,
+    prior ? { mailbox: g.mailbox, id: prior } : undefined,
+  );
+  if (!dest || dest.from !== g.mailbox || dest.to !== parent.from.address.toLowerCase())
+    return null;
+  const { from, to, conversationId } = dest;
+  const key = await sha256(
+    JSON.stringify([
+      receiptId,
+      h.updatedAt,
+      parent._id,
+      parent.messageId,
+      last?._id,
+      conversationId,
+      shop._id,
+      from,
+      to,
+      prior,
+      policy.revision,
+      previous.map((x) => [x._id, x.status, x.attempts]),
+    ]),
+  );
+  return {
+    r,
+    shop,
+    key,
+    from,
+    to,
+    prior,
+    conversationId,
+    messageId: parent.messageId,
+    references: parent.references,
+    revision: policy.revision,
+  };
+}
+export const reviewedFollowup = internalMutation({
+  args: {
+    receiptId: v.id("emailReceipts"),
+    text: v.string(),
+    subject: v.string(),
+    language: v.union(v.literal("fr"), v.literal("es"), v.literal("de")),
+    confirm: v.optional(v.string()),
+  },
+  handler: async (ctx, { receiptId, text, subject, language, confirm }) => {
+    const s = await reviewSource(ctx, receiptId);
+    if (
+      !s ||
+      !text.trim() ||
+      text.length > 3500 ||
+      !subject.trim() ||
+      subject.length > 120 ||
+      /[\r\n]/.test(subject) ||
+      containsPrivateOrderLink(text + subject) ||
+      hasDirectTrackingLink(text + subject)
+    )
+      return { state: "blocked" };
+    const { r, shop, key, from, to, prior, conversationId, messageId, references, revision } = s;
+    const body = signSupportReply(text, serviceSignature(shop, language));
+    const fingerprint = await sha256(JSON.stringify([key, body, subject, language]));
+    if (!confirm) return { state: "preview", fingerprint, shop: shop.name, to, from };
+    if (confirm !== fingerprint || (await holdRelated(ctx, r))) return { state: "changed" };
+    const now = Date.now();
+    const id = await ctx.db.insert("automaticReplies", {
+      shopId: r.shopId,
+      receiptId,
+      conversationId,
+      revision,
+      processVersion: PROCESS_VERSION,
+      createdAt: now,
+      expiresAt: Math.min(r.expiresAt, now + 300000),
+      nextAttemptAt: now,
+      status: "ready",
+      attempts: 0,
+      replyToken: crypto.randomUUID(),
+      contextKey: key,
+      reassessment: { reviewed: true, fingerprint: key, prior, checkedAt: now },
+      plan: {
+        intent: "reviewed_followup",
+        requiresAction: false,
+        confidence: 1,
+        customerLocale: language,
+      },
+      payload: {
+        from,
+        to: [to],
+        reply_to: from,
+        text: body,
+        subject: "Re: " + subject,
+        headers: {
+          "In-Reply-To": messageId,
+          References: [...references, messageId].filter(validMessageId).slice(-20).join(" "),
+          "Auto-Submitted": "auto-replied",
+          "X-Auto-Response-Suppress": "All",
+          "X-HandleFast-Auto-Reply": "1",
+        },
+      },
+    });
+    await ctx.db.patch(conversationId, { autoReplyReservedAt: now });
+    await ctx.scheduler.runAfter(0, internal.automaticReplyProcessing.send, { id });
+    return { state: "queued", id };
   },
 });

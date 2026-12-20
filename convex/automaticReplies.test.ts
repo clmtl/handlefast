@@ -5015,3 +5015,28 @@ test("a dispatch acknowledgement does not claim handover before carrier confirma
   expect(copy).toContain("pluschwelt.com/");
   expect(copy).not.toMatch(/unterwegs|17track|übernommen|wurde versendet/i);
 });
+
+test("operator reply must match the preview, is single-use, and still checks for a draft at send", async () => {
+  const f = await followUpFixture();
+  const args = {
+    receiptId: f.receiptId,
+    text: "Bonjour",
+    subject: "Suivi",
+    language: "fr" as const,
+  };
+  const run = internal.automaticReplies.reviewedFollowup;
+  const p = await f.t.mutation(run, args);
+  expect(p.state).toBe("preview");
+  const confirm = p.fingerprint;
+  expect((await f.t.mutation(run, { ...args, confirm, text: "Modified" })).state).toBe("changed");
+  const x = await f.t.mutation(run, { ...args, confirm });
+  expect(x.state).toBe("queued");
+  expect((await f.t.mutation(run, { ...args, confirm })).state).toBe("blocked");
+  if (!x.id) throw Error();
+  const h = (await receipt(f))?.humanReview;
+  if (!h) throw Error();
+  await f.t.run(async (ctx) =>
+    ctx.db.patch(f.receiptId, { humanReview: { ...h, editedDraft: "nouveau" } }),
+  );
+  expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: x.id })).toBeNull();
+});
