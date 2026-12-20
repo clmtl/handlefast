@@ -19,6 +19,7 @@ test.each(
     expect(body).toContain("| Store");
   }
   expect(firm).not.toEqual(update);
+  if (lang === "es") expect(update).toContain("no podemos garantizar una fecha");
   if (lang === "fr") {
     expect(firm).toContain("dépass");
     expect(firm).not.toContain("écrire pour");
@@ -28,6 +29,7 @@ test.each(
 test("distinguish a future cancellation, a firm request and a dispute", () => {
   for (const b of [
     "Quiero información o cancelaré el pedido",
+    "No responde el teléfono, querría información sobre el pedido o cancelaré el\npedido, ya que lo quiero para navidad.",
     "de lo contrario\ncancelare el pedido",
     "Où est le colis ? Sinon j’annulerai",
     "Otherwise I will cancel",
@@ -35,6 +37,7 @@ test("distinguish a future cancellation, a firm request and a dispute", () => {
     expect(transitCandidate("tracking_issue", b, "", false)).toBe(true);
     expect(compatibleTransit("conditional", "tracking_issue", b)).toBe(true);
     expect(compatibleTransit("delay", "tracking_issue", b)).toBe(false);
+    expect(compatibleTransit("request", "tracking_issue", b)).toBe(false);
   }
   expect(
     transitCandidate("refund", "Je veux un remboursement, j’ai saisi la DGCCRF", "", true),
