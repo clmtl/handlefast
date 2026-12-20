@@ -24,6 +24,28 @@ function plain(m: M) {
     .trim();
 }
 
+// Shopify confirmations can list the payment method on its own line. Only
+// ignore that exact line inside a quoted confirmation of the same order.
+// Any dispute mentioned by the buyer or elsewhere in the quote still blocks.
+function copyRisk(m: M) {
+  if (!incidentRisk(plain(m))) return false;
+  const text = m.text ?? "";
+  const refs = emailOrderReferences(m);
+  const marker = /\n-{5,}\s*Ursprüngliche Nachricht\s*-{5,}\s*Von:/iu.exec(text);
+  if (
+    !marker ||
+    refs.length !== 1 ||
+    !dispatchChaser(text.slice(0, marker.index)) ||
+    !/^RE:\s*Bestellung #?[A-Z0-9-]+ bestätigt$/iu.test(m.subject ?? "")
+  )
+    return true;
+  const quote = text.slice(marker.index);
+  if (!quote.toUpperCase().includes("BESTELLUNG #" + refs[0])) return true;
+  return incidentRisk(
+    readableText(text.slice(0, marker.index) + quote.replace(/^[ \t]*paypal[ \t]*\r?$/gim, "")),
+  );
+}
+
 // Short shipping-speed chasers can arrive in separate threads a day apart.
 // Match only a single request; exclusions and the actual order are rechecked
 // before resolving the copy.
@@ -232,8 +254,8 @@ export async function resolveAnsweredCopy(ctx: MutationCtx, r: R, preview = fals
     n.attachmentCount ||
     !sameRequest(r, primary, m, n) ||
     (Math.abs(primary.receivedAt - r.receivedAt) > 20 * 60000 && !dispatchPair(r, primary, m, n)) ||
-    incidentRisk(plain(m)) ||
-    incidentRisk(plain(n)) ||
+    copyRisk(m) ||
+    copyRisk(n) ||
     m.cc.length ||
     n.cc.length ||
     m.organizationId !== r.organizationId ||
