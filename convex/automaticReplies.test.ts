@@ -4507,4 +4507,27 @@ test.each([
   const sent = await f.t.mutation(internal.automaticReplies.claimSend, { id: row._id });
   if (kind === "changed") expect(sent).toBeNull();
   else expect(sent?.gmail).toMatchObject({ strictThread: true });
+  if (kind === "fresh" && sent) {
+    const claim = { id: row._id, preview: false };
+    expect(await f.t.mutation(internal.orderContact.claim, claim)).toBeNull();
+    await f.t.mutation(internal.automaticReplies.sent, {
+      id: row._id,
+      token: sent.token,
+      providerId: "provider",
+      gmailThreadId: "thread",
+    });
+    expect(await f.t.mutation(internal.orderContact.claim, claim)).toBeNull();
+    await f.t.run((ctx) =>
+      ctx.db.patch(f.connectionId, { scopes: ["read_orders", "read_discounts", "write_orders"] }),
+    );
+    expect(
+      await f.t.mutation(internal.orderContact.claim, { ...claim, preview: true }),
+    ).toMatchObject({ to: "client@example.com", order: { _id: orderId } });
+    expect(await f.t.mutation(internal.orderContact.claim, claim)).toMatchObject({
+      to: "client@example.com",
+    });
+    expect(await f.t.mutation(internal.orderContact.claim, claim)).toBeNull();
+    await f.t.mutation(internal.orderContact.finish, { id: row._id, confirmed: true });
+    expect((await f.t.run((ctx) => ctx.db.get(orderId)))?.email).toBe("client@example.com");
+  }
 });

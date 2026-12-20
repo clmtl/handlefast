@@ -255,6 +255,7 @@ export default defineSchema({
     "variant",
   ]),
   automaticReplies: defineTable(automaticReplyFields)
+    .index("by_contactOrder", ["contactOrder"])
     .index("by_returnStep_orderId", ["returnStep.orderId"])
     .index("by_shopId_and_gmailThreadId", ["shopId", "gmailThreadId"])
     .index("by_conversationId", ["conversationId"])

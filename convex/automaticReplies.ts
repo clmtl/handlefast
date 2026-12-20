@@ -1797,6 +1797,8 @@ export const sent = internalMutation({
       token: undefined,
       reason: undefined,
     });
+    if (row.reassessment?.missingOrder && row.plan?.intent === "followup_missing_contact_shipped")
+      await ctx.scheduler.runAfter(0, internal.orderContact.fill, { id });
     const receipt = await ctx.db.get(row.receiptId);
     if (receipt) {
       await recordTicketActivity(

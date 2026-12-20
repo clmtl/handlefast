@@ -10,7 +10,7 @@ import {
 import { effectiveReplyPolicy, validMessageId } from "./lib/automaticReplyPolicy";
 import { normalizeOrder, ORDER_QUERY, shopifyGraphql } from "./lib/commerceProviders";
 import type { FlowResult } from "./lib/flowLogistics";
-import { foundReply, movingParcel } from "./lib/missingEmail";
+import { foundReply, missingLanguage, movingParcel } from "./lib/missingEmail";
 import { type Checked, inspectAgain, retryWindow } from "./lib/reassessment";
 import { compose, planAgain, supplierUpdate } from "./lib/reassessmentCopy";
 import { holdRelated } from "./lib/relatedRequest";
@@ -165,14 +165,23 @@ async function decide(ctx: ActionCtx, s: Checked): Promise<Verdict> {
           (parcel.status !== "Unavailable" && parcel.status !== p.status)
         )
           return hold("tracking_unavailable");
-        const text = foundReply(s.domain, parcel.number, s.shop);
+        const input = [s.subject, s.body].join(" ");
+        const language = missingLanguage(input);
+        if (!language) return hold("review_required");
+        const text = foundReply(
+          s.domain,
+          parcel.number,
+          s.shop,
+          language,
+          /rembours|reembols|devuelvan|erstattung|refund/i.test(input),
+        );
         if (!text || hasDirectTrackingLink(text) || containsPrivateOrderLink(text))
           return hold("review_required");
         return {
           reason: "ready",
           intent: "missing_contact_shipped",
           confidence: 1,
-          language: "fr",
+          language,
           text,
         };
       }
@@ -284,7 +293,13 @@ export const finish = internalMutation({
       attempts: 0,
       replyToken: crypto.randomUUID(),
       contextKey: key,
-      reassessment: { reviewedMissingOrder, fingerprint: key, prior, checkedAt: now },
+      reassessment: {
+        reviewedMissingOrder,
+        missingOrder: current.missing ? current.order?._id : undefined,
+        fingerprint: key,
+        prior,
+        checkedAt: now,
+      },
       plan: {
         intent: `followup_${intent}`,
         requiresAction: false,
