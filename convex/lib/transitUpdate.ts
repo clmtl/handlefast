@@ -1,0 +1,147 @@
+import type { Doc } from "../_generated/dataModel";
+import type { FlowResult } from "./flowLogistics";
+import { movingParcel } from "./missingEmail";
+import { copy, type SavLanguage, serviceSignature } from "./savCopy";
+import { incidentPhrases } from "./savIncidents";
+import { shipmentTrackingUrl } from "./storefrontTrackingShops";
+
+const request =
+  /annul|rétract|retract|rembours|cancel|anular|anulación|reembols|desistimiento|storn|widerruf|erstatt|refund|withdraw|rimborso|recesso|herroep|terugbetal/i;
+const exclude =
+  /chargeback|paypal|klarna|dgccrf|consumo|anwalt|avocat|abogado|lawyer|litig|fraud|mise en demeure|ultimatum|nachfrist|plazo adicional|denuncia|plainte|arnaque|scam|betrug|estafa|phishing|défect|cassé|broken|defect|defekt|endommag|modifi|cambio|rücksend|umtausch|renvoi|réexpédi|supplier|china|chine|中国|fournisseur|proveedor|lieferant|ignore previous|prompt|system message|https?:\/\//i;
+
+export function transitCandidate(category: string, body: string, subject: string, late: boolean) {
+  if (!body.trim() || body.length > 1800 || exclude.test(body + " " + subject)) return false;
+  if (category === "refund" || category === "cancellation") return request.test(body);
+  return (
+    ["order_status", "delivery_deadline", "delivery_issue", "tracking_issue"].includes(category) &&
+    (request.test(body) || late)
+  );
+}
+
+// An explicit present request must never be treated as a hypothetical cancellation.
+export function compatibleTransit(kind: string, category: string, body: string) {
+  if (kind === "request") return request.test(body);
+  if (category === "refund" || category === "cancellation") return false;
+  if (kind === "delay") return !request.test(body);
+  if (kind !== "conditional") return false;
+  const normalized = body.replace(/\s+/g, " ");
+  const rest = normalized.replace(
+    /\b(?:sinon|autrement|ou|o|de lo contrario|si no|en caso contrario|sonst|andernfalls|otherwise|or|altrimenti|caso contrário|anders)\s*,?\s*(?:j['’]annulerai|je demanderai (?:un|le) remboursement|cancelar[eé]|anular[eé]|pedir[eé] (?:un |el )?reembolso|storniere ich|werde ich .{0,30}stornieren|i(?: will|['’]ll) cancel|annullerò|cancelarei|annuleer ik)(?!\p{L})/iu,
+    "",
+  );
+  return rest !== normalized && !request.test(rest);
+}
+
+export function transitScan(
+  f: FlowResult,
+  o: Pick<Doc<"shopifyOrders">, "placedAt">,
+  s: Pick<
+    Doc<"orderShipments">,
+    "number" | "status" | "events" | "syncedAt" | "error" | "milestones" | "registered"
+  >,
+  now: number,
+) {
+  const scan = s.events[0]?.time;
+  const hour = 3600000;
+  if (
+    !scan ||
+    !s.syncedAt ||
+    s.error ||
+    s.syncedAt > now ||
+    now - s.syncedAt > 12 * hour ||
+    !["InTransit", "OutForDelivery"].includes(s.status) ||
+    s.milestones?.delivered ||
+    scan < o.placedAt ||
+    scan > now ||
+    now - scan > (s.status === "OutForDelivery" ? 12 : 72) * hour
+  )
+    return null;
+  const p = f.parcels[0];
+  if (
+    !p ||
+    f.checkedAt > now ||
+    now - f.checkedAt > 60000 ||
+    f.stage !== "Shipped" ||
+    f.ticket ||
+    f.ticketUnavailable ||
+    f.trackingUnavailable ||
+    f.parcels.length !== 1 ||
+    p.number !== s.number
+  )
+    return null;
+  // Flowpallet can still be subscribing to this number. Use only a fresh,
+  // registered carrier event, never an ambiguous or conflicting supplier status.
+  if (p.status === "SUBSCRIBING" && p.lastScan === null)
+    return s.registered && now - scan <= 36 * hour ? scan : null;
+  return p.status === s.status && movingParcel(f, o.placedAt, s.number, now, s) ? scan : null;
+}
+
+const phrases: Record<SavLanguage, readonly [string, string, string]> = {
+  fr: [
+    "D’après le transporteur, votre colis est en cours d’acheminement.",
+    "Nous avons bien enregistré votre demande à la date de votre message. Nous ne pouvons pas garantir l’interruption du transport. Notre équipe vous indiquera les prochaines étapes sans que vous ayez à renouveler votre demande.",
+    "Si l’article ne vous convient pas à réception, vous pouvez nous écrire pour organiser un retour.",
+  ],
+  es: [
+    "Según la última actualización del transportista, tu paquete está en camino.",
+    "Hemos registrado tu solicitud desde tu primer mensaje al respecto. El envío ya está en marcha y no podemos garantizar que se pueda detener. Nuestro equipo te indicará los siguientes pasos sin que tengas que repetir la solicitud.",
+    "Si el artículo no te convence cuando lo recibas, puedes escribirnos para gestionar una devolución.",
+  ],
+  de: [
+    "Laut der letzten Meldung des Paketdienstes ist Ihr Paket unterwegs.",
+    "Wir haben Ihr Anliegen mit Eingang Ihrer Nachricht erfasst. Der Versand läuft bereits und wir können nicht garantieren, dass er noch gestoppt werden kann. Unser Team informiert Sie über die nächsten Schritte. Sie müssen Ihre Anfrage nicht erneut stellen.",
+    "Sollte Ihnen der Artikel nach Erhalt nicht zusagen, können Sie uns für eine Rücksendung schreiben.",
+  ],
+  en: [
+    "The latest carrier update shows that your parcel is on its way.",
+    "We recorded your request when we received your message. Your parcel is already on its way and we can’t guarantee that we can stop it. Our team will follow up with the next steps. You don’t need to repeat your request.",
+    "If the item doesn’t suit you when it arrives, you can contact us to arrange a return.",
+  ],
+  it: [
+    "Secondo l’ultimo aggiornamento del corriere, il pacco è in transito.",
+    "Abbiamo registrato la richiesta alla ricezione del messaggio. Non possiamo garantire di poter fermare la spedizione. Ti indicheremo come procedere senza che tu debba ripetere la richiesta.",
+    "Se alla consegna il prodotto non ti soddisfa, puoi scriverci per il reso.",
+  ],
+  nl: [
+    "De laatste melding van de vervoerder geeft aan dat uw pakket onderweg is.",
+    "Wij hebben uw verzoek bij ontvangst geregistreerd. We kunnen niet garanderen dat we de zending kunnen stoppen. Wij laten u weten wat de volgende stappen zijn. U hoeft uw verzoek niet te herhalen.",
+    "Als het artikel na ontvangst niet bevalt, kunt u ons schrijven om het terug te sturen.",
+  ],
+  pt: [
+    "A última atualização da transportadora indica que a encomenda está a caminho.",
+    "Registámos o pedido quando recebemos a sua mensagem. Não podemos garantir a interrupção do envio. A nossa equipa indicará os próximos passos sem que tenha de repetir o pedido.",
+    "Se o artigo não lhe agradar quando o receber, pode escrever-nos para organizar a devolução.",
+  ],
+};
+
+export function transitReply(
+  l: SavLanguage,
+  shop: { name: string; supportSignatureName?: string },
+  domain: string,
+  number: string,
+  scan: number,
+  timezone: string,
+  late: boolean,
+  firm: boolean,
+) {
+  const link = shipmentTrackingUrl(domain, number);
+  if (!link) return null;
+  const c = copy[l],
+    t = incidentPhrases[l],
+    p = phrases[l];
+  const date = new Intl.DateTimeFormat(l, { dateStyle: "long", timeZone: timezone }).format(scan);
+  return [
+    c.hello + ",",
+    t[0],
+    late ? t[3] : null,
+    firm ? p[1] : null,
+    p[0] + " " + t[6] + " · " + date + ".",
+    c.track + "\n" + link,
+    c.delay + " " + c.where,
+    firm ? null : p[2],
+    c.bye + "\n" + serviceSignature(shop, l),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
