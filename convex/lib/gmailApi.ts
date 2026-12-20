@@ -82,6 +82,7 @@ export async function gmailGet<T>(access: string, path: string): Promise<T> {
 }
 
 export const gmailTarget = v.object({
+  mirror: v.optional(v.object({ receipt: v.string(), ses: v.string() })),
   id: v.id("gmailConnections"),
   threadId: v.optional(v.string()),
   after: v.optional(v.number()),
@@ -106,7 +107,12 @@ export async function replyTarget(
     .query("supportMessages")
     .withIndex("by_receiptId", (q) => q.eq("receiptId", row.receiptId))
     .first();
+  const copy = (await ctx.db.get(row.receiptId))?.gmailCopy;
   return {
+    mirror:
+      copy?.status === "sent" && copy.sentMessageId
+        ? { receipt: row.receiptId, ses: copy.sentMessageId }
+        : undefined,
     id: connection._id,
     threadId: parent?.gmailThreadId,
     after: parent?.receivedAt,
@@ -173,6 +179,22 @@ export function gmailMime(payload: EmailPayload) {
   return base64(lines.join("\r\n")).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
+type ThreadItem = {
+  id?: string;
+  internalDate: string;
+  labelIds?: string[];
+  payload?: { headers?: { name: string; value: string }[] };
+};
+export function legacyMirror(m: ThreadItem, mirror: Target["mirror"]) {
+  if (!mirror || !mirror.ses || !mirror.receipt || m.labelIds?.includes("SENT")) return false;
+  const find = (k: string) => m.payload?.headers?.filter((h) => h.name.toLowerCase() === k);
+  const ids = find("message-id"),
+    markers = find("x-handlefast-gmail-copy");
+  if (ids?.length !== 1 || markers?.length !== 1 || markers[0].value.trim() !== mirror.receipt)
+    return false;
+  const [local, domain] = ids[0].value.trim().split("@");
+  return local === "<" + mirror.ses && /^(?:[a-z0-9-]+[.])?amazonses[.]com>$/i.test(domain ?? "");
+}
 export async function currentThread(access: string, target: Target, payload: EmailPayload) {
   let threadId = target.threadId;
   const parent = payload.headers["In-Reply-To"];
@@ -214,12 +236,14 @@ export async function currentThread(access: string, target: Target, payload: Ema
   if (target.strictThread && !threadId) throw new GmailError("thread_changed");
   if (threadId && target.after) {
     const thread = await gmailGet<{
-      messages: { id?: string; internalDate: string; labelIds?: string[] }[];
+      messages: ThreadItem[];
     }>(
       access,
       "threads/" +
         encodeURIComponent(threadId) +
-        "?format=full&fields=messages(id,internalDate,labelIds)",
+        (target.mirror
+          ? "?format=full&fields=messages(id,internalDate,labelIds,payload(headers))"
+          : "?format=full&fields=messages(id,internalDate,labelIds)"),
     );
     if (
       thread.messages.some(
@@ -229,6 +253,7 @@ export async function currentThread(access: string, target: Target, payload: Ema
             (m.id === target.ignoreSentId || target.earlier?.includes(m.id)) &&
             m.labelIds?.includes("SENT")
           ) &&
+          !legacyMirror(m, target.mirror) &&
           !m.labelIds?.includes("DRAFT") &&
           (!Number.isFinite(Number(m.internalDate)) ||
             Number(m.internalDate) > Number(target.after)),

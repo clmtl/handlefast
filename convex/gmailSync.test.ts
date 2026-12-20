@@ -87,3 +87,25 @@ test("only recover first-party authenticated customer mail with one referenced o
   ])
     expect(await verifiedSpam(data)).toBeNull();
 });
+
+import { legacyMirror } from "./lib/gmailApi";
+
+test("skip only a verified SES copy of the exact inbound receipt", () => {
+  const m = {
+    internalDate: "123",
+    payload: {
+      headers: [
+        { name: "X-HandleFast-Gmail-Copy", value: "receipt" },
+        { name: "Message-Id", value: "<abc@eu-west-1.amazonses.com>" },
+      ],
+    },
+  };
+  const mirror = { receipt: "receipt", ses: "abc" };
+  expect(legacyMirror(m, mirror)).toBe(true);
+  expect(legacyMirror(m, { ...mirror, ses: "other" })).toBe(false);
+  expect(legacyMirror(m, { ...mirror, receipt: "other" })).toBe(false);
+  expect(legacyMirror({ ...m, labelIds: ["SENT"] }, mirror)).toBe(false);
+  expect(legacyMirror({ ...m, payload: { headers: m.payload.headers.slice(1) } }, mirror)).toBe(
+    false,
+  );
+});
