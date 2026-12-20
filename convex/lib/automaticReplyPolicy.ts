@@ -101,6 +101,7 @@ export const automaticReplyFields = {
   reassessment: v.optional(
     v.object({
       missingOrder: v.optional(v.id("shopifyOrders")),
+      reviewed: v.optional(v.boolean()),
       reviewedMissingOrder: v.optional(v.id("shopifyOrders")),
       prior: v.optional(v.string()),
       checkedAt: v.number(),
