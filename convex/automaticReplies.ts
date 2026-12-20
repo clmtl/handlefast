@@ -1807,8 +1807,12 @@ export const sent = internalMutation({
     if (row.token !== token) return null;
     if (row.gmailConnectionId && (await ctx.db.get(row.gmailConnectionId)))
       await ctx.db.patch(row.gmailConnectionId, { sendProblem: undefined });
+    const transitReview =
+      row.change?.kind === "shippedCancel" ||
+      (row.reassessment && row.plan?.intent === "followup_transit_request");
     const inquiry = Boolean(
-      row.claim?.wait ||
+      transitReview ||
+        row.claim?.wait ||
         row.refund?.wait ||
         row.incident?.reason ||
         (row.change && isRequest(row.change.kind)),
@@ -1866,6 +1870,13 @@ export const sent = internalMutation({
             },
           },
         });
+      } else if (transitReview) {
+        await flagInquiry(
+          ctx,
+          receipt,
+          "Demande reçue avant livraison. Suivi envoyé, décision en attente.",
+          "Conserver la date du premier message. Vérifier la rétractation, le délai convenu et les opérations Shopify. Informer le client de la suite sans attendre une seconde demande. Tout remboursement doit être validé et effectué manuellement.",
+        );
       } else if (row.claim?.wait) {
         const claim = await ctx.db.get(row.claim.id);
         await flagInquiry(

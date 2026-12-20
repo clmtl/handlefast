@@ -8,18 +8,20 @@ import {
   internalQuery,
 } from "./_generated/server";
 import { effectiveReplyPolicy, validMessageId } from "./lib/automaticReplyPolicy";
-import { normalizeOrder, ORDER_QUERY, shopifyGraphql } from "./lib/commerceProviders";
+import { normalizeOrder, ORDER_FIELDS, ORDER_QUERY, shopifyGraphql } from "./lib/commerceProviders";
 import type { FlowResult } from "./lib/flowLogistics";
 import { foundReply, missingLanguage, movingParcel } from "./lib/missingEmail";
 import { type Checked, inspectAgain, retryWindow } from "./lib/reassessment";
-import { compose, planAgain, supplierUpdate } from "./lib/reassessmentCopy";
+import { compose, planAgain, planTransit, supplierUpdate } from "./lib/reassessmentCopy";
 import { holdRelated } from "./lib/relatedRequest";
 import { containsPrivateOrderLink, hasDirectTrackingLink } from "./lib/savDelivery";
 import { requiresSavApproval } from "./lib/savGate";
 import { AUTO_REPLY_DELAY, PROCESS_VERSION } from "./lib/savProcess";
 import { fetchReturnQuote } from "./lib/savReturnOrder";
 import { trackingUpdateShop } from "./lib/storefrontTrackingShops";
+import { compatibleTransit, transitReply, transitScan } from "./lib/transitUpdate";
 import { accessToken } from "./shopifySync";
+import { requestParcel } from "./storefrontTracking";
 
 const arg = { id: v.id("emailReceipts"), reviewedMissingOrder: v.optional(v.id("shopifyOrders")) };
 const minute = 60000;
@@ -85,9 +87,23 @@ async function decide(ctx: ActionCtx, s: Checked): Promise<Verdict> {
       cred.domain !== s.domain
     )
       return hold("stale_order");
-    const raw = (await shopifyGraphql(cred.domain, await accessToken(ctx, cred), ORDER_QUERY, {
-      id: o.gid,
-    })) as { order: unknown };
+    const raw = (await shopifyGraphql(
+      cred.domain,
+      await accessToken(ctx, cred),
+      s.confirmation
+        ? "query SupportConfirmation($id: ID!) { order(id: $id) { confirmationNumber " +
+            ORDER_FIELDS +
+            " } }"
+        : ORDER_QUERY,
+      {
+        id: o.gid,
+      },
+    )) as { order: unknown };
+    if (
+      s.confirmation &&
+      (raw.order as { confirmationNumber?: string } | null)?.confirmationNumber !== s.confirmation
+    )
+      return hold("identity_mismatch");
     const live = normalizeOrder(raw.order);
     if (
       s.missing &&
@@ -158,6 +174,44 @@ async function decide(ctx: ActionCtx, s: Checked): Promise<Verdict> {
         return hold("tracking_unavailable");
       const p = f.parcels[0];
       if (s.prior ? !f.ticket?.messages.length : !!f.ticket) return hold("supplier_wait");
+      if (s.transit) {
+        const scan = transitScan(f, o, parcel, Date.now());
+        if (!scan || s.late === null) return hold("tracking_unavailable");
+        if (s.previous && !s.newScan && s.category !== "refund" && s.category !== "cancellation")
+          return hold("waiting_update");
+        const plan = await planTransit(key, s);
+        if (
+          !plan ||
+          !compatibleTransit(plan.kind, s.category, s.body) ||
+          (s.reviewingRefund && plan.kind !== "request")
+        )
+          return hold("review_required");
+        const firm = plan.kind === "request";
+        const text = transitReply(
+          plan.language,
+          s.shop,
+          s.domain,
+          parcel.number,
+          scan,
+          s.timezone,
+          s.late,
+          firm,
+        );
+        if (
+          !text ||
+          hasDirectTrackingLink(text) ||
+          containsPrivateOrderLink(text) ||
+          Date.now() - f.checkedAt > minute
+        )
+          return hold("review_required");
+        return {
+          reason: "ready",
+          intent: firm ? "transit_request" : "transit_update",
+          language: plan.language,
+          confidence: plan.confidence,
+          text,
+        };
+      }
       if (s.missing) {
         if (
           !movingParcel(f, o.placedAt, parcel.number, Date.now(), parcel) ||
@@ -256,6 +310,16 @@ export const finish = internalMutation({
     const attempts = (r.reassessment?.attempts ?? 0) + 1;
     const { reason, text, intent, confidence, language } = result;
     if (reason !== "ready") {
+      if (
+        reason === "tracking_unavailable" &&
+        current.reason === null &&
+        current.transit &&
+        !current.confirmation &&
+        current.shipment?.status === "Unavailable" &&
+        !current.shipment.storefrontTrackingRequestedAt
+      ) {
+        await requestParcel(ctx, current.shipment, now);
+      }
       const retry = [
         "tracking_unavailable",
         "stale_order",
@@ -276,6 +340,8 @@ export const finish = internalMutation({
       !language ||
       !confidence ||
       !intent ||
+      current.transit !== ["transit_update", "transit_request"].includes(intent) ||
+      (current.reviewingRefund && intent !== "transit_request") ||
       (await holdRelated(ctx, r))
     )
       return "changed";

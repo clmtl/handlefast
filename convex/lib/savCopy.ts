@@ -14,7 +14,7 @@ export const copy = {
       "Bonne nouvelle ! Après vérification, votre colis est actuellement en cours de livraison. Vous devriez donc le recevoir très prochainement !",
     track: "Suivre mon colis",
     where:
-      "Ces délais sont indiqués sur toutes nos fiches produits et dans notre politique de livraison.",
+      "Ces délais sont indiqués sur toutes nos fiches produits et dans notre politique de livraison. Une estimation de livraison figure également sous le bouton d’ajout au panier.",
     delay:
       "Pour rappel, nos délais habituels sont de 1 à 3 jours ouvrés pour la préparation et l’expédition, puis de 7 à 12 jours ouvrés pour la livraison, soit 8 à 15 jours ouvrés au total.",
     within: "Votre commande est toujours dans les délais annoncés.",
@@ -47,7 +47,7 @@ export const copy = {
       "¡Buenas noticias! Hemos comprobado que tu paquete está en reparto. ¡Deberías recibirlo muy pronto!",
     track: "Seguir mi pedido",
     where:
-      "Estos plazos se indican en todas nuestras fichas de producto y en nuestra política de envíos.",
+      "Estos plazos se indican en todas nuestras fichas de producto y en nuestra política de envíos. También puedes consultar una estimación de entrega debajo del botón de añadir al carrito.",
     delay:
       "Te recordamos que el plazo habitual es de 1 a 3 días laborables para preparar y enviar el pedido y de 7 a 12 días laborables para la entrega, es decir, de 8 a 15 días laborables en total.",
     within: "Tu pedido sigue dentro del plazo indicado.",
@@ -82,7 +82,7 @@ export const copy = {
       "Gute Nachrichten! Laut Sendungsverfolgung befindet sich Ihr Paket in der Zustellung. Sie sollten es schon sehr bald erhalten.",
     track: "Sendung verfolgen",
     where:
-      "Diese Fristen finden Sie auf allen unseren Produktseiten und in unseren Versandbedingungen.",
+      "Diese Fristen finden Sie auf allen unseren Produktseiten und in unseren Versandbedingungen. Eine voraussichtliche Lieferzeit sehen Sie auch unter der Schaltfläche „In den Warenkorb“.",
     delay:
       "Vorbereitung und Versand dauern in der Regel 1 bis 3 Arbeitstage. Für die Lieferung kommen 7 bis 12 Arbeitstage hinzu. Insgesamt sind es also 8 bis 15 Arbeitstage.",
     within: "Ihre Bestellung liegt noch im angegebenen Zeitrahmen.",
@@ -115,7 +115,8 @@ export const copy = {
     today:
       "Good news! We’ve checked the tracking and your parcel is out for delivery. It should be with you very soon!",
     track: "Track my parcel",
-    where: "These time frames are listed on all our product pages and in our shipping policy.",
+    where:
+      "These time frames are listed on all our product pages and in our shipping policy. An estimated delivery date also appears below the Add to cart button.",
     delay:
       "We usually allow 1 to 3 business days for preparation and dispatch, followed by 7 to 12 business days for delivery. That’s 8 to 15 business days in total.",
     within: "Your order is still within the expected delivery window.",
@@ -148,7 +149,7 @@ export const copy = {
       "Buone notizie! Abbiamo verificato che il pacco è in consegna. Dovrebbe riceverlo molto presto!",
     track: "Segui il pacco",
     where:
-      "Questi tempi sono indicati su tutte le nostre pagine prodotto e nella nostra politica di spedizione.",
+      "Questi tempi sono indicati su tutte le nostre pagine prodotto e nella nostra politica di spedizione. La consegna stimata è visibile anche sotto il pulsante di aggiunta al carrello.",
     delay:
       "Di norma occorrono da 1 a 3 giorni lavorativi per la preparazione e la spedizione e da 7 a 12 giorni lavorativi per la consegna, per un totale di 8–15 giorni lavorativi.",
     within: "Il suo ordine rientra ancora nei tempi previsti.",
@@ -181,7 +182,7 @@ export const copy = {
       "Boas notícias! Verificámos que a sua encomenda já saiu para entrega. Deverá recebê-la muito em breve!",
     track: "Seguir a minha encomenda",
     where:
-      "Estes prazos estão indicados em todas as nossas páginas de produto e na nossa política de envios.",
+      "Estes prazos estão indicados em todas as nossas páginas de produto e na nossa política de envios. A estimativa de entrega também aparece por baixo do botão de adicionar ao carrinho.",
     delay:
       "Os prazos habituais são de 1 a 3 dias úteis para a preparação e o envio e de 7 a 12 dias úteis para a entrega, num total de 8 a 15 dias úteis.",
     within: "A sua encomenda continua dentro do prazo previsto.",
@@ -211,7 +212,8 @@ export const copy = {
       "Goed nieuws! Uw pakket is in uw land aangekomen en overgedragen aan de plaatselijke bezorgdienst voor de laatste stap van de bezorging.",
     today: "Goed nieuws! Uw pakket is onderweg met de bezorger. U kunt het binnenkort verwachten!",
     track: "Mijn pakket volgen",
-    where: "U vindt deze termijnen op al onze productpagina’s en in ons verzendbeleid.",
+    where:
+      "U vindt deze termijnen op al onze productpagina’s en in ons verzendbeleid. Een geschatte leverdatum staat ook onder de bestelknop.",
     delay:
       "Voor het klaarmaken en verzenden rekenen we doorgaans 1 tot 3 werkdagen en voor de bezorging 7 tot 12 werkdagen. In totaal duurt dit 8 tot 15 werkdagen.",
     within: "Uw bestelling valt nog binnen de aangegeven termijn.",

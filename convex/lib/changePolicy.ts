@@ -339,6 +339,7 @@ export function changeCopy(step: ChangeStep, lang: SavLanguage, name?: string) {
   else if (k === "shipped" || k === "shippedCancel") {
     const url = step.input && step.number && shipmentTrackingUrl(step.input.domain, step.number);
     if (!url) return null;
+    if (k === "shippedCancel") parts.push(c.delay + " " + c.where);
     parts.push(t[3], `${c.track} · ${url}`, k === "shippedCancel" ? t[4] : t[5]);
   } else
     parts.push(

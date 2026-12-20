@@ -4621,3 +4621,105 @@ test("reassessment keeps a fixed window past page one while the 15 minute thresh
     .map((x) => x.args[0].id);
   expect(evaluated).toEqual([ids[60]]);
 });
+
+test.each([
+  "conditional",
+  "firm",
+  "edited",
+  "other",
+  "refundReview",
+  "confirmation",
+  "dispute",
+  "multiple",
+  "noAction",
+])("verified transit reassessment: %s", async (kind) => {
+  const f = await followUpFixture();
+  const id = f.receiptId;
+  const { orderId, shipmentId } = await seedOrder(f);
+  const firm = ["firm", "refundReview", "dispute"].includes(kind);
+  const now = Date.now();
+  await f.t.run(async (ctx) => {
+    const m = await ctx.db.query("supportMessages").first();
+    if (!m?.conversationId) throw Error();
+    await ctx.db.patch(id, {
+      classification: {
+        ...classification,
+        version: 2,
+        category: firm ? "refund" : "tracking_issue",
+        needsReview: firm,
+      },
+    });
+    await ctx.db.patch(m._id, {
+      subject: kind === "confirmation" ? "Pedido N°0UI51ZZ68" : "Livraison",
+      text: firm
+        ? "Toujours rien reçu je souhaite un remboursement" +
+          (kind === "dispute" ? " et saisir la DGCCRF" : "")
+        : kind === "noAction"
+          ? "Bonjour, où en est mon colis ?"
+          : "Necesito información o cancelaré el pedido.",
+    });
+    if (kind === "other") await ctx.db.patch(orderId, { email: "other@example.net" });
+    if (kind === "multiple") {
+      const shipment = await ctx.db.get(shipmentId);
+      if (!shipment) throw Error();
+      const { _id, _creationTime, ...fields } = shipment;
+      await ctx.db.insert("orderShipments", { ...fields, number: "SECOND" });
+    }
+    if (kind === "refundReview")
+      await ctx.db.insert("refundCases", {
+        receiptId: id,
+        conversationId: m.conversationId,
+        shopId: f.shop.shopId,
+        organizationId: f.shop.organizationId,
+        orderId,
+        generation: "g1",
+        kind: "manual",
+        state: "review",
+        note: "Review",
+        eligible: false,
+        createdAt: now,
+        updatedAt: now,
+        revision: 1,
+      });
+  });
+  const s = await f.t.query(internal.reassessment.source, { id });
+  if (["other", "multiple", "dispute"].includes(kind)) {
+    expect(s.reason).not.toBeNull();
+    return;
+  }
+  if (s.reason !== null) throw Error(s.reason);
+  expect(s.transit).toBe(kind !== "noAction");
+  if (kind === "noAction") return;
+  expect(s.reviewingRefund).toBe(kind === "refundReview");
+  expect(s.confirmation).toBe(kind === "confirmation" ? "0UI51ZZ68" : undefined);
+  const result = {
+    reason: "ready",
+    intent: firm ? "transit_request" : "transit_update",
+    language: "fr",
+    text: "Suivi vérifié",
+    confidence: 0.99,
+  };
+  expect(
+    await f.t.mutation(internal.reassessment.finish, { id, result, key: s.key, started: now }),
+  ).toBe("queued");
+  const row = await f.t.run((ctx) => ctx.db.query("automaticReplies").order("desc").first());
+  if (!row?.reassessment) throw Error();
+  if (kind === "edited") await f.t.run((ctx) => ctx.db.patch(shipmentId, { status: "Delivered" }));
+  const claim = await f.t.mutation(internal.automaticReplies.claimSend, { id: row._id });
+  if (kind === "edited") {
+    expect(claim).toBeNull();
+    return;
+  }
+  if (!claim) throw Error("claim");
+  await f.t.mutation(internal.automaticReplies.sent, {
+    id: row._id,
+    token: claim.token,
+    providerId: "synthetic",
+  });
+  const review = (await receipt(f))?.humanReview;
+  expect(review?.status).toBe(firm ? "open" : "waiting_customer");
+  if (firm) expect(review?.requiresTeamAction).toBe(true);
+  if (kind === "refundReview")
+    expect((await f.t.run((ctx) => ctx.db.query("refundCases").first()))?.state).toBe("review");
+  expect((await f.t.query(internal.reassessment.source, { id })).reason).not.toBeNull();
+});
