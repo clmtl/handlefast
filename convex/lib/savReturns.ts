@@ -14,6 +14,7 @@ export const returnStep = v.object({
   offer: v.optional(v.number()),
   cents: v.number(),
   action: v.union(
+    v.literal("transit"),
     v.literal("offer"),
     v.literal("instructions"),
     v.literal("credit"),
@@ -45,7 +46,7 @@ export const returnRules = [
     "Accord sans condition pour garder le produit au dernier pourcentage effectivement proposé. Accuser réception uniquement, traitement par l’équipe.",
   ],
 ] as const;
-export const returnInstructions = `Pour return_exchange uniquement, utilise les intentions return_* ci-dessous. Un retour simple par convenance, la notification de rétractation, le refus d'une offre et la confirmation de son acceptation ne demandent aucune action du modèle (requiresAction=false). Ne choisis jamais le pourcentage. Le champ lastReturnOffer est la seule preuve d'offre. "Non merci" après une offre signifie return_decline. Si le client exige le renvoi, l'adresse, le remboursement intégral contre retour ou refuse toutes les offres, choisir return_address. Si la demande initiale est claire (je veux renvoyer le produit), choisir return_request, même sans mot juridique. Pour une simple question de conditions, choisir return_options. Toute demande d’échange, de nouvelle taille, de défaut, de mauvaise référence, de litige, de frais contestés, de remboursement à effectuer, de retour déjà envoyé, d’exception, de réception contestée, de produit personnalisé, tout doute ou demande mixte impose handoff et requiresAction=true. Ne jamais interpréter une citation comme une nouvelle demande.`;
+export const returnInstructions = `Un retour par convenance annoncé avant réception, même pour récupérer le paiement après retour, est return_request sans action si le client demande la procédure et non un remboursement immédiat. Pour return_exchange uniquement, utilise les intentions return_* ci-dessous. Un retour simple par convenance, la notification de rétractation, le refus d'une offre et la confirmation de son acceptation ne demandent aucune action du modèle (requiresAction=false). Ne choisis jamais le pourcentage. Le champ lastReturnOffer est la seule preuve d'offre. "Non merci" après une offre signifie return_decline. Si le client exige le renvoi, l'adresse, le remboursement intégral contre retour ou refuse toutes les offres, choisir return_address. Si la demande initiale est claire (je veux renvoyer le produit), choisir return_request, même sans mot juridique. Pour une simple question de conditions, choisir return_options. Toute demande d’échange, de nouvelle taille, de défaut, de mauvaise référence, de litige, de frais contestés, de remboursement à effectuer, de retour déjà envoyé, d’exception, de réception contestée, de produit personnalisé, tout doute ou demande mixte impose handoff et requiresAction=true. Ne jamais interpréter une citation comme une nouvelle demande.`;
 
 // Secondary veto independent of either model. Use the customer-authored part, never the quoted offer.
 export function returnRisk(input: string) {
@@ -122,6 +123,7 @@ function bands(carrier: string, grams: number, prices: number[][]) {
 type ReturnInput = {
   intent: string;
   at: number;
+  transit?: boolean;
   delivered: number;
   now: number;
   domain: string;
@@ -136,6 +138,7 @@ export function decideReturn({
   intent,
   at,
   delivered,
+  transit,
   now,
   domain,
   timezone,
@@ -151,9 +154,7 @@ export function decideReturn({
     !returnRules.some(([id]) => id === intent) ||
     returnRisk(body) ||
     !order.destination ||
-    !delivered ||
-    delivered < order.placedAt ||
-    delivered > at ||
+    (!transit && (!delivered || delivered < order.placedAt || delivered > at)) ||
     at > now ||
     order.currency !== "EUR" ||
     order.items.length !== 1 ||
@@ -173,6 +174,28 @@ export function decideReturn({
         previous.firstAt > at))
   )
     return null;
+  if (transit) {
+    if (
+      previous ||
+      delivered ||
+      at < order.placedAt ||
+      !["return_request", "return_options", "return_address"].includes(intent)
+    )
+      return null;
+    const step: ReturnStep = {
+      action: "transit",
+      orderId: order._id,
+      firstAt: at,
+      cents: quote.cents,
+      notifiedAt: intent === "return_options" ? undefined : at,
+    };
+    return {
+      step,
+      rate: postage(order.destination.country, order.destination.zip, quote.grams, now),
+      instructions: false,
+      country: order.destination.country,
+    };
+  }
   const firstAt = previous?.firstAt ?? at;
   const notifiedAt =
     previous?.notifiedAt ??

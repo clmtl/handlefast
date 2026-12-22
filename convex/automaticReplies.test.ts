@@ -5152,3 +5152,19 @@ test("schedule only the exact reviewed payment once and never initiate a new pay
   expect(await f.t.mutation(schedule, args)).toBe(true);
   expect(await f.t.mutation(schedule, args)).toBe(false);
 });
+
+test("Process 02: transit only explains the return and records notice, never offers a refund", async () => {
+  const data = await returnFixture("Je souhaite retourner mon achat dès réception.");
+  await data.f.t.run((ctx) =>
+    ctx.db.patch(data.o.shipmentId, {
+      status: "InTransit",
+      milestones: {},
+      eventAt: data.now - 1000,
+    }),
+  );
+  const row = await prepareReturn(data, "return_request");
+  expect(row.returnStep?.action).toBe("transit");
+  expect(row.returnStep?.notifiedAt).toBe(data.now);
+  expect(row.payload?.text).toContain("attendre la livraison");
+  expect(row.payload?.text).not.toMatch(/Test depot|20 %/);
+});

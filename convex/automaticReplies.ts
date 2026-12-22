@@ -531,13 +531,23 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     return { blocked: "human_required" } as const;
   const order = context.cached?.selected;
   let previous: Doc<"automaticReplies"> | undefined;
+  const transitReturn =
+    isReturn &&
+    active.length === 1 &&
+    ["InTransit", "OutForDelivery"].includes(primary.status) &&
+    !primary.error &&
+    !primary.milestones?.delivered &&
+    !!primary.eventAt &&
+    primary.eventAt <= Date.now() &&
+    order?.email === sender;
   if (isReturn) {
     if (
       !original ||
       !order ||
       !context.cached?.identityMatches ||
       !trackingUpdateShop(context.cached.domain) ||
-      context.cached.mode !== "automatic" ||
+      (context.cached.mode !== "automatic" &&
+        !(transitReturn && context.cached.mode === "manual")) ||
       context.orderSyncedAt === null ||
       order.items.length !== 1 ||
       order.items[0].quantity !== 1 ||
@@ -546,13 +556,14 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
       order.cancelled ||
       Number(order.refunded) !== 0 ||
       context.cached.shipments.filter((s) => s.active).length !== 1 ||
-      !context.cached.shipments.some(
-        (s) =>
-          s.active &&
-          s.status === "Delivered" &&
-          !s.error &&
-          (s.milestones?.delivered || s.eventAt),
-      )
+      (!transitReturn &&
+        !context.cached.shipments.some(
+          (s) =>
+            s.active &&
+            s.status === "Delivered" &&
+            !s.error &&
+            (s.milestones?.delivered || s.eventAt),
+        ))
     )
       return { blocked: "return_unverified" } as const;
     const steps = await ctx.db
@@ -620,6 +631,7 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     classification,
     context,
     isReturn,
+    transitReturn,
     product,
     continuation,
     deadline,
@@ -1289,7 +1301,7 @@ export const prepared = internalMutation({
           shopifyContactAddress(info.message) &&
           order &&
           !["tracking", "reference"].includes(cached.matchedBy ?? "")) ||
-          cached.mode === "manual" ||
+          (cached.mode === "manual" && !info.transitReturn) ||
           refs.length > 1 ||
           (!info.change && !order && (cached.limited || cached.candidates.length > 1)) ||
           (!info.incident && reported && reported !== shipment?.number.toUpperCase()) ||
@@ -1318,7 +1330,7 @@ export const prepared = internalMutation({
       info.isReturn &&
       quote &&
       order &&
-      shipment?.status === "Delivered" &&
+      (info.transitReturn || shipment?.status === "Delivered") &&
       plan.requiresAction === false &&
       plan.confidence >= 0.95 &&
       plan.confidence <= 1
@@ -1326,7 +1338,10 @@ export const prepared = internalMutation({
             intent: plan.intent,
             at: receipt.receivedAt,
             now: Date.now(),
-            delivered: shipment.milestones?.delivered ?? shipment.eventAt ?? 0,
+            transit: info.transitReturn,
+            delivered: info.transitReturn
+              ? 0
+              : (shipment.milestones?.delivered ?? shipment.eventAt ?? 0),
             domain: cached.domain,
             timezone: info.context.timezone,
             holidays: info.context.holidays,
@@ -1782,6 +1797,7 @@ export const claimSend = internalMutation({
             (row.change.input &&
               (!row.change.verifiedAt || Date.now() - row.change.verifiedAt > 60000)))) ||
         info.isReturn !== Boolean(row.returnStep) ||
+        !!info.transitReturn !== (row.returnStep?.action === "transit") ||
         (row.incident &&
           (!(info.incident || (info.deadline && row.incident.deadline)) ||
             !connection ||
