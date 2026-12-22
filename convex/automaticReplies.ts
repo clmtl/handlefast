@@ -703,6 +703,43 @@ async function refreshTracking(
   return true;
 }
 
+// Linking a previously unmatched order can resolve an identity warning. Never
+// reopen an edited case, extend the sending window or retry a previous attempt.
+export async function recheckTransitReturn(ctx: MutationCtx, r: Doc<"emailReceipts">) {
+  const h = r.humanReview;
+  if (
+    r.classification?.category !== "return_exchange" ||
+    !r.autoReplyEligibility?.eligible ||
+    !["incomplete_context", "return_unverified"].includes(r.automationBlock ?? "") ||
+    h?.status !== "open" ||
+    h.updatedBy ||
+    h.editedDraft !== undefined ||
+    h.job ||
+    r.receivedAt + AUTO_REPLY_WINDOW <= Date.now()
+  )
+    return;
+  const prior = await ctx.db
+    .query("automaticReplies")
+    .withIndex("by_receiptId", (q) => q.eq("receiptId", r._id))
+    .first();
+  if (prior) return;
+  const info = await inspect(
+    ctx,
+    { ...r, humanReview: undefined },
+    r.autoReplyEligibility.revision,
+  );
+  if (info.blocked !== null || !info.transitReturn || info.context.cached?.mode !== "manual")
+    return;
+  const refs = emailOrderReferences(info.message);
+  if (
+    refs.length &&
+    (refs.length !== 1 ||
+      refs[0] !== info.context.cached.selected?.name.replace(/^#/, "").toUpperCase())
+  )
+    return;
+  await ctx.db.patch(r._id, { humanReview: undefined, automationBlock: undefined });
+  await routeSupportReply(ctx, r._id);
+}
 export async function routeSupportReply(
   ctx: MutationCtx,
   receiptId: Id<"emailReceipts">,
