@@ -426,3 +426,143 @@ export async function cachedOrderContext(
       .map((s) => ({ ...s, events: s.events.slice(0, 10) })),
   };
 }
+
+import { emailBodyText } from "./lib/emailTranslationPolicy";
+import type { FlowResult } from "./lib/flowLogistics";
+import { changePhone, phoneEvidence } from "./lib/phoneChange";
+import { shipmentTrackingUrl, trackingUpdateShop } from "./lib/storefrontTrackingShops";
+
+const phoneArgs = {
+  receiptId: v.id("emailReceipts"),
+  orderId: v.id("shopifyOrders"),
+  before: v.string(),
+  after: v.string(),
+};
+export const authorizePhone = internalMutation({
+  args: phoneArgs,
+  handler: async (ctx, { receiptId, orderId, before, after }) => {
+    const { membership, profile, receipt, message, shop } = await emailContext(ctx, receiptId);
+    if (
+      membership.role === "viewer" ||
+      shop.status === "disabled" ||
+      receipt.humanReview?.status !== "open" ||
+      message.direction !== "inbound" ||
+      message.shopId !== shop._id
+    )
+      return null;
+    const latest = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_conversationId_and_receivedAt", (q) =>
+        q.eq("conversationId", message.conversationId),
+      )
+      .order("desc")
+      .first();
+    if (latest?._id !== message._id) return null;
+    const cache = await cachedOrderContext(ctx, receipt, message),
+      order = cache?.selected;
+    const refs = emailOrderReferences(message);
+    if (
+      !order ||
+      order._id !== orderId ||
+      order.shopId !== shop._id ||
+      order.cancelled ||
+      order.financialStatus !== "PAID" ||
+      Number(order.refunded) !== 0 ||
+      !order.recipientName ||
+      refs.length !== 1 ||
+      refs[0] !== orderName(order.name) ||
+      !phoneEvidence(emailBodyText(message.text, message.html), order.recipientName, before, after)
+    )
+      return null;
+    const connection = await ctx.db.get(order.connectionId);
+    if (
+      !connection ||
+      connection.shopId !== shop._id ||
+      !trackingUpdateShop(connection.domain) ||
+      connection.status !== "active" ||
+      connection.generation !== order.generation ||
+      !connection.scopes.includes("write_orders") ||
+      (connection.lookupAt ?? 0) > Date.now() - 10000
+    )
+      return null;
+    await ctx.db.patch(connection._id, { lookupAt: Date.now() });
+    await recordTicketActivity(
+      ctx,
+      receipt,
+      "ticket_updated",
+      humanActor(profile._id),
+      "Vérification et demande de modification du téléphone de la commande",
+    );
+    return { connection, order };
+  },
+});
+
+const phoneResult = v.object({
+  shopify: v.boolean(),
+  ticket: v.optional(v.string()),
+  watching: v.optional(v.boolean()),
+  tracking: v.optional(v.string()),
+  status: v.optional(v.string()),
+});
+type PhoneResult = {
+  shopify: boolean;
+  ticket?: string;
+  watching?: boolean;
+  tracking?: string;
+  status?: string;
+};
+export const updatePhone = action({
+  args: phoneArgs,
+  returns: phoneResult,
+  handler: async (ctx, args): Promise<PhoneResult> => {
+    const target = await ctx.runMutation(internal.orderContext.authorizePhone, args);
+    if (!target) return { shopify: false };
+    const { connection: c, order } = target;
+    const input = { shopId: order.shopId, domain: c.domain, gid: order.gid, name: order.name };
+    const flow: FlowResult | null = await ctx.runAction(internal.flowpallet.forOrder, { input });
+    if (
+      !flow ||
+      flow.stage === "Cancel" ||
+      flow.parcels.some((p) => ["Delivered", "Returned"].includes(p.status))
+    )
+      return { shopify: false };
+    const ok = await changePhone(
+      c.domain,
+      await accessToken(ctx, c),
+      order,
+      args.before,
+      args.after,
+    );
+    if (!ok) return { shopify: false };
+    const result: PhoneResult = { shopify: true };
+    const parcel = flow.parcels.length === 1 ? flow.parcels[0] : null;
+    if (parcel && !parcel.degraded && !flow.trackingUnavailable) {
+      result.tracking = shipmentTrackingUrl(c.domain, parcel.number) ?? undefined;
+      result.status = parcel.status;
+    }
+    if (flow.ticketUnavailable || flow.ticket) return result;
+    try {
+      const request = {
+        input,
+        receiptId: args.receiptId,
+        reason: 10 as const,
+        text:
+          "Please update the delivery contact phone for this order to " +
+          args.after +
+          " and ask the carrier to use it for delivery notifications. Please confirm whether the carrier accepted this change. Do not change the delivery address.",
+      };
+      const preview = await ctx.runAction(internal.flowpallet.reviewedQuestion, request);
+      if (preview?.key && !preview.existing) {
+        const posted = await ctx.runAction(internal.flowpallet.reviewedQuestion, {
+          ...request,
+          confirm: preview.key,
+        });
+        result.ticket = posted?.ticket;
+        result.watching = posted?.watching;
+      }
+    } catch {
+      /* Shopify is confirmed. Leave an uncertain supplier result for human review. */
+    }
+    return result;
+  },
+});
