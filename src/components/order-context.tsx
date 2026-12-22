@@ -143,6 +143,13 @@ export function OrderContext({
               avant de communiquer ses informations.
             </p>
           )}
+          {context.canEdit && !selected.cancelled && selected.financialStatus === "PAID" && (
+            <PhoneChange
+              key={receiptId + selected._id}
+              receiptId={receiptId}
+              orderId={selected._id}
+            />
+          )}
           <div className="flex flex-wrap gap-2 text-sm">
             <span className="rounded-full border px-3 py-1">
               {selected.cancelled
@@ -492,5 +499,95 @@ function FlowPanel({
         </div>
       )}
     </section>
+  );
+}
+
+function PhoneChange({
+  receiptId,
+  orderId,
+}: {
+  receiptId: Id<"emailReceipts">;
+  orderId: Id<"shopifyOrders">;
+}) {
+  const update = useAction(api.orderContext.updatePhone);
+  const [pending, setPending] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [tracking, setTracking] = useState("");
+  return (
+    <details className="rounded-md border p-3 text-sm">
+      <summary className="cursor-pointer font-medium">Modifier le téléphone de suivi</summary>
+      <form
+        className="mt-3 grid gap-3"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (pending) return;
+          const data = new FormData(e.currentTarget);
+          setPending(true);
+          setNotice("");
+          setTracking("");
+          try {
+            const result = await update({
+              receiptId,
+              orderId,
+              before: String(data.get("before")),
+              after: String(data.get("after")),
+            });
+            setNotice(
+              !result.shopify
+                ? "Modification non confirmée. Vérifiez le message, la commande et les numéros dans Shopify avant de réessayer."
+                : "Téléphone modifié dans Shopify. " +
+                    (result.ticket
+                      ? "Ticket Flowpallet " +
+                        result.ticket +
+                        " envoyé. " +
+                        (result.watching ? "Suivi actif." : "Suivi à vérifier.")
+                      : "Vérifiez le ticket Flowpallet et complétez la demande si nécessaire.") +
+                    " Confirmation du transporteur en attente. " +
+                    (result.status ? (statuses[result.status] ?? result.status) : ""),
+            );
+            setTracking(result.tracking ?? "");
+          } catch {
+            setNotice(
+              "Résultat incertain. Vérifiez Shopify et Flowpallet avant toute nouvelle tentative.",
+            );
+          } finally {
+            setPending(false);
+          }
+        }}
+      >
+        <p>
+          Vérifiez le numéro de commande, le nom complet et les deux téléphones dans le message.
+          Utilisez le format international, sans espaces.
+        </p>
+        {["before", "after"].map((key, i) => (
+          <label key={key}>
+            {i ? "Nouveau numéro" : "Ancien numéro"}
+            <input
+              name={key}
+              type="tel"
+              required
+              pattern="[+][1-9][0-9]{7,14}"
+              autoComplete="off"
+              className="block w-full rounded border p-2"
+            />
+          </label>
+        ))}
+        <label>
+          <input required type="checkbox" /> J’ai vérifié l’identité et la demande de changement du
+          client.
+        </label>
+        <button disabled={pending} className={button} type="submit">
+          {pending
+            ? "Vérification…"
+            : "Modifier dans Shopify et demander le changement à Flowpallet"}
+        </button>
+        {notice && <p role="status">{notice}</p>}
+        {tracking && (
+          <a href={tracking} className="break-all underline" target="_blank" rel="noreferrer">
+            {tracking}
+          </a>
+        )}
+      </form>
+    </details>
   );
 }
