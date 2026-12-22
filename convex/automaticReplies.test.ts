@@ -5168,3 +5168,37 @@ test("Process 02: transit only explains the return and records notice, never off
   expect(row.payload?.text).toContain("attendre la livraison");
   expect(row.payload?.text).not.toMatch(/Test depot|20 %/);
 });
+
+test.each([
+  false,
+  true,
+])("recheck a linked return in transit without overwriting an edit (%s)", async (edited) => {
+  const data = await returnFixture("Je souhaite retourner mon achat dès réception.");
+  const { f, o, now } = data;
+  const queued = await requireRow(f);
+  await f.t.run(async (ctx) => {
+    await ctx.db.delete(queued._id);
+    await ctx.db.patch(o.shipmentId, { status: "InTransit", milestones: {}, eventAt: now - 1000 });
+    await ctx.db.patch(queued.conversationId, { autoReplyReservedAt: undefined });
+    await ctx.db.patch(f.receiptId, {
+      automationBlock: "return_unverified",
+      humanReview: {
+        status: "open",
+        reason: "sensitive_request",
+        requiresTeamAction: true,
+        createdAt: now,
+        updatedAt: now,
+        editedDraft: edited ? "Team" : undefined,
+      },
+    });
+  });
+  await f.shop.client.mutation(api.orderContext.link, {
+    receiptId: f.receiptId,
+    orderId: o.orderId,
+  });
+  if (edited) {
+    expect(await row(f)).toBeNull();
+    return;
+  }
+  expect((await prepareReturn(data, "return_request")).returnStep?.action).toBe("transit");
+});

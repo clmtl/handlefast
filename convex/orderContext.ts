@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { action, internalMutation, mutation, query } from "./_generated/server";
+import { recheckTransitReturn } from "./automaticReplies";
 import { requireShopMembership } from "./lib/authorization";
 import {
   connectionFields,
@@ -151,6 +152,7 @@ export const link = mutation({
       humanActor(profile._id),
       args.orderId ? "Commande associée manuellement" : "Commande dissociée",
     );
+    if (args.orderId) await recheckTransitReturn(ctx, receipt);
     return null;
   },
 });
