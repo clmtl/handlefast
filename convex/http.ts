@@ -234,7 +234,9 @@ http.route({
   pathPrefix: "/claim-photo/",
   method: "GET",
   handler: httpAction(async (ctx, req) => {
-    const key = new URL(req.url).pathname.match(/^\/claim-photo\/([a-f0-9]{64})\.jpg$/)?.[1];
+    const key = new URL(req.url).pathname.match(
+      /^\/claim-photo\/([a-f0-9]{64})\.(?:jpg|png)$/,
+    )?.[1];
     if (!key) return new Response(null, { status: 404 });
     const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
     const hash = Array.from(new Uint8Array(bytes), (n) => n.toString(16).padStart(2, "0")).join("");
@@ -243,7 +245,7 @@ http.route({
     if (!photo) return new Response(null, { status: 404 });
     return new Response(photo, {
       headers: {
-        "Content-Type": "image/jpeg",
+        "Content-Type": photo.type === "image/png" ? "image/png" : "image/jpeg",
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": "default-src 'none'; sandbox",

@@ -999,3 +999,75 @@ test.each(
   expect((await f?.bound.draft("123", questionHash(holdRequest)))?.kind).toBe("onHold");
   expect(await f?.bound.draft("456", questionHash(holdRequest))).toBeNull();
 });
+import { repeatedUpdate, reminderAt } from "./lib/supplierMemory";
+test("same update under a different greeting or signature stays suppressed", () => {
+  const text =
+    "Nuestro equipo de logística va a contactar con el transportista para agilizar la entrega.";
+  expect(repeatedUpdate("Hola,\n" + text, ["Hola María,\n" + text + "\nNico"])).toBe(true);
+  expect(repeatedUpdate("El repartidor ha confirmado la entrega esta mañana.", [text])).toBe(false);
+});
+test("urgent reminders never catch up in a burst", () => {
+  const h = 3600000;
+  expect(reminderAt(0, 0, true)).toBe(6 * h);
+  expect(reminderAt(0, 1, true, 23 * h)).toBe(41 * h);
+  expect(reminderAt(0, 2, false)).toBeNull();
+});
+test("a promise to investigate stays pending; a decision or a supplier question stops reminders", () => {
+  const a = {
+    refundId: "11",
+    replyTime: "1",
+    replyRole: 1,
+    replyUserId: "22",
+    textContent: "Status?",
+  };
+  for (const [text, expected] of [
+    ["We will check with the warehouse.", true],
+    ["Please send photos.", false],
+    ["The parcel was returned.", false],
+  ] as const)
+    expect(
+      watchState(
+        [a, { ...a, replyTime: "2", replyRole: 2, replyUserId: "23", textContent: text }],
+        "11",
+        questionHash("Status?"),
+        0,
+      ).pending,
+    ).toBe(expected);
+});
+import { waitingCard } from "./lib/flowReader";
+import { purchaseQuestion, acknowledgeOnly } from "./lib/deskReplies";
+test("status questions wait six hours after submission, never after a supplier answer", () => {
+  const now = Date.now(),
+    a = {
+      id: "1",
+      refundId: "11",
+      textContent: "Please hold automatic cancellation",
+      replyTime: "1",
+      replyRole: 1,
+    },
+    b = {
+      ...a,
+      id: "2",
+      replyRole: 4,
+      replyTime: "2",
+      card: {
+        type: "onHold",
+        status: "pending",
+        submittable: false,
+        metaInfo: { aiSourceReplyId: "1", submittedAt: String(now) },
+      },
+    };
+  const read = (rows: unknown[], h: number) =>
+    waitingCard(rows, "11", questionHash(a.textContent), now + h * 3600000);
+  expect(read([a, b], 5)).toBeNull();
+  expect(read([a, b], 6)).toBe("hold");
+  expect(read([a, b, { ...a, id: "3", replyTime: "3", replyRole: 2 }], 7)).toBeNull();
+});
+test("narrow purchase and acknowledgement rules reject mixed requests", () => {
+  expect(
+    purchaseQuestion("Hello,\nCan I place an order through your website today?")?.language,
+  ).toBe("en");
+  expect(purchaseQuestion("Can I place an order on your site? Refund my order.")).toBeNull();
+  expect(acknowledgeOnly("Gracias por la actualización. Seguiré a la espera.")).toBe(true);
+  expect(acknowledgeOnly("Merci, mais je veux un remboursement.")).toBe(false);
+});

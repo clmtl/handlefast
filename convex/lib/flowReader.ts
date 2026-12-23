@@ -130,6 +130,15 @@ type StreetCheck = {
   house: string;
 };
 type BoundCase = {
+  pendingCard: (ticket: string, anchor: string) => Promise<"phone" | "hold" | null>;
+  replyChecked: (
+    ticket: string,
+    anchor: string,
+    expected: string,
+    body: string,
+    images: string[],
+    commit: boolean,
+  ) => Promise<boolean>;
   draft: (
     ticket: string,
     anchor: string,
@@ -139,7 +148,7 @@ type BoundCase = {
   latestSupplier: (
     ticket: string,
     anchor: string,
-  ) => Promise<{ hash: string; text: string } | null>;
+  ) => Promise<{ hash: string; text: string; history: string[]; human: boolean } | null>;
   watched: (
     ticket: string,
     anchor: string,
@@ -506,6 +515,55 @@ export async function readFlow(
       return (await conditionalState(u)) === before;
     };
     capture({
+      pendingCard: async (ticket, anchor) => {
+        if (activeId !== ticket) return null;
+        return waitingCard(
+          await request(`refund/${ticket}/reply/list`),
+          ticket,
+          anchor,
+          Date.now(),
+        );
+      },
+      replyChecked: async (ticket, anchor, expected, body, images, commit) => {
+        if (
+          activeId !== ticket ||
+          !/^in ?process$/i.test(caseData.value?.status ?? "") ||
+          !body ||
+          body.length > 800 ||
+          images.length > 3 ||
+          images.some(
+            (x) =>
+              !/^https:\/\/[a-z0-9-]+\.convex\.site\/claim-photo\/[a-f0-9]{64}\.(jpg|png)$/.test(x),
+          ) ||
+          !(await detailForWrite(true, stage === "Cancel"))
+        )
+          return false;
+        const rows = watchReplies
+          .parse(await request(`refund/${ticket}/reply/list`))
+          .sort((a, b) => a.replyTime.localeCompare(b.replyTime));
+        const source = rows.filter(
+          (x) => x.replyRole === 1 && questionHash(x.textContent ?? "") === anchor,
+        );
+        if (
+          source.length !== 1 ||
+          digest(JSON.stringify(rows)) !== expected ||
+          rows.some(
+            (x) =>
+              x.refundId !== ticket ||
+              plain(x.textContent ?? "") === body ||
+              (images.length && (x.imgList?.length || x.card || x.video)),
+          )
+        )
+          return false;
+        if (!commit) return true;
+        return (
+          (await request(
+            ("refund/" + ticket + "/reply") as `refund/${string}/reply`,
+            undefined,
+            JSON.stringify({ textContent: body, ...(images.length ? { imgUrls: images } : {}) }),
+          )) === true
+        );
+      },
       draft: async (ticket, anchor) => {
         if (activeId !== ticket || !/^in ?process$/i.test(caseData.value?.status ?? ""))
           return null;
@@ -1119,8 +1177,11 @@ export async function catalogCheck(
 
 const followups = [
   "Following up on the request above. Please confirm the outcome or the specific information still needed. Status only. No new order, substitution, payment, refund or shipment is authorized by this reminder.",
-  "24-hour follow-up on this product case. Please provide the verification result and any available evidence. This is a status check only. No replacement, payment or refund is authorized by this message.",
+  "Please confirm the latest verified status and the next step for the request above. Information only. Do not change, ship, cancel, charge or refund anything.",
+  "Final status check. Please escalate the outstanding request and confirm the outcome. No new transaction, substitution, shipment or cancellation authorized.",
 ];
+const legacyReminder =
+  "24-hour follow-up on this product case. Please provide the verification result and any available evidence. This is a status check only. No replacement, payment or refund is authorized by this message.";
 const watchReplies = z
   .array(
     z.object({
@@ -1172,14 +1233,24 @@ export function supplierAnswer(raw: unknown, ticket: string, anchor: string) {
     !last.textContent
   )
     return null;
-  return { hash: digest(JSON.stringify(last)), text: last.textContent };
+  return {
+    hash: digest(JSON.stringify(last)),
+    text: last.textContent,
+    human: last.replyRole === 2 && first.replyRole === 1,
+    history: rows.map(
+      (r) =>
+        String(r.replyRole) +
+        " " +
+        plain(r.textContent ?? "").replace(/https?:\/\/\S+|\S+@\S+|\d{6,}/g, "[…]"),
+    ),
+  };
 }
 export function watchState(raw: unknown, ticket: string, anchor: string, reminders: number) {
   const rows = watchReplies.parse(raw).sort((a, b) => a.replyTime.localeCompare(b.replyTime));
   if (rows.some((r) => r.refundId !== ticket)) throw Error("WrongTicket");
   const matches = rows.filter((r) => questionHash(r.textContent ?? "") === anchor);
   const hash = digest(JSON.stringify(rows));
-  if (matches.length !== 1) return { hash, pending: false };
+  if (matches.length !== 1 || matches[0].replyRole !== 1) return { hash, pending: false };
   if (
     rows.some(
       (r) =>
@@ -1205,16 +1276,66 @@ export function watchState(raw: unknown, ticket: string, anchor: string, reminde
     )
       return { hash, pending: false };
     if (m.replyRole === first.replyRole && m.replyUserId === first.replyUserId) {
-      if (own >= reminders || body !== followups[own]) return { hash, pending: false };
+      if (own >= reminders || (body !== followups[own] && !(own === 1 && body === legacyReminder)))
+        return { hash, pending: false };
       own++;
     } else if (
       m.replyRole === first.replyRole ||
       m.replyUserId === first.replyUserId ||
-      !/(?:Please bear with us while our after-sales team reviews your case|Please wait for after-sales team confirmation|We will contact our colleagues to handle the order|We will check with the carrier[.] Once we have feedback, we will reply to you)[.]?$/i.test(
+      ![2, 4].includes(m.replyRole) ||
+      (!/^(?:We will urge the carrier to expedite the process|We (?:will|shall) (?:check|investigate|follow up)(?: with (?:the )?(?:warehouse|carrier|supplier))?(?: and (?:get back to you|update you))?)[.!]?$/i.test(
         body,
-      )
+      ) &&
+        !/(?:Please bear with us while our after-sales team reviews your case|Please wait for after-sales team confirmation|We will contact our colleagues to handle the order|We will check with the carrier[.] Once we have feedback, we will reply to you)[.]?$/i.test(
+          body,
+        ))
     )
       return { hash, pending: false };
   }
   return { hash, pending: own === reminders };
+}
+export function waitingCard(raw: unknown, ticket: string, anchor: string, now: number) {
+  const rows = z
+    .array(
+      z.object({
+        id,
+        refundId: id,
+        replyRole: z.number(),
+        textContent: z.string().nullish(),
+        replyTime: z.string(),
+        card: z.unknown().nullish(),
+      }),
+    )
+    .max(100)
+    .parse(raw)
+    .sort((a, b) => a.replyTime.localeCompare(b.replyTime));
+  const cards = rows.filter((x) => x.card);
+  if (cards.length !== 1 || cards[0].replyRole !== 4 || rows.some((x) => x.refundId !== ticket))
+    return null;
+  const shape = z
+    .object({
+      type: z.enum(["onHold", "changeAddr"]),
+      status: z.literal("pending"),
+      submittable: z.literal(false),
+      metaInfo: z.object({ submittedAt: id, aiSourceReplyId: id }),
+    })
+    .safeParse(cards[0].card);
+  if (!shape.success) return null;
+  const c = shape.data,
+    age = now - Number(c.metaInfo.submittedAt);
+  const source = rows.find((x) => x.id === c.metaInfo.aiSourceReplyId);
+  if (
+    !source ||
+    source.replyRole !== 1 ||
+    !source.textContent ||
+    questionHash(source.textContent) !== anchor ||
+    age < 6 * 3600000 ||
+    age > 72 * 3600000 ||
+    rows.some((x) => x.id !== source.id && x.replyTime >= source.replyTime && x.replyRole !== 4)
+  )
+    return null;
+  if (c.type === "changeAddr" && /phone/i.test(source.textContent)) return "phone";
+  if (c.type === "onHold" && /hold (?:the )?automatic cancellation/i.test(source.textContent))
+    return "hold";
+  return null;
 }

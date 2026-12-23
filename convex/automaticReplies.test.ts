@@ -5072,10 +5072,11 @@ import { dueTime } from "./flowWatch";
 
 test("operator supplier deadlines have no calendar cutoff and stop after the allowed reminders", () => {
   const w = { started: Date.now(), claim: false, paused: false, reminders: 0 };
-  expect(dueTime(w)).toBe(w.started + 6 * 3600000);
-  expect(dueTime({ ...w, reminders: 1 })).toBeNull();
-  expect(dueTime({ ...w, claim: true, reminders: 1 })).toBe(w.started + 24 * 3600000);
-  expect(dueTime({ ...w, claim: true, reminders: 2 })).toBeNull();
+  expect(dueTime(w)).toBe(w.started + 24 * 3600000);
+  expect(dueTime({ ...w, reminders: 1 })).toBe(w.started + 48 * 3600000);
+  expect(dueTime({ ...w, verifiedPhone: true, reminders: 1 })).toBe(w.started + 24 * 3600000);
+  expect(dueTime({ ...w, verifiedPhone: true, reminders: 2 })).toBe(w.started + 48 * 3600000);
+  expect(dueTime({ ...w, verifiedPhone: true, reminders: 3 })).toBeNull();
   expect(dueTime({ ...w, paused: true })).toBeNull();
 });
 test.each([
@@ -5097,7 +5098,7 @@ test.each([
     ticket: "22",
     stage: "Shipped",
     anchor: "a".repeat(64),
-    started: Date.now() - 7 * 3600000,
+    started: Date.now() - 25 * 3600000,
     claim: false,
   };
   const id = await f.t.mutation(internal.flowWatch.enroll, args);
