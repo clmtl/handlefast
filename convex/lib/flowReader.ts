@@ -129,6 +129,10 @@ type StreetCheck = {
   house: string;
 };
 type BoundCase = {
+  latestSupplier: (
+    ticket: string,
+    anchor: string,
+  ) => Promise<{ hash: string; text: string } | null>;
   watched: (
     ticket: string,
     anchor: string,
@@ -495,6 +499,10 @@ export async function readFlow(
       return (await conditionalState(u)) === before;
     };
     capture({
+      latestSupplier: async (ticket, anchor) => {
+        if (activeId !== ticket || !caseData.value) return null;
+        return supplierAnswer(await request(`refund/${ticket}/reply/list`), ticket, anchor);
+      },
       watched: async (ticket, anchor, reminders, expected) => {
         if (activeId !== ticket || !caseData.value) throw Error("TicketChanged");
         const read = async () =>
@@ -1116,6 +1124,35 @@ const plain = (text: string) =>
     .trim()
     .replace(/\s+/g, " ");
 export const questionHash = (text: string) => digest(plain(text));
+export function supplierAnswer(raw: unknown, ticket: string, anchor: string) {
+  const rows = watchReplies.parse(raw).sort((a, b) => a.replyTime.localeCompare(b.replyTime));
+  const own = rows.filter(
+    (m) =>
+      questionHash(m.textContent ?? "") === anchor ||
+      digest(m.textContent?.trim() ?? "") === anchor,
+  );
+  const last = rows.at(-1),
+    first = own[0];
+  if (
+    rows.some((m) => m.refundId !== ticket) ||
+    own.length !== 1 ||
+    !last ||
+    last.replyTime <= first.replyTime ||
+    rows.at(-2)?.replyTime === last.replyTime ||
+    first.replyRole == null ||
+    last.replyRole == null ||
+    !first.replyUserId ||
+    !last.replyUserId ||
+    last.replyRole === first.replyRole ||
+    last.replyUserId === first.replyUserId ||
+    last.card ||
+    last.imgList?.length ||
+    last.video ||
+    !last.textContent
+  )
+    return null;
+  return { hash: digest(JSON.stringify(last)), text: last.textContent };
+}
 export function watchState(raw: unknown, ticket: string, anchor: string, reminders: number) {
   const rows = watchReplies.parse(raw).sort((a, b) => a.replyTime.localeCompare(b.replyTime));
   if (rows.some((r) => r.refundId !== ticket)) throw Error("WrongTicket");

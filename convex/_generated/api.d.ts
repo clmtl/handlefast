@@ -105,6 +105,7 @@ import type * as lib_parcelCopy from "../lib/parcelCopy.js";
 import type * as lib_parcelDesk from "../lib/parcelDesk.js";
 import type * as lib_parcelPolicy from "../lib/parcelPolicy.js";
 import type * as lib_parcelTracking from "../lib/parcelTracking.js";
+import type * as lib_phoneChange from "../lib/phoneChange.js";
 import type * as lib_productCatalog from "../lib/productCatalog.js";
 import type * as lib_productCopy from "../lib/productCopy.js";
 import type * as lib_productPlanner from "../lib/productPlanner.js";
@@ -142,6 +143,7 @@ import type * as lib_storefrontDeliveryMap from "../lib/storefrontDeliveryMap.js
 import type * as lib_storefrontTrackingLanguage from "../lib/storefrontTrackingLanguage.js";
 import type * as lib_storefrontTrackingPage from "../lib/storefrontTrackingPage.js";
 import type * as lib_storefrontTrackingShops from "../lib/storefrontTrackingShops.js";
+import type * as lib_supplierUpdates from "../lib/supplierUpdates.js";
 import type * as lib_ticketActivity from "../lib/ticketActivity.js";
 import type * as lib_ticketActivityPolicy from "../lib/ticketActivityPolicy.js";
 import type * as lib_trackingNotice from "../lib/trackingNotice.js";
@@ -283,6 +285,7 @@ declare const fullApi: ApiFromModules<{
   "lib/parcelDesk": typeof lib_parcelDesk;
   "lib/parcelPolicy": typeof lib_parcelPolicy;
   "lib/parcelTracking": typeof lib_parcelTracking;
+  "lib/phoneChange": typeof lib_phoneChange;
   "lib/productCatalog": typeof lib_productCatalog;
   "lib/productCopy": typeof lib_productCopy;
   "lib/productPlanner": typeof lib_productPlanner;
@@ -320,6 +323,7 @@ declare const fullApi: ApiFromModules<{
   "lib/storefrontTrackingLanguage": typeof lib_storefrontTrackingLanguage;
   "lib/storefrontTrackingPage": typeof lib_storefrontTrackingPage;
   "lib/storefrontTrackingShops": typeof lib_storefrontTrackingShops;
+  "lib/supplierUpdates": typeof lib_supplierUpdates;
   "lib/ticketActivity": typeof lib_ticketActivity;
   "lib/ticketActivityPolicy": typeof lib_ticketActivityPolicy;
   "lib/trackingNotice": typeof lib_trackingNotice;

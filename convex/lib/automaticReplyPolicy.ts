@@ -103,6 +103,16 @@ export const automaticReplyFields = {
     v.object({
       missingOrder: v.optional(v.id("shopifyOrders")),
       reviewed: v.optional(v.boolean()),
+      supplier: v.optional(
+        v.object({
+          source: v.union(v.id("flowWatches"), v.id("supplierCases")),
+          ticket: v.string(),
+          event: v.string(),
+          kind: v.string(),
+          number: v.optional(v.string()),
+          earlier: v.array(v.string()),
+        }),
+      ),
       reviewedMissingOrder: v.optional(v.id("shopifyOrders")),
       prior: v.optional(v.string()),
       checkedAt: v.number(),

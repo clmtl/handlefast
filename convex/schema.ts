@@ -178,6 +178,8 @@ export default defineSchema({
     .index("by_connectionId", ["connectionId"])
     .index("by_active_and_nextAttemptAt", ["active", "nextAttemptAt"]),
   flowWatches: defineTable({
+    supplierSeen: v.optional(v.string()),
+    verifiedPhone: v.optional(v.boolean()),
     input: flowInput,
     ticket: v.string(),
     anchor: v.string(),

@@ -1709,7 +1709,23 @@ export const claimSend = internalMutation({
       await stop(ctx, row, "unsafe_link");
       return null;
     }
-    if (row.reassessment?.reviewed) {
+    if (row.reassessment?.supplier) {
+      const x = row.reassessment.supplier;
+      const verified = await updateContext(ctx, x.source, x.ticket, x.event, x.kind, x.number, id);
+      if (
+        !connection ||
+        row.attempts ||
+        Date.now() - row.reassessment.checkedAt > 60000 ||
+        typeof verified === "string" ||
+        verified.key !== row.reassessment.fingerprint ||
+        verified.prior !== row.reassessment.prior ||
+        verified.dest.to !== row.payload.to[0] ||
+        verified.dest.from !== row.payload.from
+      ) {
+        await stop(ctx, row, "context_changed");
+        return null;
+      }
+    } else if (row.reassessment?.reviewed) {
       const current = await reviewSource(ctx, receipt._id, id);
       if (
         !connection ||
@@ -2587,6 +2603,7 @@ export const reserveIncident = internalMutation({
     }
     if (step.reason && !current) {
       const open = await ctx.db.insert("supplierCases", {
+        supplierSeen: "pending",
         shopId: row.shopId,
         gid: step.input.gid,
         input: step.input,
@@ -2765,6 +2782,7 @@ export const reserveChange = internalMutation({
       return null;
     }
     return ctx.db.insert("supplierCases", {
+      supplierSeen: "pending",
       shopId: row.shopId,
       gid: input.gid,
       input,
@@ -3294,6 +3312,350 @@ export const reviewedFollowup = internalMutation({
       },
     });
     await ctx.db.patch(conversationId, { autoReplyReservedAt: now });
+    await ctx.scheduler.runAfter(0, internal.automaticReplyProcessing.send, { id });
+    return { state: "queued", id };
+  },
+});
+
+import { updateText } from "./lib/supplierUpdates";
+
+const updateSource = v.union(v.id("flowWatches"), v.id("supplierCases"));
+type Source = typeof updateSource.type;
+async function originForUpdate(ctx: MutationCtx, source: Source) {
+  const record = await ctx.db.get(source);
+  if (!record) return null;
+  if ("anchor" in record)
+    return {
+      record,
+      input: record.input,
+      ticket: record.ticket,
+      receiptId: record.receiptId,
+      phone: !!record.verifiedPhone,
+      revision: record.revision,
+    };
+  const reply = await ctx.db.get(record.replyId);
+  if (
+    !reply ||
+    !record.ticketId ||
+    record.state === "closed" ||
+    reply.status !== "sent" ||
+    record.shopId !== record.input.shopId ||
+    record.gid !== record.input.gid
+  )
+    return null;
+  return {
+    record,
+    input: record.input,
+    ticket: record.ticketId,
+    receiptId: reply.receiptId,
+    phone: false,
+    revision: reply.revision,
+  };
+}
+async function updateContext(
+  ctx: MutationCtx,
+  source: Source,
+  ticket: string,
+  event: string,
+  kind: string,
+  number?: string,
+  skip?: Id<"automaticReplies">,
+) {
+  const origin = await originForUpdate(ctx, source);
+  if (!origin || origin.ticket !== ticket || !origin.receiptId || requiresSavApproval())
+    return "source";
+  const { record, input, receiptId } = origin;
+  if (skip && record.supplierSeen !== event) return "changed";
+  const r = await ctx.db.get(receiptId),
+    h = r?.humanReview;
+  if (
+    !r?.ticketVisible ||
+    r.shopId !== input.shopId ||
+    r.relatedRequest ||
+    r.automationBlock === "duplicate_request" ||
+    !h ||
+    !["waiting_customer", "open"].includes(h.status) ||
+    h.job ||
+    h.editedDraft !== undefined ||
+    h.draftUpdatedBy ||
+    Date.now() < r.receivedAt + AUTO_REPLY_DELAY
+  )
+    return "review";
+  const settings = await ctx.db
+    .query("shopSettings")
+    .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
+    .unique();
+  const policy = effectiveReplyPolicy(settings);
+  const shop = await ctx.db.get(r.shopId),
+    g = await gmailConnection(ctx, r.shopId);
+  if (
+    !shop ||
+    shop.organizationId !== r.organizationId ||
+    !policy.enabled ||
+    policy.revision !== origin.revision ||
+    !g ||
+    g.sendProblem ||
+    !g.mailbox.endsWith("@gmail.com")
+  )
+    return "policy";
+  const o = await ctx.db
+    .query("shopifyOrders")
+    .withIndex("by_shopId_and_gid", (q) => q.eq("shopId", r.shopId).eq("gid", input.gid))
+    .unique();
+  const conn = o && (await ctx.db.get(o.connectionId));
+  if (
+    !o ||
+    o.name !== input.name ||
+    o.organizationId !== r.organizationId ||
+    o.cancelled ||
+    o.financialStatus !== "PAID" ||
+    Number(o.refunded) !== 0 ||
+    conn?.status !== "active" ||
+    conn.shopId !== r.shopId ||
+    conn.generation !== o.generation ||
+    conn.domain !== input.domain ||
+    conn.error ||
+    !conn.syncedAt ||
+    Date.now() - conn.syncedAt > 3600000 ||
+    !trackingUpdateShop(input.domain)
+  )
+    return "order";
+  const link = await ctx.db
+    .query("orderLinks")
+    .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+    .unique();
+  if (link && link.orderId !== o._id) return "link";
+  const all = await ctx.db
+    .query("automaticReplies")
+    .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+    .order("desc")
+    .take(12);
+  const rows = all.filter((a) => a._id !== skip);
+  if (
+    all.length >= 12 ||
+    rows.some(
+      (a) =>
+        a.acceptanceUncertain ||
+        a.status !== "sent" ||
+        a.sendProvider !== "gmail" ||
+        !a.providerId ||
+        a.gmailConnectionId !== g._id ||
+        a.shopId !== r.shopId ||
+        a.reassessment?.supplier?.event === event,
+    )
+  )
+    return "previous";
+  const last = rows[0];
+  if (!last?.providerId || !last.payload || !last.sentAt) return "no_prior";
+  if (
+    h.updatedBy &&
+    !(
+      origin.phone &&
+      h.status === "waiting_customer" &&
+      last.approvedBy === h.updatedBy &&
+      last.sentAt === h.updatedAt
+    )
+  )
+    return "review";
+  const earlier = rows.slice(1).map((a) => a.providerId as string);
+  const dest = await manualReplyTarget(ctx, r, {
+    id: last.providerId,
+    mailbox: g.mailbox,
+    earlier,
+  });
+  if (
+    !dest ||
+    dest.from !== g.mailbox ||
+    rows.some(
+      (a) =>
+        a.conversationId !== dest.conversationId ||
+        a.payload?.from !== dest.from ||
+        a.payload.to.length !== 1 ||
+        a.payload.to[0] !== dest.to,
+    )
+  )
+    return "recipient";
+  const refs = emailOrderReferences(dest.message);
+  if (
+    refs.length > 1 ||
+    refs.some((ref) => ref !== o.name.replace(/^#/, "").toUpperCase()) ||
+    (o.email ? o.email !== dest.to : !origin.phone || refs.length !== 1)
+  )
+    return "identity";
+  const conversation = await ctx.db.get(dest.conversationId);
+  if (
+    !conversation ||
+    conversation.ticketReceiptId !== receiptId ||
+    conversation.status === "closed"
+  )
+    return "conversation";
+  const other = await ctx.db
+    .query("supportConversations")
+    .withIndex("by_shopId_and_customerEmail", (q) =>
+      q.eq("shopId", o.shopId).eq("customerEmail", dest.to),
+    )
+    .take(30);
+  if (
+    other.length === 30 ||
+    other.some(
+      (c) => c._id !== conversation._id && c.status !== "closed" && c.lastMessageAt > last.sentAt!,
+    )
+  )
+    return "other_thread";
+  if (
+    kind !== "reviewed" &&
+    (["refund", "cancellation", "product_issue", "return_exchange"].includes(
+      r.classification?.category ?? "",
+    ) ||
+      ("anchor" in record && record.claim) ||
+      ("change" in record && record.change) ||
+      ("urgent" in record && record.urgent?.conditional))
+  )
+    return "sensitive";
+  if (kind === "phone" && !origin.phone) return "phone";
+  if (kind === "stock" && (o.items.length !== 1 || o.items[0].quantity !== 1)) return "multiple";
+  const active = (
+    await ctx.db
+      .query("orderShipments")
+      .withIndex("by_orderId", (q) => q.eq("orderId", o._id))
+      .take(20)
+  ).filter((p) => p.active);
+  if (
+    kind !== "reviewed" &&
+    (active.length > 1 ||
+      active.some((p) => p.status === "Delivered" || p.generation !== o.generation) ||
+      (number && active[0]?.number !== number) ||
+      (kind === "stock" &&
+        active.some((p) => !["InfoReceived", "NotFound", "Unavailable"].includes(p.status))))
+  )
+    return "tracking";
+  const language = savLanguage(last.plan?.customerLocale ?? o.customerLocale);
+  if (!language) return "language";
+  const body = updateText(kind, language, input.domain, number);
+  if (kind !== "reviewed" && !body) return "unknown";
+  const key = await sha256(
+    JSON.stringify([
+      source,
+      ticket,
+      event,
+      kind,
+      number,
+      record.input,
+      receiptId,
+      h.updatedAt,
+      conversation.lastMessageAt,
+      o.sourceUpdatedAt,
+      active.map((p) => [p.number, p.status]),
+      rows.map((a) => a._id),
+      g._id,
+      dest.from,
+      dest.to,
+      policy.revision,
+    ]),
+  );
+  return {
+    key,
+    last,
+    earlier,
+    dest,
+    r,
+    shop,
+    language,
+    body,
+    revision: policy.revision,
+    prior: last.providerId,
+    payload: last.payload,
+  };
+}
+export const supplierUpdate = internalMutation({
+  args: {
+    source: updateSource,
+    ticket: v.string(),
+    event: v.string(),
+    kind: v.string(),
+    number: v.optional(v.string()),
+    manual: v.optional(v.string()),
+    mode: v.union(v.literal("auto"), v.literal("preview"), v.literal("commit")),
+    confirm: v.optional(v.string()),
+  },
+  handler: async (ctx, { source, ticket, event, kind, number, manual, mode, confirm }) => {
+    const origin = await originForUpdate(ctx, source);
+    if (!origin || origin.ticket !== ticket) return { state: "source" };
+    const { record } = origin;
+    if (mode === "auto" && (manual || kind === "reviewed" || record.supplierSeen === event))
+      return { state: "unchanged" };
+    if (
+      mode === "auto" &&
+      !record.supplierSeen &&
+      ("anchor" in record
+        ? record.lastEvent && record.lastEvent < Date.now() - 60000
+        : record.state === "answered" && record.openedAt && record.openedAt < Date.now() - 3600000)
+    ) {
+      await ctx.db.patch(source, { supplierSeen: event });
+      return { state: "baseline" };
+    }
+    const data = await updateContext(ctx, source, ticket, event, kind, number);
+    if (typeof data === "string") return { state: data };
+    const { key, last, earlier, dest, r, shop, language, body, revision, prior, payload } = data;
+    const content = kind === "reviewed" ? manual : body;
+    if (
+      !content ||
+      content.length > 3000 ||
+      containsPrivateOrderLink(content) ||
+      hasDirectTrackingLink(content)
+    )
+      return { state: "unsafe" };
+    const text = signSupportReply(content, serviceSignature(shop, language));
+    const fingerprint = await sha256(key + text);
+    if (mode === "preview")
+      return { state: "preview", fingerprint, text, shop: shop.name, to: dest.to };
+    if (mode === "commit" && confirm !== fingerprint) return { state: "changed" };
+    const now = Date.now();
+    if (mode === "auto" && now - last.sentAt! < 15 * 60000) return { state: "grace" };
+    const duplicates = await ctx.db
+      .query("automaticReplies")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", r._id))
+      .order("desc")
+      .take(12);
+    await ctx.db.patch(source, { supplierSeen: event });
+    if (
+      duplicates.some(
+        (a) =>
+          a.payload?.text === text ||
+          (a.reassessment?.supplier?.ticket === ticket &&
+            kind !== "reviewed" &&
+            a.reassessment.supplier.kind === kind &&
+            a.reassessment.supplier.number === number),
+      )
+    )
+      return { state: "duplicate" };
+    const id = await ctx.db.insert("automaticReplies", {
+      shopId: r.shopId,
+      receiptId: r._id,
+      conversationId: dest.conversationId,
+      revision,
+      processVersion: PROCESS_VERSION,
+      createdAt: now,
+      expiresAt: Math.min(r.expiresAt, now + 60000),
+      nextAttemptAt: now,
+      status: "ready",
+      attempts: 0,
+      replyToken: crypto.randomUUID(),
+      contextKey: key,
+      reassessment: {
+        prior,
+        checkedAt: now,
+        fingerprint: key,
+        supplier: { source, ticket, event, kind, number, earlier },
+      },
+      plan: {
+        intent: "supplier_" + kind,
+        confidence: 1,
+        requiresAction: false,
+        customerLocale: language,
+      },
+      payload: { ...payload, text, reply_to: dest.from },
+    });
     await ctx.scheduler.runAfter(0, internal.automaticReplyProcessing.send, { id });
     return { state: "queued", id };
   },
