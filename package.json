@@ -47,6 +47,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "convex": "^1.42.0",
+    "jpeg-js": "0.4.4",
     "lucide-react": "^1.21.0",
     "postal-mime": "^2.7.5",
     "radix-ui": "^1.8.1",
