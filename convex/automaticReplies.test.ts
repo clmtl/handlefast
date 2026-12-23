@@ -5231,3 +5231,84 @@ test.each([
   }
   await expect(send()).rejects.toThrow("ReplyAlreadyQueued");
 });
+test.each([
+  true,
+  false,
+])("supplier update waits 15 minutes, deduplicates and rechecks team edits (%s)", async (changed) => {
+  const f = await followUpFixture(),
+    o = await seedOrder(f);
+  const a = {
+    receiptId: f.receiptId,
+    text: "Nous vérifions.",
+    subject: "Commande",
+    language: "fr" as const,
+  };
+  const fn = internal.automaticReplies.reviewedFollowup,
+    p = await f.t.mutation(fn, a);
+  const x = await f.t.mutation(fn, { ...a, confirm: p.fingerprint });
+  if (!x.id) throw Error(x.state);
+  const reply = x.id,
+    now = Date.now();
+  const source = await f.t.run(async (ctx) => {
+    const g = await ctx.db.query("gmailConnections").first(),
+      r = await ctx.db.get(f.receiptId),
+      sent = await ctx.db.get(reply);
+    if (!g || !r?.humanReview || !sent) throw Error();
+    await ctx.db.patch(reply, {
+      status: "sent",
+      providerId: "first",
+      sendProvider: "gmail",
+      gmailConnectionId: g._id,
+      sentAt: now,
+      gmailThreadId: "thread",
+    });
+    await ctx.db.patch(f.receiptId, {
+      ticketVisible: true,
+      humanReview: { ...r.humanReview, status: "waiting_customer" },
+    });
+    return ctx.db.insert("flowWatches", {
+      input: {
+        domain: "8vvazz-uj.myshopify.com",
+        name: "#SYNTHETIC1001",
+        shopId: f.shop.shopId,
+        gid: "gid://shopify/Order/1",
+      },
+      receiptId: f.receiptId,
+      orderId: o.orderId,
+      anchor: "anchor",
+      ticket: "111",
+      claim: false,
+      revision: sent.revision,
+      started: now,
+      nextCheck: now,
+      reminders: 0,
+      paused: true,
+      failures: 0,
+      note: "",
+      stage: "Shipped",
+      supplierSeen: "pending",
+    });
+  });
+  const b = { source, ticket: "111", kind: "expedite", event: "unique", mode: "auto" as const };
+  const run = () => f.t.mutation(internal.automaticReplies.supplierUpdate, b);
+  expect((await run()).state).toBe("grace");
+  vi.setSystemTime(now + 900001);
+  await f.t.run(async (ctx) => {
+    const g = await ctx.db.query("gmailConnections").first();
+    if (!g) throw Error();
+    await ctx.db.patch(g._id, { lastSync: Date.now() });
+  });
+  const notice = await run();
+  expect(notice.state).toBe("queued");
+  expect((await run()).state).toBe("unchanged");
+  if (changed)
+    await f.t.run(async (ctx) => {
+      const r = await ctx.db.get(f.receiptId);
+      if (!r?.humanReview) throw Error();
+      await ctx.db.patch(f.receiptId, { humanReview: { ...r.humanReview, editedDraft: "team" } });
+    });
+  if (!notice.id) throw Error();
+  const claim = await f.t.mutation(internal.automaticReplies.claimSend, { id: notice.id });
+  if (changed) expect(claim).toBeNull();
+  else expect(claim?.gmail?.ignoreSentId).toBe("first");
+});
