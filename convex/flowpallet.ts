@@ -629,6 +629,7 @@ export const watchHealth = internalAction({
 });
 
 import { caseText } from "./lib/incidentModel";
+import { reviewSupplier } from "./lib/supplierReview";
 import { supplierFact } from "./lib/supplierUpdates";
 
 type NoticeResult = {
@@ -662,7 +663,22 @@ export const customerUpdate = internalAction({
     if (!anchor) return { state: "anchor" };
     const answer = await live.bound.latestSupplier(s.ticket, anchor).catch(() => null);
     if (!answer) return { state: "unverified" };
-    const kind = manual && !automatic ? "reviewed" : supplierFact(answer.text, live.data);
+    if (!manual && !answer.human) return { state: "review" };
+    const known = supplierFact(answer.text, live.data);
+    const kind =
+      manual && !automatic
+        ? "reviewed"
+        : (known ??
+          (s.seen === answer.hash
+            ? null
+            : await reviewSupplier(answer.history, answer.text, live.data).catch(() => null)));
+    if (
+      kind &&
+      !known &&
+      kind !== "reviewed" &&
+      (await live.bound.latestSupplier(s.ticket, anchor))?.hash !== answer.hash
+    )
+      return { state: "changed" };
     if (!kind) return { state: "review" };
     return ctx.runMutation(internal.automaticReplies.supplierUpdate, {
       source,

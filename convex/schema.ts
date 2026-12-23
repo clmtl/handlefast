@@ -186,6 +186,9 @@ export default defineSchema({
     at: v.number(),
   }).index("by_ticket", ["ticket"]),
   flowWatches: defineTable({
+    escalated: v.optional(v.number()),
+    lastReminder: v.optional(v.number()),
+    uncertain: v.optional(v.boolean()),
     supplierSeen: v.optional(v.string()),
     verifiedPhone: v.optional(v.boolean()),
     input: flowInput,

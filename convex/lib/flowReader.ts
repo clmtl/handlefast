@@ -139,7 +139,7 @@ type BoundCase = {
   latestSupplier: (
     ticket: string,
     anchor: string,
-  ) => Promise<{ hash: string; text: string } | null>;
+  ) => Promise<{ hash: string; text: string; history: string[]; human: boolean } | null>;
   watched: (
     ticket: string,
     anchor: string,
@@ -1119,8 +1119,11 @@ export async function catalogCheck(
 
 const followups = [
   "Following up on the request above. Please confirm the outcome or the specific information still needed. Status only. No new order, substitution, payment, refund or shipment is authorized by this reminder.",
-  "24-hour follow-up on this product case. Please provide the verification result and any available evidence. This is a status check only. No replacement, payment or refund is authorized by this message.",
+  "Please confirm the latest verified status and the next step for the request above. Information only. Do not change, ship, cancel, charge or refund anything.",
+  "Final status check. Please escalate the outstanding request and confirm the outcome. No new transaction, substitution, shipment or cancellation authorized.",
 ];
+const legacyReminder =
+  "24-hour follow-up on this product case. Please provide the verification result and any available evidence. This is a status check only. No replacement, payment or refund is authorized by this message.";
 const watchReplies = z
   .array(
     z.object({
@@ -1172,14 +1175,24 @@ export function supplierAnswer(raw: unknown, ticket: string, anchor: string) {
     !last.textContent
   )
     return null;
-  return { hash: digest(JSON.stringify(last)), text: last.textContent };
+  return {
+    hash: digest(JSON.stringify(last)),
+    text: last.textContent,
+    human: last.replyRole === 2 && first.replyRole === 1,
+    history: rows.map(
+      (r) =>
+        String(r.replyRole) +
+        " " +
+        plain(r.textContent ?? "").replace(/https?:\/\/\S+|\S+@\S+|\d{6,}/g, "[…]"),
+    ),
+  };
 }
 export function watchState(raw: unknown, ticket: string, anchor: string, reminders: number) {
   const rows = watchReplies.parse(raw).sort((a, b) => a.replyTime.localeCompare(b.replyTime));
   if (rows.some((r) => r.refundId !== ticket)) throw Error("WrongTicket");
   const matches = rows.filter((r) => questionHash(r.textContent ?? "") === anchor);
   const hash = digest(JSON.stringify(rows));
-  if (matches.length !== 1) return { hash, pending: false };
+  if (matches.length !== 1 || matches[0].replyRole !== 1) return { hash, pending: false };
   if (
     rows.some(
       (r) =>
@@ -1205,14 +1218,19 @@ export function watchState(raw: unknown, ticket: string, anchor: string, reminde
     )
       return { hash, pending: false };
     if (m.replyRole === first.replyRole && m.replyUserId === first.replyUserId) {
-      if (own >= reminders || body !== followups[own]) return { hash, pending: false };
+      if (own >= reminders || (body !== followups[own] && !(own === 1 && body === legacyReminder)))
+        return { hash, pending: false };
       own++;
     } else if (
       m.replyRole === first.replyRole ||
       m.replyUserId === first.replyUserId ||
-      !/(?:Please bear with us while our after-sales team reviews your case|Please wait for after-sales team confirmation|We will contact our colleagues to handle the order|We will check with the carrier[.] Once we have feedback, we will reply to you)[.]?$/i.test(
+      ![2, 4].includes(m.replyRole) ||
+      (!/^(?:We will urge the carrier to expedite the process|We (?:will|shall) (?:check|investigate|follow up)(?: with (?:the )?(?:warehouse|carrier|supplier))?(?: and (?:get back to you|update you))?)[.!]?$/i.test(
         body,
-      )
+      ) &&
+        !/(?:Please bear with us while our after-sales team reviews your case|Please wait for after-sales team confirmation|We will contact our colleagues to handle the order|We will check with the carrier[.] Once we have feedback, we will reply to you)[.]?$/i.test(
+          body,
+        ))
     )
       return { hash, pending: false };
   }
