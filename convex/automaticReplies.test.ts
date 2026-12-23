@@ -5202,3 +5202,32 @@ test.each([
   }
   expect((await prepareReturn(data, "return_request")).returnStep?.action).toBe("transit");
 });
+
+test.each([
+  0, 1,
+])("manual recovery after generation failure requires zero send attempts (%s)", async (attempts) => {
+  const f = await fixture();
+  const queued = await ready(f);
+  await f.t.run(async (ctx) =>
+    ctx.db.patch(queued._id, {
+      status: "failed",
+      reason: "generation_unavailable",
+      payload: undefined,
+      attempts,
+    }),
+  );
+  const review = await f.shop.client.query(api.humanReviews.get, { receiptId: f.receiptId });
+  if (attempts) expect(review?.sendTarget).toBeNull();
+  else expect(review?.sendTarget).toBeTruthy();
+  const send = () =>
+    f.shop.client.mutation(api.automaticReplies.approveManual, {
+      receiptId: f.receiptId,
+      ...(review?.sendTarget ?? { from: "sav@fixture.example", to: "client@example.com" }),
+      text: "Message approuvé",
+    });
+  if (!attempts) {
+    await send();
+    expect(await row(f)).toMatchObject({ status: "ready", attempts: 0 });
+  }
+  await expect(send()).rejects.toThrow("ReplyAlreadyQueued");
+});
