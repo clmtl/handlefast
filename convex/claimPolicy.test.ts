@@ -112,3 +112,9 @@ test("08: remove metadata and reject polyglots or truncated images", () => {
   expect(() => cleanJpeg(new Uint8Array([...src, 0]).buffer)).toThrow();
   expect(() => cleanJpeg(new Uint8Array(src.slice(0, -2)).buffer)).toThrow();
 });
+
+import { cleanPng } from "./lib/proof";
+test("never forward fake or truncated PNG attachments", () => {
+  expect(() => cleanPng(new ArrayBuffer(16))).toThrow();
+  expect(() => cleanPng(Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]).buffer)).toThrow();
+});

@@ -810,3 +810,184 @@ export const processDraft = internalAction({
     }
   },
 });
+
+import { proof as proofImages } from "./lib/proof";
+import { digest as proofHash, nonce as proofKey } from "./lib/claimEvidence";
+import { inspect as inspectProof } from "./claimProvider";
+const inquiries = {
+  proof:
+    "Please review the attached product evidence against the exact ordered variant, verify the item as packed and confirm your findings.",
+  phone:
+    "Please confirm whether the carrier accepted the submitted phone update, whether stock is available and the actual handover date. Do not modify the address.",
+  hold: "Please confirm whether the submitted hold is active, whether the exact original variant can be restocked and the earliest dispatch date.",
+  stock:
+    "Please confirm availability of the original variant and a dispatch date. If unavailable, please provide photos, price, specifications and lead time for the closest alternative for customer review only.",
+  return:
+    "Please reconcile the return scan with the previous tracking update. Confirm the current location, reason for return, warehouse receipt, any existing new tracking and options for redelivery.",
+  address:
+    "Please confirm the corrected delivery details are recorded and verify with the local carrier whether a further delivery attempt is scheduled. The customer disputes the reported visit.",
+  cancellation:
+    "Please confirm why the order is cancelled in your system, whether it physically shipped and whether supplier credit was recorded.",
+  mismatch:
+    "Please confirm whether the ordered colour and SKU match the actual packed goods and provide packing evidence and the latest physical scan.",
+  trace:
+    "Please verify the last physical carrier scan, actual handover, local tracking number and confirmed delivery or pickup arrangements.",
+  stop: "Please confirm whether interception is still possible and whether the carrier has taken physical possession. Do not intercept or change the order.",
+};
+export const followExisting = internalAction({
+  args: {
+    id: v.id("flowWatches"),
+    kind: v.union(
+      v.literal("proof"),
+      v.literal("phone"),
+      v.literal("hold"),
+      v.literal("stock"),
+      v.literal("return"),
+      v.literal("address"),
+      v.literal("cancellation"),
+      v.literal("mismatch"),
+      v.literal("trace"),
+      v.literal("stop"),
+    ),
+    automatic: v.optional(v.boolean()),
+    confirm: v.optional(v.string()),
+  },
+  returns: v.object({
+    state: v.string(),
+    fingerprint: v.optional(v.string()),
+    count: v.optional(v.number()),
+  }),
+  handler: async (
+    ctx,
+    { id, kind, automatic, confirm },
+  ): Promise<{ state: string; fingerprint?: string; count?: number }> => {
+    const proof = kind === "proof";
+    if (automatic && !proof && !["stock", "return"].includes(kind)) return { state: "review" };
+    const s = await ctx.runMutation(internal.flowWatch.followContext, { id, proof });
+    if (!s || (automatic && proof && !s.current)) return { state: "blocked" };
+    const body =
+      inquiries[kind] +
+      " Information only. No substitution, cancellation, refund, new shipment or extra charge authorized.";
+    const live = await verify(s.input);
+    if (
+      !live ||
+      live.bound.activeId !== s.ticket ||
+      live.data.stage !== s.stage ||
+      !(await live.bound.replyChecked(s.ticket, s.anchor, s.hash, body, [], false))
+    )
+      return { state: "changed" };
+    if (automatic && !proof && (await clarification(live, s.ticket, s.anchor)) !== kind)
+      return { state: "review" };
+    let images: Awaited<ReturnType<typeof proofImages>> = [];
+    if (proof) {
+      const answer = await live.bound.latestSupplier(s.ticket, s.anchor);
+      if (
+        !answer ||
+        !/(?:provide|send|share|attach|upload).{0,55}(?:photo|picture|image)/i.test(answer.text) ||
+        !s.raw ||
+        live.data.stage !== "Shipped" ||
+        live.data.parcels.length !== 1 ||
+        !["D", "Delivered"].includes(live.data.parcels[0].status)
+      )
+        return { state: "request" };
+      const check = await inspectProof(ctx, s.order, s.input.shopId);
+      if (
+        check.items.length !== 1 ||
+        check.items[0].tracking !== live.data.parcels[0].number ||
+        check.flow?.bound.activeId !== s.ticket
+      )
+        return { state: "shipment" };
+      images = await proofImages(await ctx.storage.get(s.raw), s.item, s.count);
+      if (!images.length) return { state: "no_safe_photo" };
+    }
+    const fingerprint = proofHash(
+      JSON.stringify([s.version, body, images.map((i) => proofHash(i.image))]),
+    );
+    if (!automatic && confirm !== fingerprint)
+      return { state: confirm ? "changed" : "preview", fingerprint, count: images.length };
+    const keys = images.map(() => proofKey(32));
+    const photos: { storageId: Id<"_storage">; hash: string }[] = [];
+    let reserved = false,
+      ok = false;
+    try {
+      for (const [i, p] of images.entries())
+        photos.push({
+          storageId: await ctx.storage.store(new Blob([new Uint8Array(p.image)], { type: p.type })),
+          hash: proofHash(keys[i]),
+        });
+      const fresh = await verify(s.input);
+      if (
+        !fresh ||
+        fresh.bound.activeId !== s.ticket ||
+        fresh.data.stage !== s.stage ||
+        (proof && JSON.stringify(fresh.data.parcels) !== JSON.stringify(live.data.parcels))
+      )
+        return { state: "changed" };
+      reserved = !!(await ctx.runMutation(internal.flowWatch.followContext, {
+        id,
+        proof,
+        expected: s.version,
+        photos,
+      }));
+      if (!reserved) return { state: "busy" };
+      ok = await fresh.bound.replyChecked(
+        s.ticket,
+        s.anchor,
+        s.hash,
+        body,
+        keys.map(
+          (k, i) =>
+            globalThis.process.env.CONVEX_SITE_URL +
+            "/claim-photo/" +
+            k +
+            "." +
+            images[i].extension,
+        ),
+        true,
+      );
+      return { state: ok ? "sent" : "review", count: images.length };
+    } finally {
+      if (!reserved) for (const p of photos) await ctx.storage.delete(p.storageId);
+      else await ctx.runMutation(internal.flowWatch.followDone, { id, proof, ok });
+    }
+  },
+});
+async function clarification(
+  live: NonNullable<Awaited<ReturnType<typeof verify>>>,
+  ticket: string,
+  anchor: string,
+) {
+  const answer = await live.bound.latestSupplier(ticket, anchor);
+  if (!answer?.human || live.data.ticketUnavailable || live.data.trackingUnavailable) return null;
+  const fact = supplierFact(answer.text, live.data);
+  if (
+    fact === "stock" &&
+    ["Processing", "Sourcing"].includes(live.data.stage) &&
+    !answer.history.some((t) =>
+      /^1 .*(alternative|different color|instead|substitute|other colo|refund request)/i.test(t),
+    )
+  )
+    return "stock" as const;
+  if (
+    fact === "returned" &&
+    !answer.history.some((t) => /^1 .*(return|new tracking|redelivery)/i.test(t))
+  )
+    return "return" as const;
+  return null;
+}
+export const checkClarification = internalAction({
+  args: { id: v.id("flowWatches"), input: flowInput, ticket: v.string(), anchor: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { id, input, ticket, anchor }) => {
+    const live = await verify(input);
+    if (!live || live.bound.activeId !== ticket) return null;
+    const kind = await clarification(live, ticket, anchor);
+    if (kind)
+      await ctx.scheduler.runAfter(0, internal.flowpallet.followExisting, {
+        id,
+        kind,
+        automatic: true,
+      });
+    return null;
+  },
+});

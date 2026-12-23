@@ -343,6 +343,33 @@ export const checked = internalMutation({
               due ?? Infinity,
             ),
     });
+    if (
+      !closed &&
+      !reserve &&
+      !managed &&
+      !takeover &&
+      !w.uncertain &&
+      state === "answered" &&
+      hash &&
+      s.policy.enabled &&
+      s.policy.revision === w.revision &&
+      !requiresSavApproval() &&
+      now - w.started < 72 * hour
+    ) {
+      if (!w.evidence && r?.classification?.category === "product_issue" && hash !== w.observed)
+        await ctx.scheduler.runAfter(5000, internal.flowpallet.followExisting, {
+          id,
+          kind: "proof",
+          automatic: true,
+        });
+      if (!w.followup && hash !== w.observed && !w.claim && s.o.items.length === 1)
+        await ctx.scheduler.runAfter(10000, internal.flowpallet.checkClarification, {
+          id,
+          input: w.input,
+          anchor: w.anchor,
+          ticket: w.ticket,
+        });
+    }
     if (escalation && r) await recordTicketActivity(ctx, r, "status_changed", systemActor, note);
     if (notify && r) {
       const summary = event ? note : "Aucune réponse définitive du fournisseur après 24 h.";
@@ -543,6 +570,151 @@ export const finishDraft = internalMutation({
         : "Soumission Flowpallet à vérifier. Aucun nouvel envoi automatique.";
       await ctx.db.patch(w._id, { paused: true, note });
       const r = w.receiptId && (await ctx.db.get(w.receiptId));
+      if (r) await recordTicketActivity(ctx, r, "status_changed", systemActor, note);
+    }
+    return null;
+  },
+});
+
+const followArgs = { id: v.id("flowWatches"), proof: v.boolean() };
+export const followContext = internalMutation({
+  args: {
+    ...followArgs,
+    expected: v.optional(v.string()),
+    photos: v.optional(v.array(v.object({ hash: v.string(), storageId: v.id("_storage") }))),
+  },
+  handler: async (ctx, { id, proof, expected, photos }) => {
+    const w = await ctx.db.get(id);
+    if (
+      !w?.nextCheck ||
+      !w.observed ||
+      w.reserved ||
+      w.uncertain ||
+      w.failures ||
+      w.followup === "reserved" ||
+      w.evidence === "reserved" ||
+      (proof ? w.evidence : w.followup) ||
+      requiresSavApproval()
+    )
+      return null;
+    const s = await source(ctx, w.input);
+    if (
+      !s?.healthy ||
+      s.o._id !== w.orderId ||
+      !s.policy.enabled ||
+      s.policy.revision !== w.revision ||
+      s.o.cancelled ||
+      s.o.financialStatus !== "PAID" ||
+      Number(s.o.refunded) !== 0
+    )
+      return null;
+    const m =
+      w.receiptId &&
+      (await ctx.db
+        .query("supportMessages")
+        .withIndex("by_receiptId", (q) => q.eq("receiptId", w.receiptId))
+        .unique());
+    const r = w.receiptId && (await ctx.db.get(w.receiptId));
+    const c = m?.conversationId && (await ctx.db.get(m.conversationId));
+    if (proof) {
+      if (
+        !r?.rawStorageId ||
+        !m ||
+        !c ||
+        c.shopId !== w.input.shopId ||
+        r.shopId !== w.input.shopId ||
+        r.organizationId !== s.o.organizationId ||
+        m.shopId !== r.shopId ||
+        r.humanReview?.status !== "open" ||
+        r.humanReview.updatedBy ||
+        r.humanReview.editedDraft !== undefined ||
+        r.humanReview.job ||
+        !r.ticketVisible ||
+        r.expiresAt <= Date.now() ||
+        r.classification?.category !== "product_issue" ||
+        m.direction !== "inbound" ||
+        !s.o.email ||
+        m.from.address.toLowerCase() !== s.o.email.toLowerCase() ||
+        c.customerEmail !== s.o.email ||
+        s.o.items.length !== 1 ||
+        !m.attachmentCount ||
+        m.attachmentCount > 3 ||
+        emailOrderReferences(m).some((x) => x !== orderName(w.input.name))
+      )
+        return null;
+      const link = await ctx.db
+        .query("orderLinks")
+        .withIndex("by_receiptId", (q) => q.eq("receiptId", r._id))
+        .unique();
+      if (link && link.orderId !== s.o._id) return null;
+      const claims = await ctx.db
+        .query("productClaims")
+        .withIndex("by_orderId", (q) => q.eq("orderId", w.orderId))
+        .take(10);
+      if (claims.some((x) => x.ticketId || x.nextCheck) || claims.length === 10) return null;
+    }
+    const version = JSON.stringify([
+      w.observed,
+      w.anchor,
+      w.ticket,
+      s.o.sourceUpdatedAt,
+      r?.updatedAt,
+      c?.lastMessageAt,
+      r?.rawStorageId,
+      w.receiptId,
+    ]);
+    if (expected) {
+      if (version !== expected || (proof && (!photos?.length || photos.length > 3))) return null;
+      if (proof)
+        for (const p of photos ?? [])
+          await ctx.db.insert("claimPhotos", {
+            ...p,
+            claimId: id,
+            expires: Date.now() + 48 * hour,
+          });
+      await ctx.db.patch(id, {
+        ...(proof
+          ? { evidence: "reserved", evidenceAt: Date.now() }
+          : { followup: "reserved", followupAt: Date.now() }),
+        paused: true,
+      });
+      await ctx.scheduler.runAfter(150000, internal.flowWatch.followDone, { id, proof, ok: false });
+    }
+    return {
+      version,
+      input: w.input,
+      ticket: w.ticket,
+      anchor: w.anchor,
+      hash: w.observed,
+      raw: r?.rawStorageId,
+      count: m?.attachmentCount ?? 0,
+      item: s.o.items[0]?.title ?? "",
+      current: c?.ticketReceiptId === r?._id,
+      order: w.orderId,
+      stage: w.stage,
+    };
+  },
+});
+export const followDone = internalMutation({
+  args: { ...followArgs, ok: v.boolean() },
+  returns: v.null(),
+  handler: async (ctx, { id, proof, ok }) => {
+    const w = await ctx.db.get(id);
+    if (!w || (proof ? w.evidence : w.followup) !== "reserved") return null;
+    const state = ok ? "sent" : "review";
+    const note = ok
+      ? proof
+        ? "Preuves produit envoyées au fournisseur."
+        : "Précision demandée au fournisseur."
+      : "Envoi incertain. Vérifier le ticket avant toute intervention.";
+    await ctx.db.patch(id, {
+      ...(proof ? { evidence: state } : { followup: state }),
+      uncertain: !ok,
+      note,
+      nextCheck: Date.now() + 120000,
+    });
+    if (w.receiptId) {
+      const r = await ctx.db.get(w.receiptId);
       if (r) await recordTicketActivity(ctx, r, "status_changed", systemActor, note);
     }
     return null;

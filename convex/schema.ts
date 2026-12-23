@@ -186,6 +186,10 @@ export default defineSchema({
     at: v.number(),
   }).index("by_ticket", ["ticket"]),
   flowWatches: defineTable({
+    evidence: v.optional(v.string()),
+    evidenceAt: v.optional(v.number()),
+    followup: v.optional(v.string()),
+    followupAt: v.optional(v.number()),
     escalated: v.optional(v.number()),
     lastReminder: v.optional(v.number()),
     uncertain: v.optional(v.boolean()),
@@ -230,7 +234,7 @@ export default defineSchema({
     .index("by_nextCheck", ["nextCheck"])
     .index("by_organizationId_and_state_and_updatedAt", ["organizationId", "state", "updatedAt"]),
   claimPhotos: defineTable({
-    claimId: v.id("productClaims"),
+    claimId: v.union(v.id("productClaims"), v.id("flowWatches")),
     storageId: v.id("_storage"),
     hash: v.string(),
     expires: v.number(),

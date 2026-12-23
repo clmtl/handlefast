@@ -130,6 +130,14 @@ type StreetCheck = {
   house: string;
 };
 type BoundCase = {
+  replyChecked: (
+    ticket: string,
+    anchor: string,
+    expected: string,
+    body: string,
+    images: string[],
+    commit: boolean,
+  ) => Promise<boolean>;
   draft: (
     ticket: string,
     anchor: string,
@@ -506,6 +514,46 @@ export async function readFlow(
       return (await conditionalState(u)) === before;
     };
     capture({
+      replyChecked: async (ticket, anchor, expected, body, images, commit) => {
+        if (
+          activeId !== ticket ||
+          !/^in ?process$/i.test(caseData.value?.status ?? "") ||
+          !body ||
+          body.length > 800 ||
+          images.length > 3 ||
+          images.some(
+            (x) =>
+              !/^https:\/\/[a-z0-9-]+\.convex\.site\/claim-photo\/[a-f0-9]{64}\.(jpg|png)$/.test(x),
+          ) ||
+          !(await detailForWrite(true, stage === "Cancel"))
+        )
+          return false;
+        const rows = watchReplies
+          .parse(await request(`refund/${ticket}/reply/list`))
+          .sort((a, b) => a.replyTime.localeCompare(b.replyTime));
+        const source = rows.filter(
+          (x) => x.replyRole === 1 && questionHash(x.textContent ?? "") === anchor,
+        );
+        if (
+          source.length !== 1 ||
+          digest(JSON.stringify(rows)) !== expected ||
+          rows.some(
+            (x) =>
+              x.refundId !== ticket ||
+              plain(x.textContent ?? "") === body ||
+              (images.length && (x.imgList?.length || x.card || x.video)),
+          )
+        )
+          return false;
+        if (!commit) return true;
+        return (
+          (await request(
+            ("refund/" + ticket + "/reply") as `refund/${string}/reply`,
+            undefined,
+            JSON.stringify({ textContent: body, ...(images.length ? { imgUrls: images } : {}) }),
+          )) === true
+        );
+      },
       draft: async (ticket, anchor) => {
         if (activeId !== ticket || !/^in ?process$/i.test(caseData.value?.status ?? ""))
           return null;

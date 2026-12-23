@@ -392,7 +392,20 @@ export const photo = internalQuery({
       .withIndex("by_hash", (q) => q.eq("hash", hash))
       .unique();
     if (!p || p.expires <= Date.now()) return null;
-    const c = await ctx.db.get(p.claimId);
+    const watch = ctx.db.normalizeId("flowWatches", p.claimId);
+    if (watch) {
+      const w = await ctx.db.get(watch);
+      const r = w?.receiptId && (await ctx.db.get(w.receiptId));
+      return w?.evidence &&
+        r?.ticketVisible &&
+        r.expiresAt > Date.now() &&
+        r.shopId === w.input.shopId
+        ? p.storageId
+        : null;
+    }
+    const claim = ctx.db.normalizeId("productClaims", p.claimId);
+    if (!claim) return null;
+    const c = await ctx.db.get(claim);
     if (!c || (!c.ticketId && c.effect !== "open")) return null;
     const r = await ctx.db.get(c.receiptId);
     return r && r.expiresAt > Date.now() && r.ticketVisible !== false ? p.storageId : null;

@@ -14,7 +14,7 @@ export const nonce = (bytes: number) => randomBytes(bytes).toString("hex");
 // Strip all app-specific segments (including EXIF, GPS, thumbnails) and comments, including between progressive scans.
 export function cleanJpeg(input: ArrayBuffer) {
   const b = Buffer.from(input);
-  if (b.length > 4_000_000 || b.readUInt16BE() !== 0xffd8) throw Error("Unsupported");
+  if (b.length > 7_000_000 || b.readUInt16BE() !== 0xffd8) throw Error("Unsupported");
   const out = [b.subarray(0, 2)];
   let scan = false,
     frame = false,
