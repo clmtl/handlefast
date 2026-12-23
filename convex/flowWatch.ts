@@ -795,21 +795,53 @@ export const desk = query({
             ? r
             : undefined;
         const resolved = receipt?.humanReview?.status === "resolved";
+        const archivedMessage =
+          !receipt && w.receiptId
+            ? await ctx.db
+                .query("supportMessages")
+                .withIndex("by_receiptId", (q) => q.eq("receiptId", w.receiptId))
+                .first()
+            : null;
+        const thread = archivedMessage?.conversationId
+          ? await ctx.db.get(archivedMessage.conversationId)
+          : null;
+        const current = thread?.ticketReceiptId && (await ctx.db.get(thread.ticketReceiptId));
+        const related =
+          current?.ticketVisible &&
+          current.shopId === shop._id &&
+          current.organizationId === organizationId &&
+          current.expiresAt > Date.now() &&
+          thread?.shopId === shop._id &&
+          thread.customerEmail === o.email
+            ? current
+            : undefined;
         const cancelled = w.stage === "Cancel" && o.financialStatus === "PAID";
         const issue = receipt?.classification?.category === "delivery_issue";
         const pending = w.evidence === "reserved" || w.followup === "reserved" || !!w.reserved;
-        const stopped = w.uncertain || w.failures > 0 || cancelled || (w.escalated && !resolved);
-        const reason = w.uncertain
-          ? "Envoi incertain. Vérifier le fil avant de répondre."
-          : cancelled
-            ? "Annulation fournisseur avec commande Shopify payée."
-            : w.failures
-              ? "Contrôle fournisseur indisponible."
-              : w.evidence === "sent"
-                ? "Preuves produit transmises."
-                : w.followup === "sent"
-                  ? "Précision demandée au fournisseur."
-                  : w.note;
+        const missingContact = !o.email && !receipt && !!w.nextCheck;
+        const photoReview = w.evidence === "private";
+        const stopped =
+          missingContact ||
+          photoReview ||
+          w.uncertain ||
+          w.failures > 0 ||
+          cancelled ||
+          (w.escalated && !resolved);
+        const reason = missingContact
+          ? "Aucun e-mail ni fil client vérifié. Alerte interne uniquement, sans SMS ni frais."
+          : photoReview
+            ? "Photos reçues à contrôler avant transmission. Ne pas les redemander."
+            : w.uncertain
+              ? "Envoi incertain. Vérifier le fil avant de répondre."
+              : cancelled
+                ? "Annulation fournisseur avec commande Shopify payée."
+                : w.failures
+                  ? "Contrôle fournisseur indisponible."
+                  : w.evidence === "sent"
+                    ? "Preuves produit transmises."
+                    : w.followup === "sent"
+                      ? "Précision demandée au fournisseur."
+                      : w.note;
         const group =
           o.financialStatus === "REFUNDED" || (!w.nextCheck && resolved)
             ? "Traité"
@@ -831,7 +863,7 @@ export const desk = query({
           shopId: shop._id,
           order: o.name,
           ticket: w.ticket,
-          receipt: receipt?._id,
+          receipt: receipt?._id ?? related?._id,
           group,
           reason,
           checked: w.checked,
@@ -839,7 +871,11 @@ export const desk = query({
             group === "Traité"
               ? "Aucune action"
               : group === "Décision requise"
-                ? "Vérification équipe"
+                ? missingContact
+                  ? "Vérifier le contact"
+                  : photoReview
+                    ? "Examiner les pièces"
+                    : "Vérification équipe"
                 : at
                   ? "Relance si nécessaire"
                   : "Contrôle du fil",
@@ -848,5 +884,25 @@ export const desk = query({
       }
     }
     return out;
+  },
+});
+export const privateProof = internalMutation({
+  args: { id: v.id("flowWatches"), hash: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, { id, hash }) => {
+    const w = await ctx.db.get(id);
+    if (!w?.receiptId || w.evidence || w.observed !== hash || !w.nextCheck) return false;
+    const r = await ctx.db.get(w.receiptId);
+    if (!r || r.shopId !== w.input.shopId || r.classification?.category !== "product_issue")
+      return false;
+    await ctx.db.patch(id, { evidence: "private", evidenceAt: Date.now() });
+    await recordTicketActivity(
+      ctx,
+      r,
+      "status_changed",
+      systemActor,
+      "Photos reçues. Contrôle de confidentialité nécessaire avant transmission.",
+    );
+    return true;
   },
 });

@@ -920,7 +920,10 @@ export const followExisting = internalAction({
       )
         return { state: "shipment" };
       images = await proofImages(await ctx.storage.get(s.raw), s.item, s.count);
-      if (!images.length) return { state: "no_safe_photo" };
+      if (!images.length) {
+        if (automatic) await ctx.runMutation(internal.flowWatch.privateProof, { id, hash: s.hash });
+        return { state: "no_safe_photo" };
+      }
     }
     const fingerprint = proofHash(
       JSON.stringify([s.version, body, images.map((i) => proofHash(i.image))]),
