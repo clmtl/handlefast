@@ -92,6 +92,7 @@ async function linked(
 export const enroll = internalMutation({
   args: {
     verifiedPhone: v.optional(v.boolean()),
+    reviewedEvent: v.optional(v.string()),
     input: flowInput,
     ticket: v.string(),
     anchor: v.string(),
@@ -158,13 +159,14 @@ export const enroll = internalMutation({
     }
     if (prev && (prev.orderId !== s.o._id || prev.anchor === a.anchor || a.started <= prev.started))
       return prev.orderId === s.o._id && prev.anchor === a.anchor ? prev._id : null;
+    const { reviewedEvent, ...details } = a;
     const values = {
-      supplierSeen: "pending",
-      ...a,
+      supplierSeen: reviewedEvent ?? "pending",
+      ...details,
       receiptId: a.receiptId ?? prev?.receiptId,
       orderId: s.o._id,
       revision: s.policy.revision,
-      paused: false,
+      paused: !!reviewedEvent,
       reminders: 0,
       failures: 0,
       nextCheck: Date.now(),

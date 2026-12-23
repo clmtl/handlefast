@@ -516,12 +516,13 @@ export const adoptQuestion = internalAction({
     input: flowInput,
     ticket: v.string(),
     text: v.string(),
+    reviewedAnswer: v.optional(v.string()),
     started: v.number(),
     claim: v.boolean(),
     receiptId: v.optional(v.id("emailReceipts")),
   },
   returns: v.union(v.id("flowWatches"), v.null()),
-  handler: async (ctx, { text, ...a }): Promise<Id<"flowWatches"> | null> => {
+  handler: async (ctx, { text, reviewedAnswer, ...a }): Promise<Id<"flowWatches"> | null> => {
     const live = await verify(a.input);
     const anchor = questionHash(text);
     if (
@@ -530,7 +531,19 @@ export const adoptQuestion = internalAction({
       !live.data.ticket?.messages.some((m) => questionHash(m.text) === anchor)
     )
       return null;
-    return ctx.runMutation(internal.flowWatch.enroll, { ...a, stage: live.data.stage, anchor });
+    // When resuming an existing answered thread, never replay the update
+    // the operator already read. Require exact live text and supplier role.
+    const answer =
+      reviewedAnswer && a.receiptId
+        ? await live.bound.latestSupplier(a.ticket, anchor).catch(() => null)
+        : null;
+    if (reviewedAnswer !== undefined && (!answer || answer.text !== reviewedAnswer)) return null;
+    return ctx.runMutation(internal.flowWatch.enroll, {
+      reviewedEvent: answer?.hash,
+      ...a,
+      stage: live.data.stage,
+      anchor,
+    });
   },
 });
 export const watchQuestion = internalAction({
