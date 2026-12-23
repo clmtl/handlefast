@@ -878,3 +878,124 @@ test("supplier information must agree with tracking and use controlled copy", ()
   expect(updateText("phone", "fr", domain)).toContain("téléphone");
   expect(updateText("moving", "fr", domain, "YT12345678901234")).toBeNull();
 });
+
+import { draftPlan, matchesShipping } from "./lib/flowDraft";
+import { storefrontTrackingShops } from "./lib/storefrontTrackingShops";
+
+const testPhone = "+33611112222";
+const phoneRequest =
+  "Please update the delivery contact phone for this order to " +
+  testPhone +
+  " and ask the carrier to use it for delivery notifications. Please confirm whether the carrier accepted this change. Do not change the delivery address. Current city: Paris";
+const holdRequest =
+  "Please confirm availability. Please hold the automatic cancellation while we consult the customer. No substitution, cancellation, refund or charge is authorized by this inquiry.";
+const mockAddress = {
+  city: "Paris",
+  country: "France",
+  consignee: "Anne Test",
+  address1: "5 rue Test",
+  postcode: "75000",
+  address2: "B",
+  phone: "",
+  email: "a@example.com",
+};
+function mockDraft(type: string, text: string) {
+  const source = {
+    id: "1",
+    refundId: "123",
+    replyRole: 1,
+    replyUserId: "11",
+    replyTime: "01",
+    textContent: text,
+  };
+  const card = {
+    type,
+    status: "draft",
+    submittable: true,
+    metaInfo: { aiSourceReplyId: "1" },
+    contents:
+      type === "onHold"
+        ? [{ key: "action", value: "on hold" }]
+        : [
+            { key: "phone", value: testPhone },
+            { key: "city", value: "Paris" },
+          ],
+  };
+  return [
+    source,
+    {
+      ...source,
+      id: "2",
+      replyRole: 4,
+      replyUserId: "24",
+      replyTime: "02",
+      textContent: null,
+      card,
+    },
+  ];
+}
+const detail = { shipping: mockAddress, processStatus: "Processing" };
+test("hold needs a verified merchant instruction, never a request to cancel or ship", () => {
+  const plan = (text: string, processStatus = "Processing") =>
+    draftPlan(
+      mockDraft("onHold", text),
+      { ...detail, processStatus },
+      "123",
+      questionHash(text),
+      questionHash,
+    );
+  expect(plan(holdRequest, "Sourcing")?.kind).toBe("onHold");
+  expect(plan(holdRequest, "Shipped")).toBeNull();
+  expect(plan("Please cancel this order.")).toBeNull();
+});
+test("phone draft fills every unchanged field from the verified order", () => {
+  const rows = mockDraft("changeAddr", phoneRequest);
+  const plan = draftPlan(rows, detail, "123", questionHash(phoneRequest), questionHash);
+  expect(plan?.address).toEqual({ ...mockAddress, state: "", company: "", phone: testPhone });
+  if (!plan?.address) throw Error();
+  const live = { ...mockAddress, name: "Anne Test", zip: "75000", countryCodeV2: "FR" };
+  expect(matchesShipping(plan.address, live)).toBe(true);
+  expect(matchesShipping(plan.address, { ...live, address2: "A" })).toBe(false);
+  const changed = mockDraft("changeAddr", phoneRequest);
+  changed[1].card?.contents.push({ key: "address1", value: "Another street" });
+  expect(draftPlan(changed, detail, "123", questionHash(phoneRequest), questionHash)).toBeNull();
+  expect(draftPlan(rows, detail, "123", "other", questionHash)).toBeNull();
+  expect(
+    draftPlan([...rows, rows[1]], detail, "123", questionHash(phoneRequest), questionHash),
+  ).toBeNull();
+});
+test.each(["onHold", "changeAddr"])("never replay %s after submission", (kind) => {
+  const rows = mockDraft(kind, kind === "onHold" ? holdRequest : phoneRequest);
+  const h = questionHash(rows[0].textContent ?? "");
+  expect(watchState(rows, "123", h, 0)).toMatchObject({ draft: true, pending: false });
+  const sent = rows.map((r) => ({
+    ...r,
+    card: r.card ? { ...r.card, status: "pending", submittable: false } : null,
+  }));
+  expect(watchState(sent, "123", h, 0)).not.toHaveProperty("draft");
+});
+test.each(
+  storefrontTrackingShops.map((s) => s.domain),
+)("verified hold uses bound ticket for %s", async (domain) => {
+  const cfg = JSON.parse(config);
+  cfg.shops.example.domain = domain;
+  const s = { ...order, processStatus: "Sourcing", payStatus: "UnPaid", processingRefundId: "123" };
+  const transport = async (url: RequestInfo | URL, init?: RequestInit) => {
+    expect(init?.method).toBe("GET");
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith("/order/list")) return page([s]);
+    if (path.endsWith("/refund"))
+      return respond({
+        id: "123",
+        storeId: 123,
+        orderId: s.orderId,
+        refundStatus: "In process",
+        replyList: [],
+      });
+    if (path.endsWith("/reply/list")) return respond(mockDraft("onHold", holdRequest));
+    return respond(s);
+  };
+  const f = await verifiedFlow(JSON.stringify(cfg), { ...input, domain }, transport);
+  expect((await f?.bound.draft("123", questionHash(holdRequest)))?.kind).toBe("onHold");
+  expect(await f?.bound.draft("456", questionHash(holdRequest))).toBeNull();
+});

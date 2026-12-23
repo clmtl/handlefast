@@ -5312,3 +5312,40 @@ test.each([
   if (changed) expect(claim).toBeNull();
   else expect(claim?.gmail?.ignoreSentId).toBe("first");
 });
+
+test("only one server reservation for an order hold, including an uncertain response", async () => {
+  const { f, o, now } = await returnFixture("Commande");
+  await f.t.run(async (ctx) => ctx.db.patch(o.orderId, { fulfillmentStatus: "UNFULFILLED" }));
+  const args = {
+    input: {
+      shopId: f.shop.shopId,
+      domain: "8vvazz-uj.myshopify.com",
+      gid: "gid://shopify/Order/1",
+      name: "#SYNTHETIC1001",
+    },
+    ticket: "22",
+    stage: "Sourcing",
+    anchor: "a".repeat(64),
+    started: now,
+    claim: false,
+  };
+  const id = await f.t.mutation(internal.flowWatch.enroll, args);
+  if (!id) throw Error();
+  const reserve = internal.flowWatch.reserveDraft;
+  const spec = {
+    id,
+    ticket: args.ticket,
+    anchor: args.anchor,
+    card: "11",
+    kind: "onHold" as const,
+    commit: true,
+    updated: now,
+  };
+  expect(await f.t.mutation(reserve, { ...spec, kind: "changeAddr" })).toBeNull();
+  expect(await f.t.mutation(reserve, { ...spec, updated: now - 1 })).toBeNull();
+  const first = await f.t.mutation(reserve, spec);
+  if (!first?.run) throw Error("missing lock");
+  expect(await f.t.mutation(reserve, spec)).toBeNull();
+  await f.t.mutation(internal.flowWatch.finishDraft, { run: first.run, submitted: false });
+  expect(await f.t.mutation(reserve, spec)).toBeNull();
+});

@@ -177,6 +177,14 @@ export default defineSchema({
     .index("by_number", ["number"])
     .index("by_connectionId", ["connectionId"])
     .index("by_active_and_nextAttemptAt", ["active", "nextAttemptAt"]),
+  flowDraftRuns: defineTable({
+    watch: v.id("flowWatches"),
+    ticket: v.string(),
+    card: v.string(),
+    kind: v.union(v.literal("onHold"), v.literal("changeAddr")),
+    state: v.union(v.literal("reserved"), v.literal("review"), v.literal("submitted")),
+    at: v.number(),
+  }).index("by_ticket", ["ticket"]),
   flowWatches: defineTable({
     supplierSeen: v.optional(v.string()),
     verifiedPhone: v.optional(v.boolean()),

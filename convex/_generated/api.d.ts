@@ -82,6 +82,7 @@ import type * as lib_emailTranslationPolicy from "../lib/emailTranslationPolicy.
 import type * as lib_emailTransport from "../lib/emailTransport.js";
 import type * as lib_emailTriageModel from "../lib/emailTriageModel.js";
 import type * as lib_emailTriagePolicy from "../lib/emailTriagePolicy.js";
+import type * as lib_flowDraft from "../lib/flowDraft.js";
 import type * as lib_flowLogistics from "../lib/flowLogistics.js";
 import type * as lib_flowReader from "../lib/flowReader.js";
 import type * as lib_gmailApi from "../lib/gmailApi.js";
@@ -262,6 +263,7 @@ declare const fullApi: ApiFromModules<{
   "lib/emailTransport": typeof lib_emailTransport;
   "lib/emailTriageModel": typeof lib_emailTriageModel;
   "lib/emailTriagePolicy": typeof lib_emailTriagePolicy;
+  "lib/flowDraft": typeof lib_flowDraft;
   "lib/flowLogistics": typeof lib_flowLogistics;
   "lib/flowReader": typeof lib_flowReader;
   "lib/gmailApi": typeof lib_gmailApi;
