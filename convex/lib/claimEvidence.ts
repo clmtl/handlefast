@@ -12,7 +12,7 @@ export const digest = (data: Uint8Array | string) =>
   createHash("sha256").update(data).digest("hex");
 export const nonce = (bytes: number) => randomBytes(bytes).toString("hex");
 // Strip all app-specific segments (including EXIF, GPS, thumbnails) and comments, including between progressive scans.
-export function cleanJpeg(input: ArrayBuffer) {
+export function cleanJpeg(input: ArrayBuffer, stripTrailer = false) {
   const b = Buffer.from(input);
   if (b.length > 7_000_000 || b.readUInt16BE() !== 0xffd8) throw Error("Unsupported");
   const out = [b.subarray(0, 2)];
@@ -24,8 +24,8 @@ export function cleanJpeg(input: ArrayBuffer) {
     if (b[offset++] !== 255) throw Error("Invalid");
     while (b[offset] === 255) offset++;
     const tag = b[offset++];
-    if (tag === 217 && frame && scan && offset === b.length)
-      return Buffer.concat([...out, b.subarray(start)]);
+    if (tag === 217 && frame && scan && (stripTrailer || offset === b.length))
+      return Buffer.concat([...out, b.subarray(start, offset)]);
     if (![192, 193, 194, 196, 218, 219, 221, 254].includes(tag) && !(tag >= 224 && tag <= 239))
       throw Error("Invalid");
     const n = b.readUInt16BE(offset);

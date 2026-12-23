@@ -554,10 +554,15 @@ export const watchQuestion = internalAction({
     ticket: v.string(),
     anchor: v.string(),
     reminders: v.number(),
+    previous: v.optional(v.string()),
+    refresh: v.optional(v.boolean()),
     checkCard: v.optional(v.union(v.literal("phone"), v.literal("hold"))),
   },
   returns: v.null(),
-  handler: async (ctx, { id, lease, input, ticket, anchor, reminders, checkCard }) => {
+  handler: async (
+    ctx,
+    { id, lease, input, ticket, anchor, reminders, checkCard, previous, refresh },
+  ) => {
     const live = await verify(input);
     const read =
       live && live.bound.activeId === ticket
@@ -596,7 +601,7 @@ export const watchQuestion = internalAction({
         ticket,
         anchor,
       });
-    if (state === "answered")
+    if (state === "answered" && (previous !== read?.hash || refresh))
       await ctx.scheduler.runAfter(1000, internal.flowpallet.customerUpdate, {
         source: id,
         automatic: true,

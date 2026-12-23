@@ -396,8 +396,16 @@ export const photo = internalQuery({
     if (watch) {
       const w = await ctx.db.get(watch);
       const r = w?.receiptId && (await ctx.db.get(w.receiptId));
-      return w?.evidence &&
-        r?.ticketVisible &&
+      if (!w?.evidence || !r) return null;
+      const msg = await ctx.db
+        .query("supportMessages")
+        .withIndex("by_receiptId", (q) => q.eq("receiptId", r._id))
+        .unique();
+      const c = msg?.conversationId && (await ctx.db.get(msg.conversationId));
+      const current = c?.ticketReceiptId && (await ctx.db.get(c.ticketReceiptId));
+      return current?.ticketVisible &&
+        current.shopId === r.shopId &&
+        current.expiresAt > Date.now() &&
         r.expiresAt > Date.now() &&
         r.shopId === w.input.shopId
         ? p.storageId
