@@ -61,6 +61,7 @@ export async function pictures(blob: Blob | null, count: number) {
   if (m.attachments.length !== count) throw Error("Mismatch");
   return m.attachments.map((x) => {
     if (x.mimeType !== "image/jpeg" || !(x.content instanceof ArrayBuffer)) throw Error("Format");
+    if (x.content.byteLength > 4_000_000) throw Error("Size");
     return cleanJpeg(x.content);
   });
 }
