@@ -4,8 +4,10 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx } from "./_generated/server";
 import { flagInquiry } from "./automaticReplies";
 import { effectiveReplyPolicy } from "./lib/automaticReplyPolicy";
+import { emailOrderReferences, orderName } from "./lib/commerceModel";
 import { type FlowInput, flowInput } from "./lib/flowLogistics";
 import { requiresSavApproval } from "./lib/savGate";
+import { shopifyContactAddress } from "./lib/shopifyContact";
 import { recordTicketActivity, systemActor } from "./lib/ticketActivity";
 
 const hour = 3600000;
@@ -45,7 +47,12 @@ async function source(ctx: MutationCtx, i: FlowInput) {
     healthy: !conn.error && !!conn.syncedAt && Date.now() - conn.syncedAt < 3600000,
   };
 }
-async function linked(ctx: MutationCtx, receiptId: Id<"emailReceipts">, o: Doc<"shopifyOrders">) {
+async function linked(
+  ctx: MutationCtx,
+  receiptId: Id<"emailReceipts">,
+  o: Doc<"shopifyOrders">,
+  phone = false,
+) {
   const r = await ctx.db.get(receiptId);
   if (
     !r?.ticketVisible ||
@@ -74,13 +81,17 @@ async function linked(ctx: MutationCtx, receiptId: Id<"emailReceipts">, o: Doc<"
   if (
     link
       ? link.orderId !== o._id
-      : !o.email || m.from.address.toLowerCase() !== o.email.toLowerCase()
+      : phone && !o.email
+        ? !emailOrderReferences(m).includes(orderName(o.name))
+        : !o.email ||
+          (shopifyContactAddress(m) ?? m.from.address.toLowerCase()) !== o.email.toLowerCase()
   )
     return null;
   return r;
 }
 export const enroll = internalMutation({
   args: {
+    verifiedPhone: v.optional(v.boolean()),
     input: flowInput,
     ticket: v.string(),
     anchor: v.string(),
@@ -100,7 +111,7 @@ export const enroll = internalMutation({
       a.started < 0
     )
       return null;
-    if (a.receiptId && !(await linked(ctx, a.receiptId, s.o))) return null;
+    if (a.receiptId && !(await linked(ctx, a.receiptId, s.o, a.verifiedPhone))) return null;
     const prev = await ctx.db
       .query("flowWatches")
       .withIndex("by_ticket", (q) => q.eq("ticket", a.ticket))
@@ -148,6 +159,7 @@ export const enroll = internalMutation({
     if (prev && (prev.orderId !== s.o._id || prev.anchor === a.anchor || a.started <= prev.started))
       return prev.orderId === s.o._id && prev.anchor === a.anchor ? prev._id : null;
     const values = {
+      supplierSeen: "pending",
       ...a,
       receiptId: a.receiptId ?? prev?.receiptId,
       orderId: s.o._id,
@@ -231,7 +243,7 @@ export const checked = internalMutation({
       });
       return false;
     }
-    const r = w.receiptId ? await linked(ctx, w.receiptId, s.o) : null;
+    const r = w.receiptId ? await linked(ctx, w.receiptId, s.o, w.verifiedPhone) : null;
     const h = r?.humanReview;
     const takeover =
       !!w.receiptId &&
@@ -298,7 +310,11 @@ export const checked = internalMutation({
         ? undefined
         : reserve
           ? now + 5 * 60000
-          : Math.min(now + (paused ? hour : 600000), due ?? Infinity),
+          : Math.min(
+              now +
+                (w.receiptId && now - w.started < 14 * 24 * hour ? 180000 : paused ? hour : 600000),
+              due ?? Infinity,
+            ),
     });
     if (notify && r) {
       const summary = event ? note : "Aucune réponse définitive du fournisseur après 24 h.";
@@ -331,5 +347,60 @@ export const finish = internalMutation({
         : "Envoi incertain. Vérifier le fil avant toute autre action.",
     });
     return null;
+  },
+});
+
+import { internalQuery } from "./_generated/server";
+export const supplierSource = internalQuery({
+  args: { source: v.union(v.id("flowWatches"), v.id("supplierCases")) },
+  handler: async (ctx, { source }) => {
+    const w = await ctx.db.get(source);
+    if (!w) return null;
+    if ("anchor" in w) return { input: w.input, ticket: w.ticket, anchor: w.anchor };
+    if (!w.ticketId) return null;
+    return {
+      input: w.input,
+      ticket: w.ticketId,
+      reason: w.reason,
+      change: w.change,
+      urgent: w.urgent,
+    };
+  },
+});
+
+// An operator binds a previously verified phone-only order to its already
+// answered thread. Never infer ownership from a name or an email alone.
+export const bindPhone = internalMutation({
+  args: {
+    id: v.id("flowWatches"),
+    receiptId: v.id("emailReceipts"),
+    replyId: v.id("automaticReplies"),
+    ticket: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const w = await ctx.db.get(args.id),
+      a = await ctx.db.get(args.replyId);
+    if (
+      !w ||
+      w.receiptId ||
+      w.ticket !== args.ticket ||
+      a?.receiptId !== args.receiptId ||
+      a.shopId !== w.input.shopId ||
+      a.sendProvider !== "gmail" ||
+      a.status !== "sent" ||
+      !a.providerId ||
+      a.plan?.intent !== "reviewed_followup"
+    )
+      return false;
+    const s = await source(ctx, w.input);
+    if (!s || s.o.email || s.o._id !== w.orderId || !(await linked(ctx, args.receiptId, s.o, true)))
+      return false;
+    await ctx.db.patch(w._id, {
+      receiptId: args.receiptId,
+      verifiedPhone: true,
+      supplierSeen: "pending",
+      nextCheck: Date.now(),
+    });
+    return true;
   },
 });
