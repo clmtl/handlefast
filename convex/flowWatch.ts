@@ -374,10 +374,14 @@ export const checked = internalMutation({
       !requiresSavApproval() &&
       now - w.started < 72 * hour
     ) {
-      if (!w.evidence && r?.classification?.category === "product_issue" && hash !== w.observed)
+      if (
+        (!w.evidence || w.evidence === "sent") &&
+        r?.classification?.category === "product_issue" &&
+        hash !== w.observed
+      )
         await ctx.scheduler.runAfter(5000, internal.flowpallet.followExisting, {
           id,
-          kind: "proof",
+          kind: w.evidence === "sent" ? "compact" : "proof",
           automatic: true,
         });
       if (!w.followup && hash !== w.observed && !w.claim && s.o.items.length === 1)
@@ -598,10 +602,11 @@ const followArgs = { id: v.id("flowWatches"), proof: v.boolean() };
 export const followContext = internalMutation({
   args: {
     ...followArgs,
+    compact: v.optional(v.boolean()),
     expected: v.optional(v.string()),
     photos: v.optional(v.array(v.object({ hash: v.string(), storageId: v.id("_storage") }))),
   },
-  handler: async (ctx, { id, proof, expected, photos }) => {
+  handler: async (ctx, { id, proof, expected, photos, compact }) => {
     const w = await ctx.db.get(id);
     if (
       !w?.nextCheck ||
@@ -611,7 +616,7 @@ export const followContext = internalMutation({
       w.failures ||
       w.followup === "reserved" ||
       w.evidence === "reserved" ||
-      (proof ? w.evidence : w.followup) ||
+      (compact ? !proof || w.evidence !== "sent" : proof ? w.evidence : w.followup) ||
       requiresSavApproval()
     )
       return null;
@@ -683,7 +688,19 @@ export const followContext = internalMutation({
         .take(10);
       if (claims.some((x) => x.ticketId || x.nextCheck) || claims.length === 10) return null;
     }
+    const previous = compact
+      ? await ctx.db
+          .query("claimPhotos")
+          .withIndex("by_claimId", (q) => q.eq("claimId", id))
+          .take(2)
+      : [];
+    if (
+      compact &&
+      (previous.length !== 1 || previous[0].expires <= Date.now() || c?.ticketReceiptId !== r?._id)
+    )
+      return null;
     const version = JSON.stringify([
+      previous[0]?.storageId,
       w.observed,
       w.anchor,
       w.ticket,
@@ -718,6 +735,7 @@ export const followContext = internalMutation({
       ticket: w.ticket,
       anchor: w.anchor,
       hash: w.observed,
+      original: previous[0]?.storageId,
       raw: r?.rawStorageId,
       count: m?.attachmentCount ?? 0,
       item: s.o.items[0]?.title ?? "",

@@ -138,6 +138,7 @@ type BoundCase = {
     body: string,
     images: string[],
     commit: boolean,
+    compact?: boolean,
   ) => Promise<boolean>;
   draft: (
     ticket: string,
@@ -524,7 +525,7 @@ export async function readFlow(
           Date.now(),
         );
       },
-      replyChecked: async (ticket, anchor, expected, body, images, commit) => {
+      replyChecked: async (ticket, anchor, expected, body, images, commit, compact) => {
         if (
           activeId !== ticket ||
           !/^in ?process$/i.test(caseData.value?.status ?? "") ||
@@ -547,11 +548,17 @@ export async function readFlow(
         if (
           source.length !== 1 ||
           digest(JSON.stringify(rows)) !== expected ||
+          (compact &&
+            (rows.filter((x) => x.imgList?.length).length !== 1 ||
+              rows.at(-2)?.replyRole !== 1 ||
+              rows.at(-2)?.imgList?.length !== 1 ||
+              rows.at(-1)?.replyRole === 1 ||
+              images.length > 1)) ||
           rows.some(
             (x) =>
               x.refundId !== ticket ||
               plain(x.textContent ?? "") === body ||
-              (images.length && (x.imgList?.length || x.card || x.video)),
+              (images.length && ((!compact && x.imgList?.length) || x.card || x.video)),
           )
         )
           return false;
