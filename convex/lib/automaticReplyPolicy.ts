@@ -110,6 +110,7 @@ export const automaticReplyFields = {
           event: v.string(),
           kind: v.string(),
           number: v.optional(v.string()),
+          priorThread: v.optional(v.string()),
           earlier: v.array(v.string()),
         }),
       ),
