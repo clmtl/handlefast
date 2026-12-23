@@ -213,13 +213,15 @@ export const scan = internalMutation({
             }
           : {}),
       });
-      await ctx.scheduler.runAfter(list.indexOf(w) * 2500, internal.flowpallet.watchQuestion, {
+      await ctx.scheduler.runAfter(list.indexOf(w) * 8500, internal.flowpallet.watchQuestion, {
         id: w._id,
         lease,
         input: w.input,
         ticket: w.ticket,
         anchor: w.anchor,
         reminders: w.reminders,
+        previous: w.observed,
+        refresh: !w.failures && !!w.receiptId && (!w.lastReview || now - w.lastReview > 1800000),
         checkCard:
           !w.followup &&
           !w.uncertain &&
@@ -341,6 +343,11 @@ export const checked = internalMutation({
       checked: now,
       failures: 0,
       observed: hash,
+      lastReview:
+        state === "answered" &&
+        (!w.lastReview || hash !== w.observed || now - w.lastReview > 1800000)
+          ? now
+          : w.lastReview,
       paused,
       note,
       lastEvent: notify ? now : w.lastEvent,
@@ -627,7 +634,19 @@ export const followContext = internalMutation({
         .unique());
     const r = w.receiptId && (await ctx.db.get(w.receiptId));
     const c = m?.conversationId && (await ctx.db.get(m.conversationId));
+    const latest = c?.ticketReceiptId && (await ctx.db.get(c.ticketReceiptId));
     if (proof) {
+      const archived = !!(
+        r &&
+        m &&
+        c &&
+        latest?.ticketVisible &&
+        latest.shopId === r.shopId &&
+        latest.humanReview?.status === "resolved" &&
+        latest.classification?.category === "closure" &&
+        latest.receivedAt > r.receivedAt &&
+        emailOrderReferences(m).includes(orderName(w.input.name))
+      );
       if (
         !r?.rawStorageId ||
         !m ||
@@ -640,7 +659,7 @@ export const followContext = internalMutation({
         r.humanReview.updatedBy ||
         r.humanReview.editedDraft !== undefined ||
         r.humanReview.job ||
-        !r.ticketVisible ||
+        (!r.ticketVisible && !archived) ||
         r.expiresAt <= Date.now() ||
         r.classification?.category !== "product_issue" ||
         m.direction !== "inbound" ||
@@ -671,6 +690,8 @@ export const followContext = internalMutation({
       s.o.sourceUpdatedAt,
       r?.updatedAt,
       c?.lastMessageAt,
+      latest?.updatedAt,
+      latest?._id,
       r?.rawStorageId,
       w.receiptId,
     ]);

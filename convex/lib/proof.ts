@@ -64,7 +64,12 @@ export async function proof(blob: Blob | null, item: string, count: number) {
     if (!(a.content instanceof ArrayBuffer) || !["image/jpeg", "image/png"].includes(a.mimeType))
       continue;
     const png = a.mimeType === "image/png";
-    const image = png ? cleanPng(a.content) : cleanJpeg(a.content);
+    let image: Buffer;
+    try {
+      image = png ? cleanPng(a.content) : cleanJpeg(a.content, true);
+    } catch {
+      continue;
+    }
     const { object: r } = await generateObject({
       model: createOpenAI({ apiKey: env.OPENAI_API_KEY }).responses(AUTO_REPLY_MODEL),
       schema: z.object({

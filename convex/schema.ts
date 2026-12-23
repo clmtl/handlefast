@@ -186,6 +186,7 @@ export default defineSchema({
     at: v.number(),
   }).index("by_ticket", ["ticket"]),
   flowWatches: defineTable({
+    lastReview: v.optional(v.number()),
     evidence: v.optional(v.string()),
     evidenceAt: v.optional(v.number()),
     followup: v.optional(v.string()),

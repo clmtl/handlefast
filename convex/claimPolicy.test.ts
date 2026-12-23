@@ -110,6 +110,9 @@ test("08: remove metadata and reject polyglots or truncated images", () => {
   ];
   expect(cleanJpeg(new Uint8Array(src).buffer).toString()).not.toContain("EXIF");
   expect(() => cleanJpeg(new Uint8Array([...src, 0]).buffer)).toThrow();
+  expect(cleanJpeg(new Uint8Array([...src, 1, 2, 3]).buffer, true)).toEqual(
+    cleanJpeg(new Uint8Array(src).buffer),
+  );
   expect(() => cleanJpeg(new Uint8Array(src.slice(0, -2)).buffer)).toThrow();
 });
 
