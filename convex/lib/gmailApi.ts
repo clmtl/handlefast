@@ -87,6 +87,7 @@ export const gmailTarget = v.object({
   threadId: v.optional(v.string()),
   after: v.optional(v.number()),
   ignoreSentId: v.optional(v.string()),
+  requirePrior: v.optional(v.boolean()),
   earlier: v.optional(v.array(v.string())),
   strictThread: v.optional(v.boolean()),
   directIntake: v.optional(v.boolean()),
@@ -114,7 +115,9 @@ export async function replyTarget(
         ? { receipt: row.receiptId, ses: copy.sentMessageId }
         : undefined,
     id: connection._id,
-    threadId: parent?.gmailThreadId,
+    threadId: parent?.gmailThreadId ?? row.reassessment?.supplier?.priorThread,
+    requirePrior:
+      !parent?.gmailThreadId && row.reassessment?.supplier?.priorThread ? true : undefined,
     after: parent?.receivedAt,
     earlier: row.reassessment?.supplier?.earlier ?? row.claim?.earlier,
     ignoreSentId: row.reassessment?.prior ?? row.claim?.ignoreId ?? row.refund?.ignoreId,
@@ -245,6 +248,12 @@ export async function currentThread(access: string, target: Target, payload: Ema
           ? "?format=full&fields=messages(id,internalDate,labelIds,payload(headers))"
           : "?format=full&fields=messages(id,internalDate,labelIds)"),
     );
+    if (
+      target.requirePrior &&
+      (!target.ignoreSentId ||
+        !thread.messages.some((m) => m.id === target.ignoreSentId && m.labelIds?.includes("SENT")))
+    )
+      throw new GmailError("thread_changed");
     if (
       thread.messages.some(
         (m) =>

@@ -3430,7 +3430,21 @@ async function updateContext(
     .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
     .order("desc")
     .take(12);
-  const rows = all.filter((a) => a._id !== skip);
+  const rows = all.filter(
+    (a) =>
+      a._id !== skip &&
+      !(
+        !a.providerId &&
+        !a.sentAt &&
+        !a.acceptanceUncertain &&
+        ((a.status === "cancelled" && !a.attempts) ||
+          (kind === "reviewed" &&
+            a.status === "failed" &&
+            a.reason === "provider_rejected" &&
+            a.acceptanceUncertain === false &&
+            a.reassessment?.supplier?.event === event))
+      ),
+  );
   if (
     all.length >= 12 ||
     rows.some(
@@ -3475,6 +3489,7 @@ async function updateContext(
     )
   )
     return "recipient";
+  if (!dest.message.gmailThreadId && !last.gmailThreadId) return "thread";
   const refs = emailOrderReferences(dest.message);
   if (
     refs.length > 1 ||
@@ -3542,6 +3557,7 @@ async function updateContext(
       number,
       record.input,
       receiptId,
+      last.gmailThreadId,
       h.updatedAt,
       conversation.lastMessageAt,
       o.sourceUpdatedAt,
@@ -3646,7 +3662,7 @@ export const supplierUpdate = internalMutation({
         prior,
         checkedAt: now,
         fingerprint: key,
-        supplier: { source, ticket, event, kind, number, earlier },
+        supplier: { source, ticket, event, kind, number, earlier, priorThread: last.gmailThreadId },
       },
       plan: {
         intent: "supplier_" + kind,
