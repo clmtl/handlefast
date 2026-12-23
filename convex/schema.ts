@@ -216,6 +216,7 @@ export default defineSchema({
     lastEvent: v.optional(v.number()),
   })
     .index("by_ticket", ["ticket"])
+    .index("by_shop_started", ["input.shopId", "started"])
     .index("by_nextCheck", ["nextCheck"])
     .index("by_orderId_and_started", ["orderId", "started"]),
   supplierCases: defineTable(supplierCaseFields)

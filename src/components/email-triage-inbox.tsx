@@ -1,3 +1,4 @@
+import { FlowDesk } from "./flow-desk";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import {
   ChevronRight,
@@ -92,6 +93,7 @@ export function EmailTriageInbox({
 
   return (
     <Card className="overflow-hidden gap-0 py-0">
+      {!other && <FlowDesk organizationId={organizationId} shopId={shopId} openEmail={openEmail} />}
       <Tabs
         value={view}
         onValueChange={(value) => onViewChange(value as InboxView)}

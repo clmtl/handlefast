@@ -720,3 +720,101 @@ export const followDone = internalMutation({
     return null;
   },
 });
+
+import { query } from "./_generated/server";
+import { requireInboxScope, listVisibleShops } from "./lib/authorization";
+export const desk = query({
+  args: { organizationId: v.id("organizations"), shopId: v.optional(v.id("shops")) },
+  returns: v.array(
+    v.object({
+      id: v.id("flowWatches"),
+      shop: v.string(),
+      shopId: v.id("shops"),
+      order: v.string(),
+      ticket: v.string(),
+      receipt: v.optional(v.id("emailReceipts")),
+      group: v.string(),
+      reason: v.string(),
+      next: v.string(),
+      at: v.optional(v.number()),
+      checked: v.optional(v.number()),
+    }),
+  ),
+  handler: async (ctx, { organizationId, shopId }) => {
+    const { membership } = await requireInboxScope(ctx, { organizationId });
+    const visible = await listVisibleShops(ctx, membership, 100);
+    const out = [];
+    for (const shop of visible) {
+      if (shopId && shop._id !== shopId) continue;
+      const rows = await ctx.db
+        .query("flowWatches")
+        .withIndex("by_shop_started", (q) => q.eq("input.shopId", shop._id))
+        .order("desc")
+        .take(50);
+      for (const w of rows) {
+        const o = await ctx.db.get(w.orderId);
+        if (!o || o.shopId !== shop._id || o.organizationId !== organizationId) continue;
+        const r = w.receiptId && (await ctx.db.get(w.receiptId));
+        const receipt =
+          r?.shopId === shop._id &&
+          r.organizationId === organizationId &&
+          r.ticketVisible &&
+          r.expiresAt > Date.now()
+            ? r
+            : undefined;
+        const resolved = receipt?.humanReview?.status === "resolved";
+        const cancelled = w.stage === "Cancel" && o.financialStatus === "PAID";
+        const issue = receipt?.classification?.category === "delivery_issue";
+        const pending = w.evidence === "reserved" || w.followup === "reserved" || !!w.reserved;
+        const stopped = w.uncertain || w.failures > 0 || cancelled || (w.escalated && !resolved);
+        const reason = w.uncertain
+          ? "Envoi incertain. Vérifier le fil avant de répondre."
+          : cancelled
+            ? "Annulation fournisseur avec commande Shopify payée."
+            : w.failures
+              ? "Contrôle fournisseur indisponible."
+              : w.evidence === "sent"
+                ? "Preuves produit transmises."
+                : w.followup === "sent"
+                  ? "Précision demandée au fournisseur."
+                  : w.note;
+        const group =
+          o.financialStatus === "REFUNDED" || (!w.nextCheck && resolved)
+            ? "Traité"
+            : pending
+              ? "Automatisation"
+              : stopped
+                ? "Décision requise"
+                : issue
+                  ? "Incident de livraison"
+                  : receipt?.humanReview?.status === "waiting_customer" && !w.paused
+                    ? "Attente client"
+                    : !w.nextCheck
+                      ? "Décision requise"
+                      : "Attente fournisseur";
+        const at = dueTime(w);
+        out.push({
+          id: w._id,
+          shop: shop.name,
+          shopId: shop._id,
+          order: o.name,
+          ticket: w.ticket,
+          receipt: receipt?._id,
+          group,
+          reason,
+          checked: w.checked,
+          next:
+            group === "Traité"
+              ? "Aucune action"
+              : group === "Décision requise"
+                ? "Vérification équipe"
+                : at
+                  ? "Relance si nécessaire"
+                  : "Contrôle du fil",
+          at: group === "Traité" || group === "Décision requise" ? undefined : (at ?? w.nextCheck),
+        });
+      }
+    }
+    return out;
+  },
+});
