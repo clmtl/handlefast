@@ -977,7 +977,20 @@ export const approveManual = mutation({
       existing.ticketStatusAfterReply === "open" &&
       review?.status === "open" &&
       existing.payload?.text !== body;
-    if (existing && !followUp && (existing.attempts > 0 || existing.status !== "cancelled"))
+    const neverGenerated =
+      existing?.status === "failed" &&
+      existing.reason === "generation_unavailable" &&
+      existing.attempts === 0 &&
+      !existing.providerId &&
+      !existing.sentAt &&
+      !existing.acceptanceUncertain &&
+      !existing.payload;
+    if (
+      existing &&
+      !followUp &&
+      !neverGenerated &&
+      (existing.attempts > 0 || existing.status !== "cancelled")
+    )
       throw new ConvexError("ReplyAlreadyQueued");
     const replaceId = followUp ? undefined : existing?._id;
     const replyToken = crypto.randomUUID();
