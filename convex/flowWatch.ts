@@ -406,3 +406,115 @@ export const bindPhone = internalMutation({
     return true;
   },
 });
+
+import { trackingUpdateShop } from "./lib/storefrontTrackingShops";
+
+const draftArgs = {
+  id: v.id("flowWatches"),
+  ticket: v.string(),
+  anchor: v.string(),
+  card: v.string(),
+  kind: v.union(v.literal("changeAddr"), v.literal("onHold")),
+};
+export const reserveDraft = internalMutation({
+  args: { ...draftArgs, commit: v.boolean(), updated: v.optional(v.number()) },
+  returns: v.union(
+    v.null(),
+    v.object({
+      connectionId: v.id("shopifyConnections"),
+      updated: v.number(),
+      generation: v.string(),
+      run: v.union(v.id("flowDraftRuns"), v.null()),
+    }),
+  ),
+  handler: async (ctx, { id, ticket, anchor, card, kind, commit, updated }) => {
+    const w = await ctx.db.get(id);
+    if (
+      !w ||
+      !w.nextCheck ||
+      w.ticket !== ticket ||
+      w.anchor !== anchor ||
+      w.reserved ||
+      w.claim ||
+      requiresSavApproval() ||
+      !trackingUpdateShop(w.input.domain) ||
+      Date.now() - w.started > 48 * 3600000 ||
+      (kind === "changeAddr" && (!w.verifiedPhone || !w.receiptId)) ||
+      (kind === "onHold" && w.verifiedPhone)
+    )
+      return null;
+    const s = await source(ctx, w.input);
+    if (
+      !s?.healthy ||
+      s.o._id !== w.orderId ||
+      !s.policy.enabled ||
+      s.policy.revision !== w.revision ||
+      s.o.cancelled ||
+      s.o.financialStatus !== "PAID" ||
+      Number(s.o.refunded) !== 0 ||
+      (commit && updated !== s.o.sourceUpdatedAt) ||
+      (kind === "onHold" && s.o.fulfillmentStatus !== "UNFULFILLED")
+    )
+      return null;
+    if (w.receiptId) {
+      const r = await linked(ctx, w.receiptId, s.o, w.verifiedPhone);
+      const h = r?.humanReview;
+      if (
+        !h ||
+        h.status === "resolved" ||
+        h.job ||
+        h.editedDraft !== undefined ||
+        r?.relatedRequest ||
+        (h.updatedBy && h.updatedAt >= w.started && h.status !== "waiting_customer")
+      )
+        return null;
+    }
+    if (
+      await ctx.db
+        .query("flowDraftRuns")
+        .withIndex("by_ticket", (q) => q.eq("ticket", ticket))
+        .first()
+    )
+      return null;
+    const run = commit
+      ? await ctx.db.insert("flowDraftRuns", {
+          watch: id,
+          ticket,
+          card,
+          kind,
+          state: "reserved",
+          at: Date.now(),
+        })
+      : null;
+    if (run)
+      await ctx.scheduler.runAfter(120000, internal.flowWatch.finishDraft, {
+        run,
+        submitted: false,
+      });
+    return {
+      connectionId: s.o.connectionId,
+      generation: s.o.generation,
+      updated: s.o.sourceUpdatedAt,
+      run,
+    };
+  },
+});
+export const finishDraft = internalMutation({
+  args: { run: v.id("flowDraftRuns"), submitted: v.boolean() },
+  returns: v.null(),
+  handler: async (ctx, { run, submitted }) => {
+    const job = await ctx.db.get(run);
+    if (!job || job.state !== "reserved") return null;
+    await ctx.db.patch(run, { state: submitted ? "submitted" : "review" });
+    const w = await ctx.db.get(job.watch);
+    if (w && w.ticket === job.ticket) {
+      const note = submitted
+        ? "Demande soumise à Flowpallet. En attente de confirmation."
+        : "Soumission Flowpallet à vérifier. Aucun nouvel envoi automatique.";
+      await ctx.db.patch(w._id, { paused: true, note });
+      const r = w.receiptId && (await ctx.db.get(w.receiptId));
+      if (r) await recordTicketActivity(ctx, r, "status_changed", systemActor, note);
+    }
+    return null;
+  },
+});

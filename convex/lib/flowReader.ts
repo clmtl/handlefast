@@ -19,6 +19,7 @@ import {
   reasons,
   type Thread,
 } from "./claimSupplier";
+import { draftPlan } from "./flowDraft";
 import type { FlowInput, FlowResult } from "./flowLogistics";
 import {
   cancelText,
@@ -129,6 +130,12 @@ type StreetCheck = {
   house: string;
 };
 type BoundCase = {
+  draft: (
+    ticket: string,
+    anchor: string,
+  ) => Promise<
+    (NonNullable<ReturnType<typeof draftPlan>> & { scope: "personal" | "company" }) | null
+  >;
   latestSupplier: (
     ticket: string,
     anchor: string,
@@ -138,7 +145,7 @@ type BoundCase = {
     anchor: string,
     reminders: number,
     expected?: string,
-  ) => Promise<{ hash: string; pending: boolean; sent?: boolean }>;
+  ) => Promise<{ hash: string; pending: boolean; draft?: boolean; sent?: boolean }>;
   houseNumber: (
     check: StreetCheck,
     confirm?: string,
@@ -499,6 +506,20 @@ export async function readFlow(
       return (await conditionalState(u)) === before;
     };
     capture({
+      draft: async (ticket, anchor) => {
+        if (activeId !== ticket || !/^in ?process$/i.test(caseData.value?.status ?? ""))
+          return null;
+        const detail = await detailForWrite(true);
+        if (!detail) return null;
+        const plan = draftPlan(
+          await request(`refund/${ticket}/reply/list`),
+          detail,
+          ticket,
+          anchor,
+          questionHash,
+        );
+        return plan ? { ...plan, scope: shop.scope } : null;
+      },
       latestSupplier: async (ticket, anchor) => {
         if (activeId !== ticket || !caseData.value) return null;
         return supplierAnswer(await request(`refund/${ticket}/reply/list`), ticket, anchor);
@@ -1159,6 +1180,14 @@ export function watchState(raw: unknown, ticket: string, anchor: string, reminde
   const matches = rows.filter((r) => questionHash(r.textContent ?? "") === anchor);
   const hash = digest(JSON.stringify(rows));
   if (matches.length !== 1) return { hash, pending: false };
+  if (
+    rows.some(
+      (r) =>
+        z.object({ status: z.literal("draft"), submittable: z.literal(true) }).safeParse(r.card)
+          .success,
+    )
+  )
+    return { hash, pending: false, draft: true };
   const first = matches[0];
   if (!first.replyUserId || first.replyRole == null) return { hash, pending: false };
   const after = rows.filter((m) => m !== first && m.replyTime >= first.replyTime);
