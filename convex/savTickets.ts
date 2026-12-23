@@ -263,6 +263,13 @@ export const reviewedResolution = internalMutation({
   args: {
     receiptId: v.id("emailReceipts"),
     evidence: v.union(
+      v.object({
+        kind: v.literal("reviewedThread"),
+        primary: v.id("emailReceipts"),
+        order: v.string(),
+        original: v.string(),
+        newer: v.string(),
+      }),
       v.object({ kind: v.literal("answeredCopy"), primary: v.id("emailReceipts") }),
       v.object({
         kind: v.literal("dimensions"),
@@ -309,7 +316,13 @@ export const reviewedResolution = internalMutation({
       old.length === 10 ||
       old.some(
         (a) =>
-          a.attempts ||
+          (a.attempts &&
+            !(
+              evidence.kind === "reviewedThread" &&
+              a.status === "failed" &&
+              a.reason === "provider_rejected" &&
+              !a.sentAt
+            )) ||
           a.providerId ||
           a.acceptanceUncertain ||
           !["cancelled", "failed"].includes(a.status),
@@ -358,49 +371,102 @@ export const reviewedResolution = internalMutation({
         reply.sentAt <= r.receivedAt
       )
         return false;
-      const orig = m.headers
-        .find((x) => x.name === "x-handlefast-original-message-id")
-        ?.value.trim();
-      if (
-        orig &&
-        p.gmail &&
-        p.shopId === r.shopId &&
-        orig === pm.messageId &&
-        m.headers.some((x) => x.name === "x-handlefast-spam" && x.value === "gmail") &&
-        m.headers.some(
-          (x) =>
-            x.name === "x-handlefast-original-from" &&
-            x.value.toLowerCase() === pm.from.address.toLowerCase(),
-        )
-      ) {
-        note = "Copie du relais Gmail. Réponse envoyée sur le message original authentifié.";
-      } else {
+      if (evidence.kind === "reviewedThread") {
+        const main = await ctx.db.get(pm.conversationId);
         if (
-          r.automationBlock !== "duplicate_request" ||
-          !m.text ||
-          m.text.trim().length < 55 ||
-          m.from.address.toLowerCase() !== pm.from.address.toLowerCase()
+          !p.ticketVisible ||
+          p.shopId !== r.shopId ||
+          main?.ticketReceiptId !== p._id ||
+          pm.direction !== "inbound" ||
+          pm.conversationId === m.conversationId ||
+          pm.receivedAt <= m.receivedAt ||
+          pm.receivedAt - m.receivedAt > 3 * 86400000 ||
+          m.from.address.toLowerCase() !== pm.from.address.toLowerCase() ||
+          m.attachmentCount ||
+          h.draftUpdatedBy ||
+          !m.text?.trim() ||
+          m.text.trim() !== evidence.original ||
+          pm.text?.trim().split(/\r?\n\r?\n/)[0] !== evidence.newer ||
+          !evidence.newer ||
+          !(
+            (r.classification?.category === "delivery_issue" &&
+              p.classification?.category === "delivery_issue") ||
+            (r.classification?.category === "return_exchange" &&
+              p.classification?.category === "product_issue")
+          )
         )
           return false;
-        const related = await ctx.db
-          .query("supportMessages")
-          .withIndex("by_conversationId_and_receivedAt", (q) =>
-            q.eq("conversationId", pm.conversationId),
+        const orders = await ctx.db
+          .query("shopifyOrders")
+          .withIndex("by_shopId_and_email", (q) =>
+            q.eq("shopId", r.shopId).eq("email", m.from.address.toLowerCase()),
           )
+          .take(2);
+        if (
+          orders.length !== 1 ||
+          orders[0].name !== evidence.order ||
+          orders[0].organizationId !== r.organizationId
+        )
+          return false;
+        const rows = await ctx.db
+          .query("automaticReplies")
+          .withIndex("by_conversationId", (q) => q.eq("conversationId", c._id))
           .order("desc")
-          .take(10);
+          .take(20);
         if (
-          !related.some(
-            (x) =>
-              x.direction === "inbound" &&
-              x.from.address === m.from.address &&
-              x.text?.trim() === m.text?.trim() &&
-              x.attachmentCount === m.attachmentCount &&
-              Math.abs(x.receivedAt - m.receivedAt) < 86400000,
+          rows.length === 20 ||
+          rows.some(
+            (x) => x.acceptanceUncertain || !["cancelled", "failed", "sent"].includes(x.status),
           )
         )
           return false;
-        note = "Demande identique déjà traitée dans le fil principal. Envoi Gmail vérifié.";
+        note =
+          "Demande reprise dans le fil plus récent de la même commande. Réponse Gmail vérifiée. Le dossier principal reste actif.";
+      } else {
+        const orig = m.headers
+          .find((x) => x.name === "x-handlefast-original-message-id")
+          ?.value.trim();
+        if (
+          orig &&
+          p.gmail &&
+          p.shopId === r.shopId &&
+          orig === pm.messageId &&
+          m.headers.some((x) => x.name === "x-handlefast-spam" && x.value === "gmail") &&
+          m.headers.some(
+            (x) =>
+              x.name === "x-handlefast-original-from" &&
+              x.value.toLowerCase() === pm.from.address.toLowerCase(),
+          )
+        ) {
+          note = "Copie du relais Gmail. Réponse envoyée sur le message original authentifié.";
+        } else {
+          if (
+            r.automationBlock !== "duplicate_request" ||
+            !m.text ||
+            m.text.trim().length < 55 ||
+            m.from.address.toLowerCase() !== pm.from.address.toLowerCase()
+          )
+            return false;
+          const related = await ctx.db
+            .query("supportMessages")
+            .withIndex("by_conversationId_and_receivedAt", (q) =>
+              q.eq("conversationId", pm.conversationId),
+            )
+            .order("desc")
+            .take(10);
+          if (
+            !related.some(
+              (x) =>
+                x.direction === "inbound" &&
+                x.from.address === m.from.address &&
+                x.text?.trim() === m.text?.trim() &&
+                x.attachmentCount === m.attachmentCount &&
+                Math.abs(x.receivedAt - m.receivedAt) < 86400000,
+            )
+          )
+            return false;
+          note = "Demande identique déjà traitée dans le fil principal. Envoi Gmail vérifié.";
+        }
       }
     }
     await ctx.db.patch(receiptId, {

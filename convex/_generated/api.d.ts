@@ -69,6 +69,7 @@ import type * as lib_closurePolicy from "../lib/closurePolicy.js";
 import type * as lib_commerceModel from "../lib/commerceModel.js";
 import type * as lib_commerceProviders from "../lib/commerceProviders.js";
 import type * as lib_commerceSecrets from "../lib/commerceSecrets.js";
+import type * as lib_compactJpeg from "../lib/compactJpeg.js";
 import type * as lib_deadlineCopy from "../lib/deadlineCopy.js";
 import type * as lib_deadlinePolicy from "../lib/deadlinePolicy.js";
 import type * as lib_deliveryContext from "../lib/deliveryContext.js";
@@ -254,6 +255,7 @@ declare const fullApi: ApiFromModules<{
   "lib/commerceModel": typeof lib_commerceModel;
   "lib/commerceProviders": typeof lib_commerceProviders;
   "lib/commerceSecrets": typeof lib_commerceSecrets;
+  "lib/compactJpeg": typeof lib_compactJpeg;
   "lib/deadlineCopy": typeof lib_deadlineCopy;
   "lib/deadlinePolicy": typeof lib_deadlinePolicy;
   "lib/deliveryContext": typeof lib_deliveryContext;

@@ -671,6 +671,17 @@ export const sweep = internalMutation({
       .paginate({ cursor: cursor ?? null, numItems: 60, maximumBytesRead: 1000000 });
     for (const r of page.page) {
       if (
+        r.classification?.category === "order_confirmation" &&
+        r.humanReview?.status === "open" &&
+        !r.deskChecked &&
+        r.autoReplyEligibility?.eligible &&
+        r.receivedAt >= now - 2 * 3600000 &&
+        !r.humanReview.updatedBy &&
+        !r.humanReview.job &&
+        r.automationBlock !== "human_takeover"
+      )
+        await ctx.scheduler.runAfter(0, internal.reassessment.postalReview, { id: r._id });
+      if (
         r.humanReview?.status === "open" &&
         !r.humanReview.updatedBy &&
         !r.humanReview.job &&
@@ -710,5 +721,112 @@ export const sweep = internalMutation({
         cursor: page.continueCursor,
         since: start,
       });
+  },
+});
+
+import { recordTicketActivity, systemActor } from "./lib/ticketActivity";
+// A postcode can help an operator locate a candidate, never authorize disclosure.
+export const postalReview = internalMutation({
+  args: { id: v.id("emailReceipts") },
+  handler: async (ctx, { id }) => {
+    const r = await ctx.db.get(id);
+    if (
+      !r?.ticketVisible ||
+      r.classification?.category !== "order_confirmation" ||
+      !r.autoReplyEligibility?.eligible ||
+      r.humanReview?.status !== "open" ||
+      r.humanReview.updatedBy ||
+      r.humanReview.job ||
+      r.automationBlock === "human_takeover" ||
+      r.deskChecked ||
+      r.receivedAt > Date.now() - AUTO_REPLY_DELAY ||
+      r.expiresAt <= Date.now() ||
+      requiresSavApproval()
+    )
+      return false;
+    const settings = await ctx.db
+      .query("shopSettings")
+      .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
+      .unique();
+    if (!settings?.reassessmentSince || !effectiveReplyPolicy(settings).enabled) return false;
+    await ctx.db.patch(id, { deskChecked: Date.now() });
+    const m = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", id))
+      .unique();
+    if (!m?.conversationId || m.direction !== "inbound" || m.shopId !== r.shopId) return false;
+    const c = await ctx.db.get(m.conversationId);
+    if (
+      c?.ticketReceiptId !== id ||
+      c.shopId !== r.shopId ||
+      c.customerEmail !== m.from.address.toLowerCase()
+    )
+      return false;
+    const sent = await ctx.db
+      .query("automaticReplies")
+      .withIndex("by_conversationId", (q) => q.eq("conversationId", c._id))
+      .order("desc")
+      .take(10);
+    if (
+      sent.some((a) => a.acceptanceUncertain || (a.sentAt && a.sentAt >= r.receivedAt)) ||
+      !sent.some(
+        (a) =>
+          a.status === "sent" &&
+          a.providerId &&
+          a.shopId === r.shopId &&
+          a.payload?.to[0] === c.customerEmail &&
+          /code postal|postal code|postcode|postleitzahl|código postal|zip code/i.test(
+            a.payload.text,
+          ),
+      )
+    )
+      return false;
+    const msgs = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_conversationId_and_receivedAt", (q) => q.eq("conversationId", c._id))
+      .order("desc")
+      .take(8);
+    const clean = (t: string) =>
+      t
+        .split(/\n(?:>|Le .+ écrit|On .+ wrote|Am .+ schrieb|El .+ escribió|_{5,}|-----)/i)[0]
+        .slice(0, 1200);
+    const parts = msgs
+      .filter((x) => x.direction === "inbound" && x.from.address.toLowerCase() === c.customerEmail)
+      .map((x) => clean(x.text ?? ""));
+    const codes = new Set(parts.join(" ").match(/\b\d{4,5}\b/g) ?? []);
+    if (codes.size !== 1) return false;
+    const words =
+      " " +
+      parts
+        .join(" ")
+        .normalize("NFKD")
+        .replace(/\p{M}/gu, "")
+        .toLowerCase()
+        .replace(/[^\p{L}]+/gu, " ") +
+      " ";
+    const orders = await ctx.db
+      .query("shopifyOrders")
+      .withIndex("by_shopId_and_placedAt", (q) =>
+        q.eq("shopId", r.shopId).gte("placedAt", Date.now() - 30 * 86400000),
+      )
+      .order("desc")
+      .take(80);
+    const found = orders.filter(
+      (o) =>
+        o.organizationId === r.organizationId &&
+        o.destination &&
+        codes.has(o.destination.zip) &&
+        o.recipientName &&
+        o.recipientName.split(" ").every((n) => words.includes(" " + n + " ")),
+    );
+    const note =
+      found.length === 1
+        ? "Nom et code postal concordants parmi les commandes récentes. Piste à vérifier dans Shopify " +
+          found[0].name +
+          (found[0].email === c.customerEmail ? "." : " avec e-mail différent ou absent.") +
+          " Vérifier l’identité avant toute communication."
+        : "Recherche par nom et code postal non concluante parmi les commandes récentes. Vérifier dans Shopify.";
+    await recordTicketActivity(ctx, r, "status_changed", systemActor, note);
+    return true;
   },
 });
