@@ -163,3 +163,39 @@ test("no contact details: require a recent physical scan and a storefront URL", 
     "https://la-combi-bebe.fr/pages/suivi-colis?nums=" + p.number,
   );
 });
+
+test.each([
+  "match",
+  "missing",
+  "newer",
+])("supplier follow-up checks the actual Gmail sent thread (%s)", async (mode) => {
+  const sent = { id: "previous", internalDate: "120", labelIds: ["SENT"] };
+  const messages =
+    mode === "match"
+      ? [sent]
+      : mode === "missing"
+        ? []
+        : [sent, { id: "new", internalDate: "140", labelIds: ["INBOX"] }];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ messages })),
+  );
+  try {
+    const result = currentThread(
+      "mock",
+      {
+        id: "test" as Id<"gmailConnections">,
+        threadId: "thread",
+        requirePrior: true,
+        ignoreSentId: "previous",
+        strictThread: true,
+        after: 100,
+      },
+      { headers: {} } as Parameters<typeof currentThread>[2],
+    );
+    if (mode === "match") await expect(result).resolves.toBe("thread");
+    else await expect(result).rejects.toThrow();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
