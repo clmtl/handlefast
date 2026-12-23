@@ -1,6 +1,15 @@
 import { copy, type SavLanguage } from "./savCopy";
 import type { ReturnDecision } from "./savReturns";
 
+const transitCopy: Record<SavLanguage, string> = {
+  fr: "Votre colis est en cours d’acheminement. Nous avons bien reçu votre message. Merci d’attendre la livraison avant de renvoyer votre article. En cas de changement d’avis, le retour standard se fait en Chine à vos frais. Une fois le colis reçu, répondez à ce message pour obtenir les instructions de retour. Conservez ensuite la preuve de dépôt et transmettez-la-nous pour le traitement du remboursement.",
+  es: "Tu pedido está en tránsito. Hemos recibido tu mensaje. Espera a recibir el paquete antes de devolverlo. Si has cambiado de opinión, la devolución estándar a China corre por tu cuenta. Cuando lo recibas, responde a este mensaje para obtener las instrucciones. Después envíanos el justificante de envío para tramitar el reembolso.",
+  de: "Ihr Paket ist unterwegs. Wir haben Ihre Nachricht erhalten. Bitte warten Sie mit der Rücksendung bis zur Zustellung. Bei einem Meinungswechsel tragen Sie die Kosten für die Rücksendung nach China. Antworten Sie nach Erhalt auf diese Nachricht, um die Rücksendeanleitung zu erhalten. Schicken Sie uns anschließend den Einlieferungsbeleg zur Bearbeitung der Erstattung.",
+  en: "Your parcel is on its way. We’ve received your message. Please wait until delivery before returning it. For a change of mind, you pay for standard return shipping to China. Reply after delivery for return instructions, then send us your proof of postage so we can process the refund.",
+  it: "Il pacco è in transito. Abbiamo ricevuto il suo messaggio. Attenda la consegna prima di procedere al reso. In caso di ripensamento, la spedizione di reso in Cina è a suo carico. Dopo la consegna risponda per ricevere le istruzioni, poi ci invii la ricevuta di spedizione per il rimborso.",
+  pt: "A encomenda está em trânsito. Recebemos a sua mensagem. Aguarde a entrega antes de devolver o artigo. Em caso de mudança de opinião, o envio para a China fica a seu cargo. Após a entrega, responda para obter as instruções e envie-nos depois o comprovativo de envio para o reembolso.",
+  nl: "Uw pakket is onderweg. We hebben uw bericht ontvangen. Wacht met retourneren tot de bezorging. Als u zich bedenkt, betaalt u de retourzending naar China. Antwoord na ontvangst voor de retourinstructies en stuur ons daarna het verzendbewijs voor de terugbetaling.",
+};
 const messages = {
   fr: {
     legal:
@@ -146,9 +155,11 @@ export function renderReturn(
     (firstName && /^\p{L}[\p{L}\p{M}'’-]{0,34}$/u.test(firstName) ? ` ${firstName}` : "") +
     ",";
   const parts = [hello];
-  if (step.action !== "accepted") {
+  if (step.action === "transit") parts.push(transitCopy[language]);
+  if (step.action !== "accepted" && (step.action !== "transit" || rate)) {
     if (!rate) return null;
-    if (!step.offer || step.offer === 20) parts.push(step.action === "credit" ? c.credit : c.legal);
+    if (step.action !== "transit" && (!step.offer || step.offer === 20))
+      parts.push(step.action === "credit" ? c.credit : c.legal);
     const prices = rate.prices.map(
       ([kg, amount]) =>
         "≤ " +
