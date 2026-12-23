@@ -3771,7 +3771,8 @@ export const simpleDesk = internalMutation({
       !r.autoReplyEligibility?.eligible ||
       r.classification?.source !== "ai" ||
       r.classification.needsReview ||
-      (r.classification.confidence ?? 0) < 0.97 ||
+      (r.classification.confidence ?? 0) <
+        (r.classification.category === "closure" ? 0.95 : 0.97) ||
       !from.endsWith("@gmail.com") ||
       !trackingUpdateShop(
         (
