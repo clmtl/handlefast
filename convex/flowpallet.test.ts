@@ -1034,3 +1034,40 @@ test("a promise to investigate stays pending; a decision or a supplier question 
       ).pending,
     ).toBe(expected);
 });
+import { waitingCard } from "./lib/flowReader";
+import { purchaseQuestion, acknowledgeOnly } from "./lib/deskReplies";
+test("status questions wait six hours after submission, never after a supplier answer", () => {
+  const now = Date.now(),
+    a = {
+      id: "1",
+      refundId: "11",
+      textContent: "Please hold automatic cancellation",
+      replyTime: "1",
+      replyRole: 1,
+    },
+    b = {
+      ...a,
+      id: "2",
+      replyRole: 4,
+      replyTime: "2",
+      card: {
+        type: "onHold",
+        status: "pending",
+        submittable: false,
+        metaInfo: { aiSourceReplyId: "1", submittedAt: String(now) },
+      },
+    };
+  const read = (rows: unknown[], h: number) =>
+    waitingCard(rows, "11", questionHash(a.textContent), now + h * 3600000);
+  expect(read([a, b], 5)).toBeNull();
+  expect(read([a, b], 6)).toBe("hold");
+  expect(read([a, b, { ...a, id: "3", replyTime: "3", replyRole: 2 }], 7)).toBeNull();
+});
+test("narrow purchase and acknowledgement rules reject mixed requests", () => {
+  expect(
+    purchaseQuestion("Hello,\nCan I place an order through your website today?")?.language,
+  ).toBe("en");
+  expect(purchaseQuestion("Can I place an order on your site? Refund my order.")).toBeNull();
+  expect(acknowledgeOnly("Gracias por la actualización. Seguiré a la espera.")).toBe(true);
+  expect(acknowledgeOnly("Merci, mais je veux un remboursement.")).toBe(false);
+});

@@ -130,6 +130,7 @@ type StreetCheck = {
   house: string;
 };
 type BoundCase = {
+  pendingCard: (ticket: string, anchor: string) => Promise<"phone" | "hold" | null>;
   replyChecked: (
     ticket: string,
     anchor: string,
@@ -514,6 +515,15 @@ export async function readFlow(
       return (await conditionalState(u)) === before;
     };
     capture({
+      pendingCard: async (ticket, anchor) => {
+        if (activeId !== ticket) return null;
+        return waitingCard(
+          await request(`refund/${ticket}/reply/list`),
+          ticket,
+          anchor,
+          Date.now(),
+        );
+      },
       replyChecked: async (ticket, anchor, expected, body, images, commit) => {
         if (
           activeId !== ticket ||
@@ -1283,4 +1293,49 @@ export function watchState(raw: unknown, ticket: string, anchor: string, reminde
       return { hash, pending: false };
   }
   return { hash, pending: own === reminders };
+}
+export function waitingCard(raw: unknown, ticket: string, anchor: string, now: number) {
+  const rows = z
+    .array(
+      z.object({
+        id,
+        refundId: id,
+        replyRole: z.number(),
+        textContent: z.string().nullish(),
+        replyTime: z.string(),
+        card: z.unknown().nullish(),
+      }),
+    )
+    .max(100)
+    .parse(raw)
+    .sort((a, b) => a.replyTime.localeCompare(b.replyTime));
+  const cards = rows.filter((x) => x.card);
+  if (cards.length !== 1 || cards[0].replyRole !== 4 || rows.some((x) => x.refundId !== ticket))
+    return null;
+  const shape = z
+    .object({
+      type: z.enum(["onHold", "changeAddr"]),
+      status: z.literal("pending"),
+      submittable: z.literal(false),
+      metaInfo: z.object({ submittedAt: id, aiSourceReplyId: id }),
+    })
+    .safeParse(cards[0].card);
+  if (!shape.success) return null;
+  const c = shape.data,
+    age = now - Number(c.metaInfo.submittedAt);
+  const source = rows.find((x) => x.id === c.metaInfo.aiSourceReplyId);
+  if (
+    !source ||
+    source.replyRole !== 1 ||
+    !source.textContent ||
+    questionHash(source.textContent) !== anchor ||
+    age < 6 * 3600000 ||
+    age > 72 * 3600000 ||
+    rows.some((x) => x.id !== source.id && x.replyTime >= source.replyTime && x.replyRole !== 4)
+  )
+    return null;
+  if (c.type === "changeAddr" && /phone/i.test(source.textContent)) return "phone";
+  if (c.type === "onHold" && /hold (?:the )?automatic cancellation/i.test(source.textContent))
+    return "hold";
+  return null;
 }

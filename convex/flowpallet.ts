@@ -554,9 +554,10 @@ export const watchQuestion = internalAction({
     ticket: v.string(),
     anchor: v.string(),
     reminders: v.number(),
+    checkCard: v.optional(v.union(v.literal("phone"), v.literal("hold"))),
   },
   returns: v.null(),
-  handler: async (ctx, { id, lease, input, ticket, anchor, reminders }) => {
+  handler: async (ctx, { id, lease, input, ticket, anchor, reminders, checkCard }) => {
     const live = await verify(input);
     const read =
       live && live.bound.activeId === ticket
@@ -579,6 +580,15 @@ export const watchQuestion = internalAction({
       hash: read?.hash,
       stage: live?.data.stage,
     });
+    if (state === "answered" && read && !read.draft && live && checkCard) {
+      const kind = await live.bound.pendingCard(ticket, anchor).catch(() => null);
+      if (kind && kind === checkCard)
+        await ctx.scheduler.runAfter(5000, internal.flowpallet.followExisting, {
+          id,
+          kind,
+          automatic: true,
+        });
+    }
     if (state === "answered" && read?.draft)
       await ctx.scheduler.runAfter(0, internal.flowpallet.processDraft, {
         id,
@@ -862,7 +872,8 @@ export const followExisting = internalAction({
     { id, kind, automatic, confirm },
   ): Promise<{ state: string; fingerprint?: string; count?: number }> => {
     const proof = kind === "proof";
-    if (automatic && !proof && !["stock", "return"].includes(kind)) return { state: "review" };
+    if (automatic && !proof && !["stock", "return", "phone", "hold"].includes(kind))
+      return { state: "review" };
     const s = await ctx.runMutation(internal.flowWatch.followContext, { id, proof });
     if (!s || (automatic && proof && !s.current)) return { state: "blocked" };
     const body =
@@ -876,7 +887,13 @@ export const followExisting = internalAction({
       !(await live.bound.replyChecked(s.ticket, s.anchor, s.hash, body, [], false))
     )
       return { state: "changed" };
-    if (automatic && !proof && (await clarification(live, s.ticket, s.anchor)) !== kind)
+    if (
+      automatic &&
+      !proof &&
+      (kind === "phone" || kind === "hold"
+        ? await live.bound.pendingCard(s.ticket, s.anchor)
+        : await clarification(live, s.ticket, s.anchor)) !== kind
+    )
       return { state: "review" };
     let images: Awaited<ReturnType<typeof proofImages>> = [];
     if (proof) {
