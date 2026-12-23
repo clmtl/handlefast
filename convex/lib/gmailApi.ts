@@ -116,7 +116,7 @@ export async function replyTarget(
     id: connection._id,
     threadId: parent?.gmailThreadId,
     after: parent?.receivedAt,
-    earlier: row.claim?.earlier,
+    earlier: row.reassessment?.supplier?.earlier ?? row.claim?.earlier,
     ignoreSentId: row.reassessment?.prior ?? row.claim?.ignoreId ?? row.refund?.ignoreId,
     directIntake:
       row.reassessment &&

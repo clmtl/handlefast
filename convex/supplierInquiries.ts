@@ -164,7 +164,7 @@ async function end(
       state !== "review" &&
       c.openedAt &&
       Date.now() - c.openedAt < 14 * 86400000);
-  await ctx.db.patch(c._id, { state, note, nextCheck: watch ? Date.now() + 3600000 : undefined });
+  await ctx.db.patch(c._id, { state, note, nextCheck: watch ? Date.now() + 300000 : undefined });
   const receipt = row && (await currentInquiryReceipt(ctx, row, c));
   if (
     tracking &&
@@ -222,6 +222,21 @@ export const scan = internalMutation({
         const row = await ctx.db.get(c.replyId);
         const receipt = row && (await currentInquiryReceipt(ctx, row, c));
         if (
+          c.state === "answered" &&
+          receipt?.ticketVisible &&
+          receipt.humanReview?.status === "waiting_customer" &&
+          !receipt.humanReview.updatedBy &&
+          row?.status === "sent"
+        ) {
+          // Keep reading answers without restarting reminders or reopening the ticket.
+          await ctx.db.patch(c._id, { nextCheck: now + 300000 });
+          await ctx.scheduler.runAfter(0, internal.flowpallet.customerUpdate, {
+            source: c._id,
+            automatic: true,
+          });
+          continue;
+        }
+        if (
           !receipt?.ticketVisible ||
           receipt.humanReview?.status !== "open" ||
           receipt.humanReview.updatedBy ||
@@ -236,7 +251,7 @@ export const scan = internalMutation({
           continue;
         }
       }
-      const next = now + (c.urgent?.conditional ? 300000 : 3600000);
+      const next = now + 300000;
       await ctx.db.patch(c._id, {
         nextCheck:
           (c.change || c.urgent) && c.remindAt && c.remindAt > now

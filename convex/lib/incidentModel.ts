@@ -28,6 +28,7 @@ export const incidentStep = v.object({
 });
 export type IncidentStep = Infer<typeof incidentStep>;
 export const supplierCaseFields = {
+  supplierSeen: v.optional(v.string()),
   urgent: v.optional(urgentInquiry),
   before: v.optional(v.string()),
   shopId: v.id("shops"),

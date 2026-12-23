@@ -548,6 +548,7 @@ export const updatePhone = action({
         input,
         receiptId: args.receiptId,
         reason: 10 as const,
+        verifiedPhone: true,
         text:
           "Please update the delivery contact phone for this order to " +
           args.after +

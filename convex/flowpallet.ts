@@ -210,6 +210,11 @@ export const monitor = internalAction({
       result: holding ? "holding" : status,
       ticketId,
     });
+    if (status === "answered" && !holding)
+      await ctx.scheduler.runAfter(1000, internal.flowpallet.customerUpdate, {
+        source: caseId,
+        automatic: true,
+      });
     if (proceed && verified) {
       if (status === "impossible") {
         const ok = !!(
@@ -422,13 +427,14 @@ export const reviewedQuestion = internalAction({
     reason: v.union(v.literal(8), v.literal(9), v.literal(10)),
     text: v.string(),
     claim: v.optional(v.boolean()),
+    verifiedPhone: v.optional(v.boolean()),
     receiptId: v.optional(v.id("emailReceipts")),
     confirm: v.optional(v.string()),
   },
   returns: questionResult,
   handler: async (
     ctx,
-    { input, reason, text, confirm, claim, receiptId },
+    { input, reason, text, confirm, claim, receiptId, verifiedPhone },
   ): Promise<Infer<typeof questionResult>> => {
     const live = await verify(input);
     if (!live || live.data.ticketUnavailable) return null;
@@ -440,6 +446,7 @@ export const reviewedQuestion = internalAction({
           started: Date.now(),
           stage: live.data.stage,
           claim: claim ?? false,
+          verifiedPhone,
           receiptId,
           anchor: questionHash(text),
         }))
@@ -559,6 +566,11 @@ export const watchQuestion = internalAction({
       hash: read?.hash,
       stage: live?.data.stage,
     });
+    if (state === "answered")
+      await ctx.scheduler.runAfter(1000, internal.flowpallet.customerUpdate, {
+        source: id,
+        automatic: true,
+      });
     if (send && read && live) {
       const fresh = await verify(input);
       const ok = !!(
@@ -593,5 +605,54 @@ export const watchHealth = internalAction({
           .join(", ");
       return err instanceof Error ? err.name : "unavailable";
     }
+  },
+});
+
+import { caseText } from "./lib/incidentModel";
+import { supplierFact } from "./lib/supplierUpdates";
+
+type NoticeResult = {
+  state: string;
+  fingerprint?: string;
+  text?: string;
+  shop?: string;
+  to?: string;
+  id?: Id<"automaticReplies">;
+};
+export const customerUpdate = internalAction({
+  args: {
+    source: v.union(v.id("flowWatches"), v.id("supplierCases")),
+    manual: v.optional(v.string()),
+    confirm: v.optional(v.string()),
+    automatic: v.optional(v.boolean()),
+  },
+  handler: async (ctx, { source, manual, confirm, automatic }): Promise<NoticeResult> => {
+    const s = await ctx.runQuery(internal.flowWatch.supplierSource, { source });
+    if (!s) return { state: "source" };
+    const live = await verify(s.input);
+    if (!live || live.data.ticketUnavailable || live.bound.activeId !== s.ticket)
+      return { state: "changed" };
+    const anchor =
+      "anchor" in s
+        ? s.anchor
+        : (s.change?.digest ??
+          (s.reason === 3 || s.reason === 5 || s.reason === 7 || s.reason === 8
+            ? questionHash(caseText(s.reason, s.urgent))
+            : ""));
+    if (!anchor) return { state: "anchor" };
+    const answer = await live.bound.latestSupplier(s.ticket, anchor).catch(() => null);
+    if (!answer) return { state: "unverified" };
+    const kind = manual && !automatic ? "reviewed" : supplierFact(answer.text, live.data);
+    if (!kind) return { state: "review" };
+    return ctx.runMutation(internal.automaticReplies.supplierUpdate, {
+      source,
+      ticket: s.ticket,
+      event: answer.hash,
+      kind,
+      number: kind === "moving" || kind === "shipping" ? live.data.parcels[0]?.number : undefined,
+      manual,
+      mode: automatic ? "auto" : confirm ? "commit" : "preview",
+      confirm,
+    });
   },
 });
