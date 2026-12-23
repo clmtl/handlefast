@@ -579,6 +579,13 @@ export const watchQuestion = internalAction({
       hash: read?.hash,
       stage: live?.data.stage,
     });
+    if (state === "answered" && read?.draft)
+      await ctx.scheduler.runAfter(0, internal.flowpallet.processDraft, {
+        id,
+        input,
+        ticket,
+        anchor,
+      });
     if (state === "answered")
       await ctx.scheduler.runAfter(1000, internal.flowpallet.customerUpdate, {
         source: id,
@@ -667,5 +674,123 @@ export const customerUpdate = internalAction({
       mode: automatic ? "auto" : confirm ? "commit" : "preview",
       confirm,
     });
+  },
+});
+
+import { matchesShipping } from "./lib/flowDraft";
+
+const draftHost = "https://handlefast-flow-drafts.bk201li.workers.dev";
+async function draftService(job: object) {
+  if (!env.FLOW_DRAFT_ACCESS) return "disabled";
+  const res = await fetch(draftHost, {
+    method: "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(80000),
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: "Bearer " + env.FLOW_DRAFT_ACCESS,
+    },
+    body: JSON.stringify(job),
+  });
+  if (!res.ok) throw Error("Unavailable");
+  return String(((await res.json()) as { state: string }).state);
+}
+export const draftHealth = internalAction({
+  args: {
+    scope: v.union(v.literal("personal"), v.literal("company")),
+    login: v.optional(v.boolean()),
+  },
+  returns: v.string(),
+  handler: async (_ctx, { scope, login }) => draftService({ check: !login, scope, login }),
+});
+export const processDraft = internalAction({
+  args: { id: v.id("flowWatches"), ticket: v.string(), input: flowInput, anchor: v.string() },
+  returns: v.string(),
+  handler: async (ctx, { id, ticket, input, anchor }): Promise<string> => {
+    let run: Id<"flowDraftRuns"> | null = null;
+    try {
+      const live = await verify(input);
+      if (
+        !live ||
+        live.data.ticketUnavailable ||
+        live.data.trackingUnavailable ||
+        live.data.parcels.some((p) => ["D", "Delivered", "Returned", "R"].includes(p.status))
+      )
+        return "unavailable";
+      const plan = await live.bound.draft(ticket, anchor);
+      if (!plan) return "review";
+      const args = { id, ticket, anchor, card: plan.id, kind: plan.kind };
+      const facts = await ctx.runMutation(internal.flowWatch.reserveDraft, {
+        ...args,
+        commit: false,
+      });
+      if (!facts) return "blocked";
+      if ((await draftService({ check: true, scope: plan.scope })) !== "configured") return "setup";
+      const row = await ctx.runQuery(internal.shopifyConnection.credentials, {
+        connectionId: facts.connectionId,
+      });
+      if (
+        !row ||
+        row.status !== "active" ||
+        row.generation !== facts.generation ||
+        row.domain !== input.domain ||
+        row.shopId !== input.shopId
+      )
+        return "connection";
+      const query = ORDER_QUERY.replace(
+        "shippingAddress { name",
+        "test phone shippingAddress { address1 address2 country name",
+      );
+      const { order } = (await shopifyGraphql(row.domain, await accessToken(ctx, row), query, {
+        id: input.gid,
+      })) as { order: { phone?: string; test?: boolean; shippingAddress: unknown } };
+      const o = normalizeOrder(order);
+      if (
+        o.gid !== input.gid ||
+        o.name !== input.name ||
+        order.test !== false ||
+        o.cancelled ||
+        o.financialStatus !== "PAID" ||
+        Number(o.refunded) !== 0 ||
+        o.detailsTruncated ||
+        (plan.kind === "changeAddr"
+          ? !plan.address ||
+            order.phone !== plan.address.phone ||
+            !matchesShipping(plan.address, order.shippingAddress)
+          : o.fulfillmentStatus !== "UNFULFILLED")
+      )
+        return "changed";
+      const fresh = await verify(input);
+      if (
+        !fresh ||
+        fresh.data.stage !== live.data.stage ||
+        fresh.data.trackingUnavailable ||
+        fresh.data.parcels.some((p) => ["D", "Delivered", "Returned", "R"].includes(p.status)) ||
+        JSON.stringify(await fresh.bound.draft(ticket, anchor)) !== JSON.stringify(plan)
+      )
+        return "changed";
+      const lock = await ctx.runMutation(internal.flowWatch.reserveDraft, {
+        ...args,
+        commit: true,
+        updated: facts.updated,
+      });
+      if (!lock?.run) return "blocked";
+      run = lock.run;
+      const state = await draftService({
+        ...plan,
+        ticket,
+        domain: input.domain,
+        name: input.name,
+        until: Date.now() + 65000,
+      });
+      await ctx.runMutation(internal.flowWatch.finishDraft, {
+        run,
+        submitted: state === "submitted",
+      });
+      return state === "submitted" ? "submitted" : "review";
+    } catch {
+      if (run) await ctx.runMutation(internal.flowWatch.finishDraft, { run, submitted: false });
+      return "review";
+    }
   },
 });

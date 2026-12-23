@@ -552,7 +552,8 @@ export const updatePhone = action({
         text:
           "Please update the delivery contact phone for this order to " +
           args.after +
-          " and ask the carrier to use it for delivery notifications. Please confirm whether the carrier accepted this change. Do not change the delivery address.",
+          " and ask the carrier to use it for delivery notifications. Please confirm whether the carrier accepted this change. Do not change the delivery address." +
+          (order.destination?.city ? " Current city: " + order.destination.city : ""),
       };
       const preview = await ctx.runAction(internal.flowpallet.reviewedQuestion, request);
       if (preview?.key && !preview.existing) {
