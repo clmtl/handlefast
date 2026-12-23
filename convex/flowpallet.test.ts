@@ -922,7 +922,7 @@ function mockDraft(type: string, text: string) {
           ],
   };
   return [
-    source,
+    { ...source, card: null },
     {
       ...source,
       id: "2",
