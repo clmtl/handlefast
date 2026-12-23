@@ -830,6 +830,8 @@ import { proof as proofImages } from "./lib/proof";
 import { digest as proofHash, nonce as proofKey } from "./lib/claimEvidence";
 import { inspect as inspectProof } from "./claimProvider";
 const inquiries = {
+  compact:
+    "As requested, here is the same photo compressed for review. Please confirm it opens and check the item against the ordered variant.",
   proof:
     "Please review the attached product evidence against the exact ordered variant, verify the item as packed and confirm your findings.",
   phone:
@@ -853,6 +855,7 @@ export const followExisting = internalAction({
   args: {
     id: v.id("flowWatches"),
     kind: v.union(
+      v.literal("compact"),
       v.literal("proof"),
       v.literal("phone"),
       v.literal("hold"),
@@ -876,10 +879,11 @@ export const followExisting = internalAction({
     ctx,
     { id, kind, automatic, confirm },
   ): Promise<{ state: string; fingerprint?: string; count?: number }> => {
-    const proof = kind === "proof";
+    const compact = kind === "compact";
+    const proof = compact || kind === "proof";
     if (automatic && !proof && !["stock", "return", "phone", "hold"].includes(kind))
       return { state: "review" };
-    const s = await ctx.runMutation(internal.flowWatch.followContext, { id, proof });
+    const s = await ctx.runMutation(internal.flowWatch.followContext, { id, proof, compact });
     if (!s || (automatic && proof && !s.current)) return { state: "blocked" };
     const body =
       inquiries[kind] +
@@ -889,7 +893,7 @@ export const followExisting = internalAction({
       !live ||
       live.bound.activeId !== s.ticket ||
       live.data.stage !== s.stage ||
-      !(await live.bound.replyChecked(s.ticket, s.anchor, s.hash, body, [], false))
+      !(await live.bound.replyChecked(s.ticket, s.anchor, s.hash, body, [], false, compact))
     )
       return { state: "changed" };
     if (
@@ -905,7 +909,12 @@ export const followExisting = internalAction({
       const answer = await live.bound.latestSupplier(s.ticket, s.anchor);
       if (
         !answer ||
-        !/(?:provide|send|share|attach|upload).{0,55}(?:photo|picture|image)/i.test(answer.text) ||
+        (compact && automatic && !answer.human) ||
+        (compact
+          ? !/photo was too large to open.{0,30}compress and resend/i.test(answer.text)
+          : !/(?:provide|send|share|attach|upload).{0,55}(?:photo|picture|image)/i.test(
+              answer.text,
+            )) ||
         !s.raw ||
         live.data.stage !== "Shipped" ||
         live.data.parcels.length !== 1 ||
@@ -919,7 +928,23 @@ export const followExisting = internalAction({
         check.flow?.bound.activeId !== s.ticket
       )
         return { state: "shipment" };
-      images = await proofImages(await ctx.storage.get(s.raw), s.item, s.count);
+      if (compact) {
+        const original = s.original && (await ctx.storage.get(s.original));
+        if (
+          !original ||
+          original.type !== "image/jpeg" ||
+          original.size < 1000000 ||
+          original.size > 7000000
+        )
+          return { state: "review" };
+        images = [
+          {
+            image: compactJpeg(await original.arrayBuffer()),
+            type: "image/jpeg",
+            extension: "jpg",
+          },
+        ];
+      } else images = await proofImages(await ctx.storage.get(s.raw), s.item, s.count);
       if (!images.length) {
         if (automatic) await ctx.runMutation(internal.flowWatch.privateProof, { id, hash: s.hash });
         return { state: "no_safe_photo" };
@@ -952,6 +977,7 @@ export const followExisting = internalAction({
         id,
         proof,
         expected: s.version,
+        compact,
         photos,
       }));
       if (!reserved) return { state: "busy" };
@@ -969,6 +995,7 @@ export const followExisting = internalAction({
             images[i].extension,
         ),
         true,
+        compact,
       );
       return { state: ok ? "sent" : "review", count: images.length };
     } finally {
@@ -1016,3 +1043,4 @@ export const checkClarification = internalAction({
     return null;
   },
 });
+import { compactJpeg } from "./lib/compactJpeg";
