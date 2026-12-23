@@ -31,6 +31,7 @@ export const receiptStatus = v.union(
   v.literal("paused"),
 );
 export const receiptFields = {
+  deskChecked: v.optional(v.number()),
   organizationId: v.id("organizations"),
   shopId: v.id("shops"),
   routeId: v.id("inboundEmailRoutes"),

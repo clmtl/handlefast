@@ -671,6 +671,22 @@ export const sweep = internalMutation({
       .paginate({ cursor: cursor ?? null, numItems: 60, maximumBytesRead: 1000000 });
     for (const r of page.page) {
       if (
+        r.humanReview?.status === "open" &&
+        !r.humanReview.updatedBy &&
+        !r.humanReview.job &&
+        r.autoReplyEligibility?.eligible &&
+        r.receivedAt >= now - 2 * 3600000 &&
+        (r.classification?.category === "closure" || r.classification?.category === "presales") &&
+        !r.deskChecked &&
+        !r.closure
+      ) {
+        await ctx.db.patch(r._id, { deskChecked: now });
+        await ctx.scheduler.runAfter(0, internal.automaticReplies.simpleDesk, {
+          receiptId: r._id,
+          preview: false,
+        });
+      }
+      if (
         r.humanReview?.status !== "open" ||
         r.humanReview.job ||
         !r.autoReplyEligibility?.eligible ||

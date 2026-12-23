@@ -3215,6 +3215,18 @@ async function reviewSource(
     previous.some((x) => x.attempts) &&
     !prior &&
     !(
+      previous.length === 1 &&
+      previous[0].reason === "provider_rejected" &&
+      previous[0].attempts === 1 &&
+      previous[0].acceptanceUncertain === false &&
+      previous[0].sendProvider === "gmail" &&
+      !parent.gmailThreadId &&
+      !r.gmailCopy &&
+      parent.from.address.toLowerCase() === previous[0].payload?.to[0] &&
+      previous[0].payload?.from === g.mailbox &&
+      !previous[0].reassessment?.reviewed
+    ) &&
+    !(
       r.gmailCopy?.status === "sent" &&
       r.gmailCopy.sentMessageId &&
       parent.gmailThreadId &&
@@ -3263,73 +3275,87 @@ async function reviewSource(
     revision: policy.revision,
   };
 }
-export const reviewedFollowup = internalMutation({
-  args: {
-    receiptId: v.id("emailReceipts"),
-    text: v.string(),
-    subject: v.string(),
-    language: v.union(v.literal("fr"), v.literal("es"), v.literal("de")),
-    confirm: v.optional(v.string()),
+const reviewedArgs = {
+  receiptId: v.id("emailReceipts"),
+  text: v.string(),
+  subject: v.string(),
+  language: v.union(v.literal("fr"), v.literal("es"), v.literal("de"), v.literal("en")),
+  confirm: v.optional(v.string()),
+};
+export const reviewedFollowup = internalMutation({ args: reviewedArgs, handler: queueReviewed });
+async function queueReviewed(
+  ctx: MutationCtx,
+  {
+    receiptId,
+    text,
+    subject,
+    language,
+    confirm,
+  }: {
+    receiptId: Id<"emailReceipts">;
+    text: string;
+    subject: string;
+    language: "fr" | "es" | "de" | "en";
+    confirm?: string;
   },
-  handler: async (ctx, { receiptId, text, subject, language, confirm }) => {
-    const s = await reviewSource(ctx, receiptId);
-    if (
-      !s ||
-      !text.trim() ||
-      text.length > 3500 ||
-      !subject.trim() ||
-      subject.length > 120 ||
-      /[\r\n]/.test(subject) ||
-      containsPrivateOrderLink(text + subject) ||
-      hasDirectTrackingLink(text + subject)
-    )
-      return { state: "blocked" };
-    const { r, shop, key, from, to, prior, conversationId, messageId, references, revision } = s;
-    const body = signSupportReply(text, serviceSignature(shop, language));
-    const fingerprint = await sha256(JSON.stringify([key, body, subject, language]));
-    if (!confirm) return { state: "preview", fingerprint, shop: shop.name, to, from };
-    if (confirm !== fingerprint || (await holdRelated(ctx, r))) return { state: "changed" };
-    const now = Date.now();
-    const id = await ctx.db.insert("automaticReplies", {
-      shopId: r.shopId,
-      receiptId,
-      conversationId,
-      revision,
-      processVersion: PROCESS_VERSION,
-      createdAt: now,
-      expiresAt: Math.min(r.expiresAt, now + 300000),
-      nextAttemptAt: now,
-      status: "ready",
-      attempts: 0,
-      replyToken: crypto.randomUUID(),
-      contextKey: key,
-      reassessment: { reviewed: true, fingerprint: key, prior, checkedAt: now },
-      plan: {
-        intent: "reviewed_followup",
-        requiresAction: false,
-        confidence: 1,
-        customerLocale: language,
+) {
+  const s = await reviewSource(ctx, receiptId);
+  if (
+    !s ||
+    !text.trim() ||
+    text.length > 3500 ||
+    !subject.trim() ||
+    subject.length > 120 ||
+    /[\r\n]/.test(subject) ||
+    containsPrivateOrderLink(text + subject) ||
+    hasDirectTrackingLink(text + subject)
+  )
+    return { state: "blocked" };
+  const { r, shop, key, from, to, prior, conversationId, messageId, references, revision } = s;
+  const body = signSupportReply(text, serviceSignature(shop, language));
+  const fingerprint = await sha256(JSON.stringify([key, body, subject, language]));
+  if (!confirm) return { state: "preview", fingerprint, shop: shop.name, to, from };
+  if (confirm !== fingerprint || (await holdRelated(ctx, r))) return { state: "changed" };
+  const now = Date.now();
+  const id = await ctx.db.insert("automaticReplies", {
+    shopId: r.shopId,
+    receiptId,
+    conversationId,
+    revision,
+    processVersion: PROCESS_VERSION,
+    createdAt: now,
+    expiresAt: Math.min(r.expiresAt, now + 300000),
+    nextAttemptAt: now,
+    status: "ready",
+    attempts: 0,
+    replyToken: crypto.randomUUID(),
+    contextKey: key,
+    reassessment: { reviewed: true, fingerprint: key, prior, checkedAt: now },
+    plan: {
+      intent: "reviewed_followup",
+      requiresAction: false,
+      confidence: 1,
+      customerLocale: language,
+    },
+    payload: {
+      from,
+      to: [to],
+      reply_to: from,
+      text: body,
+      subject: "Re: " + subject,
+      headers: {
+        "In-Reply-To": messageId,
+        References: [...references, messageId].filter(validMessageId).slice(-20).join(" "),
+        "Auto-Submitted": "auto-replied",
+        "X-Auto-Response-Suppress": "All",
+        "X-HandleFast-Auto-Reply": "1",
       },
-      payload: {
-        from,
-        to: [to],
-        reply_to: from,
-        text: body,
-        subject: "Re: " + subject,
-        headers: {
-          "In-Reply-To": messageId,
-          References: [...references, messageId].filter(validMessageId).slice(-20).join(" "),
-          "Auto-Submitted": "auto-replied",
-          "X-Auto-Response-Suppress": "All",
-          "X-HandleFast-Auto-Reply": "1",
-        },
-      },
-    });
-    await ctx.db.patch(conversationId, { autoReplyReservedAt: now });
-    await ctx.scheduler.runAfter(0, internal.automaticReplyProcessing.send, { id });
-    return { state: "queued", id };
-  },
-});
+    },
+  });
+  await ctx.db.patch(conversationId, { autoReplyReservedAt: now });
+  await ctx.scheduler.runAfter(0, internal.automaticReplyProcessing.send, { id });
+  return { state: "queued", id };
+}
 
 import { updateText } from "./lib/supplierUpdates";
 
@@ -3721,5 +3747,129 @@ export const supplierUpdate = internalMutation({
     });
     await ctx.scheduler.runAfter(0, internal.automaticReplyProcessing.send, { id });
     return { state: "queued", id };
+  },
+});
+
+import { acknowledgeOnly, purchaseQuestion } from "./lib/deskReplies";
+export const simpleDesk = internalMutation({
+  args: { receiptId: v.id("emailReceipts"), preview: v.boolean() },
+  returns: v.string(),
+  handler: async (ctx, { receiptId, preview }) => {
+    const s = await reviewSource(ctx, receiptId);
+    if (!s) return "blocked";
+    const { r, shop, conversationId, from, to } = s;
+    const m = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+      .unique();
+    if (
+      !m?.text ||
+      !m.subject ||
+      m.attachmentCount ||
+      m.direction !== "inbound" ||
+      r.automationBlock === "human_takeover" ||
+      !r.autoReplyEligibility?.eligible ||
+      r.classification?.source !== "ai" ||
+      r.classification.needsReview ||
+      (r.classification.confidence ?? 0) < 0.97 ||
+      !from.endsWith("@gmail.com") ||
+      !trackingUpdateShop(
+        (
+          await ctx.db
+            .query("shopifyConnections")
+            .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
+            .first()
+        )?.domain ?? "",
+      )
+    )
+      return "review";
+    const recent = await ctx.db
+      .query("automaticReplies")
+      .withIndex("by_conversationId", (q) => q.eq("conversationId", conversationId))
+      .order("desc")
+      .take(12);
+    if (
+      recent.some(
+        (x) =>
+          x.acceptanceUncertain ||
+          (x.sentAt && x.sentAt >= r.receivedAt) ||
+          ["ready", "sending", "retrying", "generating", "queued", "uncertain"].includes(x.status),
+      )
+    )
+      return "busy";
+    if (
+      r.classification.category === "closure" &&
+      acknowledgeOnly(m.text) &&
+      r.humanReview &&
+      !r.humanReview.draftUpdatedBy
+    ) {
+      const sent = recent.find(
+        (x) => x.status === "sent" && x.payload?.to[0] === to && x.shopId === r.shopId,
+      );
+      if (
+        !sent?.sentAt ||
+        !sent.providerId ||
+        !m.gmailThreadId ||
+        sent.gmailThreadId !== m.gmailThreadId
+      )
+        return "thread";
+      const orders = await ctx.db
+        .query("shopifyOrders")
+        .withIndex("by_shopId_and_email", (q) => q.eq("shopId", r.shopId).eq("email", to))
+        .take(2);
+      if (orders.length !== 1) return "identity";
+      const watch = await ctx.db
+        .query("flowWatches")
+        .withIndex("by_orderId_and_started", (q) => q.eq("orderId", orders[0]._id))
+        .order("desc")
+        .first();
+      if (
+        !watch?.nextCheck ||
+        !watch.receiptId ||
+        watch.receiptId === r._id ||
+        watch.input.shopId !== r.shopId
+      )
+        return "review";
+      const parent = await ctx.db
+        .query("supportMessages")
+        .withIndex("by_receiptId", (q) => q.eq("receiptId", watch.receiptId))
+        .unique();
+      if (parent?.conversationId !== conversationId) return "review";
+      if (!preview) {
+        await ctx.db.patch(r._id, {
+          humanReview: {
+            ...r.humanReview,
+            status: "resolved",
+            updatedAt: Date.now(),
+            requiresTeamAction: undefined,
+          },
+        });
+        await recordTicketActivity(
+          ctx,
+          r,
+          "status_changed",
+          aiActor,
+          "Remerciement classé. Suivi fournisseur conservé.",
+        );
+      }
+      return "acknowledgement";
+    }
+    if (
+      r.classification.category !== "presales" ||
+      recent.some((x) => x.sentAt) ||
+      !/^(?:order inquiry|order|commande|pedido|bestellung|question|consulta|anfrage)$/i.test(
+        m.subject.trim(),
+      )
+    )
+      return "review";
+    const a = purchaseQuestion(m.text);
+    if (!a || shop.status === "disabled") return "review";
+    if (!preview) {
+      const args = { receiptId, subject: m.subject, ...a };
+      const first = await queueReviewed(ctx, args);
+      if (!first.fingerprint) return "blocked";
+      return (await queueReviewed(ctx, { ...args, confirm: first.fingerprint })).state;
+    }
+    return "purchase";
   },
 });

@@ -220,6 +220,17 @@ export const scan = internalMutation({
         ticket: w.ticket,
         anchor: w.anchor,
         reminders: w.reminders,
+        checkCard:
+          !w.followup &&
+          !w.uncertain &&
+          !w.claim &&
+          now - w.started >= 6 * hour &&
+          now - w.started < 72 * hour &&
+          (w.verifiedPhone || ["Sourcing", "Processing"].includes(w.stage))
+            ? w.verifiedPhone
+              ? "phone"
+              : "hold"
+            : undefined,
       });
     }
     return null;
