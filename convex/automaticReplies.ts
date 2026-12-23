@@ -40,6 +40,7 @@ import {
   trustedBuyer,
 } from "./lib/changePolicy";
 import { claimFor, claimSent, claimStop, registerClaim, validClaimSend } from "./lib/claimDesk";
+import { repeatedUpdate } from "./lib/supplierMemory";
 import { running, scheduleClosure, stopClosure, validClosureSend } from "./lib/closureDesk";
 import { emailOrderReferences } from "./lib/commerceModel";
 import { sha256 } from "./lib/commerceSecrets";
@@ -3561,6 +3562,39 @@ async function updateContext(
   if (!language) return "language";
   const body = updateText(kind, language, input.domain, number);
   if (kind !== "reviewed" && !body) return "unknown";
+  if (body && kind !== "reviewed") {
+    const related = new Set([dest.conversationId, ...other.map((c) => c._id)]);
+    const recent = await ctx.db
+      .query("automaticReplies")
+      .withIndex("by_shopId_and_gmailThreadId", (q) =>
+        q
+          .eq("shopId", r.shopId)
+          .eq("gmailThreadId", dest.message.gmailThreadId ?? last.gmailThreadId),
+      )
+      .order("desc")
+      .take(40);
+    const duplicate = (a: Doc<"automaticReplies">) =>
+      a._id !== skip &&
+      (a.status === "sent" || !!a.acceptanceUncertain) &&
+      ((a.reassessment?.supplier?.ticket === ticket &&
+        a.reassessment.supplier.kind === kind &&
+        a.reassessment.supplier.number === number) ||
+        repeatedUpdate(body, [a.payload?.text ?? ""]));
+    if (recent.some(duplicate)) return "duplicate";
+    for (const id of related) {
+      const history = await ctx.db
+        .query("automaticReplies")
+        .withIndex("by_conversationId", (q) => q.eq("conversationId", id))
+        .order("desc")
+        .take(40);
+      if (
+        history.some(
+          (a) => a.shopId === r.shopId && a.payload?.to.includes(dest.to) && duplicate(a),
+        )
+      )
+        return "duplicate";
+    }
+  }
   const key = await sha256(
     JSON.stringify([
       source,

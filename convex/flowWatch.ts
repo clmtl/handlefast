@@ -10,12 +10,20 @@ import { requiresSavApproval } from "./lib/savGate";
 import { shopifyContactAddress } from "./lib/shopifyContact";
 import { recordTicketActivity, systemActor } from "./lib/ticketActivity";
 
+import { reminderAt } from "./lib/supplierMemory";
 const hour = 3600000;
 type Watch = Doc<"flowWatches">;
-export function dueTime(x: Pick<Watch, "paused" | "started" | "reminders" | "claim">) {
+export function dueTime(
+  x: Pick<Watch, "paused" | "started" | "reminders"> &
+    Partial<Pick<Watch, "lastReminder" | "stage" | "verifiedPhone">>,
+) {
   if (x.paused) return null;
-  if (!x.reminders) return x.started + 6 * hour;
-  return x.claim && x.reminders === 1 ? x.started + 24 * hour : null;
+  return reminderAt(
+    x.started,
+    x.reminders,
+    !!x.verifiedPhone || ["Sourcing", "Processing"].includes(x.stage ?? ""),
+    x.lastReminder,
+  );
 }
 async function source(ctx: MutationCtx, i: FlowInput) {
   const o = await ctx.db
@@ -199,12 +207,13 @@ export const scan = internalMutation({
         ...(w.reserved
           ? {
               reserved: undefined,
+              uncertain: true,
               paused: true,
               note: "Relance à vérifier dans Flowpallet. Aucun nouvel envoi.",
             }
           : {}),
       });
-      await ctx.scheduler.runAfter(0, internal.flowpallet.watchQuestion, {
+      await ctx.scheduler.runAfter(list.indexOf(w) * 2500, internal.flowpallet.watchQuestion, {
         id: w._id,
         lease,
         input: w.input,
@@ -268,8 +277,20 @@ export const checked = internalMutation({
       claims.some((x) => x.ticketId === w.ticket || !!x.nextCheck);
     const closed = state === "closed",
       event = closed || state === "answered" || stage !== w.stage;
+    const expired = now - w.started >= 72 * hour;
+    const escalation =
+      expired &&
+      !w.escalated &&
+      !closed &&
+      !s.o.cancelled &&
+      s.o.financialStatus === "PAID" &&
+      !managed &&
+      h?.status !== "resolved";
     const paused =
       w.paused ||
+      w.uncertain === true ||
+      stage === "Cancel" ||
+      expired ||
       event ||
       takeover ||
       managed ||
@@ -279,18 +300,21 @@ export const checked = internalMutation({
       s.policy.revision !== w.revision ||
       requiresSavApproval();
     const due = dueTime({ ...w, paused });
-    const reserve = !!(due && now >= due && state === "pending" && hash);
-    const note = closed
-      ? "Dossier Flowpallet clôturé ou remplacé."
-      : event
-        ? "Nouveau message ou changement dans Flowpallet. Relances suspendues."
-        : paused
-          ? "Surveillance Flowpallet en lecture seule."
-          : reserve
-            ? "Relance Flowpallet en cours."
-            : w.reminders
-              ? "Relance envoyée. Suivi Flowpallet actif."
-              : "En attente du fournisseur. Suivi Flowpallet actif.";
+    const reserve = !!(due && now >= due && state === "pending" && hash && stage !== "Cancel");
+    const note =
+      !closed && (escalation || w.escalated)
+        ? "72 h écoulées. Vérifier la réponse et la prochaine action."
+        : closed
+          ? "Dossier Flowpallet clôturé ou remplacé."
+          : event
+            ? "Nouveau message ou changement dans Flowpallet. Relances suspendues."
+            : paused
+              ? "Surveillance Flowpallet en lecture seule."
+              : reserve
+                ? "Relance Flowpallet en cours."
+                : w.reminders
+                  ? "Relance envoyée. Suivi Flowpallet actif."
+                  : "En attente du fournisseur. Suivi Flowpallet actif.";
     const notify =
       !takeover &&
       !managed &&
@@ -300,6 +324,7 @@ export const checked = internalMutation({
         closed ||
         (!paused && now - w.started >= 24 * hour && !w.lastEvent));
     await ctx.db.patch(id, {
+      escalated: escalation ? now : w.escalated,
       lease: reserve ? lease : undefined,
       reserved: reserve ? now : undefined,
       checked: now,
@@ -318,6 +343,7 @@ export const checked = internalMutation({
               due ?? Infinity,
             ),
     });
+    if (escalation && r) await recordTicketActivity(ctx, r, "status_changed", systemActor, note);
     if (notify && r) {
       const summary = event ? note : "Aucune réponse définitive du fournisseur après 24 h.";
       await recordTicketActivity(ctx, r, "status_changed", systemActor, summary);
@@ -342,6 +368,8 @@ export const finish = internalMutation({
       reserved: undefined,
       reminders: w.reminders + (ok ? 1 : 0),
       paused: !ok,
+      uncertain: !ok,
+      lastReminder: Date.now(),
       checked: Date.now(),
       nextCheck: Date.now() + 600000,
       note: ok
@@ -358,11 +386,13 @@ export const supplierSource = internalQuery({
   handler: async (ctx, { source }) => {
     const w = await ctx.db.get(source);
     if (!w) return null;
-    if ("anchor" in w) return { input: w.input, ticket: w.ticket, anchor: w.anchor };
+    if ("anchor" in w)
+      return { input: w.input, ticket: w.ticket, seen: w.supplierSeen, anchor: w.anchor };
     if (!w.ticketId) return null;
     return {
       input: w.input,
       ticket: w.ticketId,
+      seen: w.supplierSeen,
       reason: w.reason,
       change: w.change,
       urgent: w.urgent,

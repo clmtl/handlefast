@@ -999,3 +999,38 @@ test.each(
   expect((await f?.bound.draft("123", questionHash(holdRequest)))?.kind).toBe("onHold");
   expect(await f?.bound.draft("456", questionHash(holdRequest))).toBeNull();
 });
+import { repeatedUpdate, reminderAt } from "./lib/supplierMemory";
+test("same update under a different greeting or signature stays suppressed", () => {
+  const text =
+    "Nuestro equipo de logística va a contactar con el transportista para agilizar la entrega.";
+  expect(repeatedUpdate("Hola,\n" + text, ["Hola María,\n" + text + "\nNico"])).toBe(true);
+  expect(repeatedUpdate("El repartidor ha confirmado la entrega esta mañana.", [text])).toBe(false);
+});
+test("urgent reminders never catch up in a burst", () => {
+  const h = 3600000;
+  expect(reminderAt(0, 0, true)).toBe(6 * h);
+  expect(reminderAt(0, 1, true, 23 * h)).toBe(41 * h);
+  expect(reminderAt(0, 2, false)).toBeNull();
+});
+test("a promise to investigate stays pending; a decision or a supplier question stops reminders", () => {
+  const a = {
+    refundId: "11",
+    replyTime: "1",
+    replyRole: 1,
+    replyUserId: "22",
+    textContent: "Status?",
+  };
+  for (const [text, expected] of [
+    ["We will check with the warehouse.", true],
+    ["Please send photos.", false],
+    ["The parcel was returned.", false],
+  ] as const)
+    expect(
+      watchState(
+        [a, { ...a, replyTime: "2", replyRole: 2, replyUserId: "23", textContent: text }],
+        "11",
+        questionHash("Status?"),
+        0,
+      ).pending,
+    ).toBe(expected);
+});
