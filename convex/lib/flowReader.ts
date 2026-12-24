@@ -155,7 +155,13 @@ type BoundCase = {
     anchor: string,
     reminders: number,
     expected?: string,
-  ) => Promise<{ hash: string; pending: boolean; draft?: boolean; sent?: boolean }>;
+  ) => Promise<{
+    hash: string;
+    pending: boolean;
+    draft?: boolean;
+    sent?: boolean;
+    signal?: ReturnType<typeof watchSignal>;
+  }>;
   houseNumber: (
     check: StreetCheck,
     confirm?: string,
@@ -591,8 +597,13 @@ export async function readFlow(
       },
       watched: async (ticket, anchor, reminders, expected) => {
         if (activeId !== ticket || !caseData.value) throw Error("TicketChanged");
-        const read = async () =>
-          watchState(await request(`refund/${ticket}/reply/list`), ticket, anchor, reminders);
+        const read = async () => {
+          const raw = await request(`refund/${ticket}/reply/list`);
+          return {
+            ...watchState(raw, ticket, anchor, reminders),
+            signal: watchSignal(raw, ticket, anchor),
+          };
+        };
         const snapshot = await read();
         if (!/^(pending|in ?process)$/i.test(caseData.value.status))
           return { ...snapshot, pending: false };
@@ -1345,4 +1356,51 @@ export function waitingCard(raw: unknown, ticket: string, anchor: string, now: n
   if (c.type === "onHold" && /hold (?:the )?automatic cancellation/i.test(source.textContent))
     return "hold";
   return null;
+}
+
+// Reply timestamps from Flowpallet are local to the warehouse (UTC+8).
+export function watchSignal(raw: unknown, ticket: string, anchor: string) {
+  const rows = watchReplies.parse(raw).sort((a, b) => a.replyTime.localeCompare(b.replyTime));
+  const start = rows.filter(
+    (x) => x.replyRole === 1 && questionHash(x.textContent ?? "") === anchor,
+  );
+  if (start.length !== 1 || rows.some((x) => x.refundId !== ticket)) return;
+  const after = rows.slice(rows.indexOf(start[0]) + 1);
+  const reply = after
+    .filter((x) => (x.replyRole === 2 || x.replyRole === 4) && x.textContent)
+    .at(-1);
+  if (!reply) return;
+  const useful = after
+    .filter(
+      (x) =>
+        x.replyRole === 2 &&
+        x.textContent &&
+        !/^(?:thanks?|ok|noted|we will (?:check|follow up|investigate)(?: and get back to you)?)[.! ]*$/i.test(
+          plain(x.textContent),
+        ),
+    )
+    .at(-1);
+  const at = useful
+    ? Date.parse(
+        useful.replyTime
+          .replace(" ", "T")
+          .replace(/^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)$/, "$1+08:00"),
+      )
+    : NaN;
+  const body = plain(reply.textContent ?? "");
+  const excerpt = body.replace(/https?:\/\/\S+|\S+@\S+|\d[\d ()+-]{5,}\d/gi, "[…]").slice(0, 480);
+  const decision = /returned to sender.{0,150}(?:transit|later)|conflicting|contradict/i.test(body)
+    ? "Comparer les scans contradictoires avant de répondre."
+    : reply.replyRole === 2 &&
+        /please (?:confirm|choose|select|verify|pay|approve|provide)|additional (?:fee|cost)|can you confirm/i.test(
+          body,
+        )
+      ? "Répondre à la demande du fournisseur après vérification."
+      : undefined;
+  return {
+    excerpt,
+    human: reply.replyRole === 2,
+    at: Number.isFinite(at) ? at : undefined,
+    decision,
+  };
 }

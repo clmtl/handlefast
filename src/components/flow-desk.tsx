@@ -61,6 +61,11 @@ export function FlowDesk({
             </div>
             <div>
               {r.reason}
+              {r.excerpt && (
+                <p className="my-1 text-xs break-words">
+                  <strong>{r.human ? "Fournisseur" : "Assistant Flowpallet"}</strong> · {r.excerpt}
+                </p>
+              )}
               <div className="text-xs text-muted-foreground">
                 {r.checked
                   ? "Dernier contrôle le " + date.format(r.checked)

@@ -583,6 +583,7 @@ export const watchQuestion = internalAction({
       lease,
       state,
       hash: read?.hash,
+      signal: read?.signal,
       stage: live?.data.stage,
     });
     if (state === "answered" && read && !read.draft && live && checkCard) {
@@ -830,6 +831,7 @@ import { proof as proofImages } from "./lib/proof";
 import { digest as proofHash, nonce as proofKey } from "./lib/claimEvidence";
 import { inspect as inspectProof } from "./claimProvider";
 const inquiries = {
+  link: "Please post the product link, the proposed variant details and your colleague’s response directly in this ticket so we can review them against the original order. Keep the original selection unchanged.",
   compact:
     "As requested, here is the same photo compressed for review. Please confirm it opens and check the item against the ordered variant.",
   proof:
@@ -855,6 +857,7 @@ export const followExisting = internalAction({
   args: {
     id: v.id("flowWatches"),
     kind: v.union(
+      v.literal("link"),
       v.literal("compact"),
       v.literal("proof"),
       v.literal("phone"),
@@ -879,11 +882,12 @@ export const followExisting = internalAction({
     ctx,
     { id, kind, automatic, confirm },
   ): Promise<{ state: string; fingerprint?: string; count?: number }> => {
+    const link = kind === "link";
     const compact = kind === "compact";
     const proof = compact || kind === "proof";
     if (automatic && !proof && !["stock", "return", "phone", "hold"].includes(kind))
       return { state: "review" };
-    const s = await ctx.runMutation(internal.flowWatch.followContext, { id, proof, compact });
+    const s = await ctx.runMutation(internal.flowWatch.followContext, { id, proof, compact, link });
     if (!s || (automatic && proof && !s.current)) return { state: "blocked" };
     const body =
       inquiries[kind] +
@@ -904,6 +908,11 @@ export const followExisting = internalAction({
         : await clarification(live, s.ticket, s.anchor)) !== kind
     )
       return { state: "review" };
+    if (link) {
+      const answer = await live.bound.latestSupplier(s.ticket, s.anchor);
+      if (!answer?.human || !/confirm the product details.{0,50}link/i.test(answer.text))
+        return { state: "review" };
+    }
     let images: Awaited<ReturnType<typeof proofImages>> = [];
     if (proof) {
       const answer = await live.bound.latestSupplier(s.ticket, s.anchor);
@@ -976,6 +985,7 @@ export const followExisting = internalAction({
       reserved = !!(await ctx.runMutation(internal.flowWatch.followContext, {
         id,
         proof,
+        link,
         expected: s.version,
         compact,
         photos,
