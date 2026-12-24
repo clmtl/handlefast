@@ -121,3 +121,16 @@ test("never forward fake or truncated PNG attachments", () => {
   expect(() => cleanPng(new ArrayBuffer(16))).toThrow();
   expect(() => cleanPng(Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]).buffer)).toThrow();
 });
+
+import { canForwardProof } from "./lib/proof";
+test("reviewed JPEG requires a separate strong privacy check and no veto", () => {
+  const p = { safe: true, productPhoto: true, relevant: true, confidence: 0.87 },
+    safe = { safe: true, confidence: 0.98 };
+  expect(canForwardProof(p, false, safe)).toBe(false);
+  expect(canForwardProof(p, true)).toBe(false);
+  expect(canForwardProof(p, true, { ...safe, confidence: 0.94 })).toBe(false);
+  expect(canForwardProof(p, true, safe)).toBe(true);
+  for (const k of ["safe", "productPhoto", "relevant"])
+    expect(canForwardProof({ ...p, [k]: false }, true, safe)).toBe(false);
+  expect(canForwardProof({ ...p, confidence: 0.99 }, true, { ...safe, safe: false })).toBe(false);
+});
