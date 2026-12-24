@@ -125,13 +125,20 @@ test("never forward fake or truncated PNG attachments", () => {
 import { canForwardProof } from "./lib/proof";
 test("supplier evidence requires independent category and privacy certainty", () => {
   const p = { productPhoto: true, relevant: true, confidence: 0.96 };
-  const safe = { safe: true, confidence: 0.95 };
+  const safe = { human: "anonymous_hand", sensitive: false, unsafe: false, confidence: 0.95 };
   expect(canForwardProof(p, safe)).toBe(true);
   for (const confidence of [0.87, 0.9499, 1.1, NaN]) {
     expect(canForwardProof({ ...p, confidence }, safe)).toBe(false);
     expect(canForwardProof(p, { ...safe, confidence })).toBe(false);
   }
-  expect(canForwardProof(p, { ...safe, safe: false })).toBe(false);
+  expect(canForwardProof(p, { ...safe, human: "none" })).toBe(true);
+  for (const risk of [
+    { human: "unclear" },
+    { human: "identifiable_or_other" },
+    { unsafe: true },
+    { sensitive: true },
+  ])
+    expect(canForwardProof(p, { ...safe, ...risk })).toBe(false);
   for (const k of ["productPhoto", "relevant"])
     expect(canForwardProof({ ...p, [k]: false }, safe)).toBe(false);
 });
