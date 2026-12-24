@@ -671,6 +671,23 @@ export const sweep = internalMutation({
       .paginate({ cursor: cursor ?? null, numItems: 60, maximumBytesRead: 1000000 });
     for (const r of page.page) {
       if (
+        ["order_confirmation", "return_exchange", "delivery_issue", "order_status"].includes(
+          r.classification?.category ?? "",
+        ) &&
+        r.autoReplyEligibility?.eligible &&
+        r.humanReview?.status === "open" &&
+        !r.humanReview.job &&
+        !r.humanReview.updatedBy &&
+        !r.continuationChecked &&
+        r.receivedAt >= now - 2 * 3600000 &&
+        now - r.receivedAt >= 18 * 60000
+      ) {
+        await ctx.db.patch(r._id, { continuationChecked: now });
+        await ctx.scheduler.runAfter(0, internal.automaticReplies.continueVerified, {
+          receiptId: r._id,
+        });
+      }
+      if (
         r.classification?.category === "order_confirmation" &&
         r.humanReview?.status === "open" &&
         !r.deskChecked &&

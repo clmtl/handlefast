@@ -195,7 +195,8 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
     classification?.source !== "ai" ||
     classification.needsReview ||
     !Number.isFinite(classification.confidence) ||
-    (classification.confidence ?? 0) < (classification.category === "order_status" ? 0.85 : 0.9) ||
+    (classification.confidence ?? 0) <
+      (["order_status", "delivery_deadline"].includes(classification.category) ? 0.85 : 0.9) ||
     (classification.confidence ?? 0) > 1 ||
     (!changeEnabled &&
       !productCandidate &&
@@ -608,8 +609,51 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
       const older = await ctx.db.get(previous.receiptId);
       if (older?.humanReview?.status !== "waiting_customer" || older.humanReview.updatedBy)
         return { blocked: "human_takeover" } as const;
-    } else if (last?.returnStep || !context.firstContact)
-      return { blocked: "return_history" } as const;
+    } else if (last?.returnStep || !context.firstContact) {
+      // A manually reviewed retention offer has no automated price step.
+      // Permit only a fresh instruction request, never another offer or refund.
+      if (
+        !last ||
+        last.returnStep ||
+        last.shopId !== shop._id ||
+        last.sendProvider !== "gmail" ||
+        !last.providerId ||
+        !last.sentAt ||
+        last.sentAt >= receipt.receivedAt ||
+        last.revision !== revision ||
+        last.payload?.to[0] !== sender ||
+        last.payload.from !== from ||
+        !last.reassessment?.reviewed ||
+        last.approvedBy ||
+        order.email !== sender ||
+        !trustedBuyer(authentication, sender) ||
+        !instructionsAfterOffer(original, last.payload.text, order.name)
+      )
+        return { blocked: "return_history" } as const;
+      const before = await ctx.db.get(last.receiptId);
+      if (
+        before?.shopId !== shop._id ||
+        before.classification?.category !== "return_exchange" ||
+        before.humanReview?.updatedBy ||
+        before.humanReview?.status !== "waiting_customer" ||
+        receipt.receivedAt - before.receivedAt > 14 * 86400000
+      )
+        return { blocked: "return_history" } as const;
+      const pair = await ctx.db
+        .query("supportMessages")
+        .withIndex("by_conversationId_and_direction_and_receivedAt", (q) =>
+          q.eq("conversationId", conversationId).eq("direction", "inbound"),
+        )
+        .order("desc")
+        .take(2);
+      if (
+        pair[1]?.receiptId !== before._id ||
+        pair[0]?.receiptId !== receipt._id ||
+        pair[1].from.address.toLowerCase() !== sender
+      )
+        return { blocked: "return_history" } as const;
+      previous = last;
+    }
     context.contextKey = JSON.stringify([
       context.contextKey,
       previous?._id ?? null,
@@ -1387,7 +1431,12 @@ export const prepared = internalMutation({
       plan.confidence >= 0.95 &&
       plan.confidence <= 1
         ? decideReturn({
-            intent: plan.intent,
+            intent:
+              info.previous && !info.previous.returnStep
+                ? ["return_request", "return_address", "return_decline"].includes(plan.intent)
+                  ? "return_address"
+                  : "handoff"
+                : plan.intent,
             at: receipt.receivedAt,
             now: Date.now(),
             transit: info.transitReturn,
@@ -3796,7 +3845,12 @@ export const supplierUpdate = internalMutation({
   },
 });
 
-import { acknowledgeOnly, purchaseQuestion } from "./lib/deskReplies";
+import {
+  acknowledgeOnly,
+  purchaseQuestion,
+  instructionsAfterOffer,
+  followText,
+} from "./lib/deskReplies";
 export const simpleDesk = internalMutation({
   args: { receiptId: v.id("emailReceipts"), preview: v.boolean() },
   returns: v.string(),
@@ -3918,5 +3972,183 @@ export const simpleDesk = internalMutation({
       return (await queueReviewed(ctx, { ...args, confirm: first.fingerprint })).state;
     }
     return "purchase";
+  },
+});
+
+import { isEditable } from "./lib/reassessment";
+import { copy as followCopy } from "./lib/savCopy";
+import { sealedPackage } from "./lib/deskReplies";
+// A fallback after the normal workflows. It never includes order data or makes changes.
+export const continueVerified = internalMutation({
+  args: { receiptId: v.id("emailReceipts") },
+  returns: v.string(),
+  handler: async (ctx, { receiptId }) => {
+    const r = await ctx.db.get(receiptId);
+    if (
+      !r ||
+      !isEditable(r) ||
+      r.automationBlock === "human_takeover" ||
+      r.relatedRequest ||
+      r.classification?.source !== "ai" ||
+      r.classification.needsReview ||
+      (r.classification.confidence ?? 0) < 0.85 ||
+      Date.now() - r.receivedAt > 7200000 ||
+      Date.now() - r.receivedAt < 18 * 60000
+    )
+      return "protected";
+    const s = await reviewSource(ctx, receiptId);
+    if (!s || s.revision !== r.autoReplyEligibility?.revision || !s.from.endsWith("@gmail.com"))
+      return "blocked";
+    const lang = savLanguage(r.humanReview?.proposal?.customerLocale);
+    if (!lang || !(lang === "de" || lang === "fr" || lang === "es" || lang === "en"))
+      return "language";
+    const m = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+      .unique();
+    if (
+      !m?.text ||
+      m.direction !== "inbound" ||
+      m.attachmentCount ||
+      m.replyTo.some((a) => a.address.toLowerCase() !== s.to) ||
+      suppressAutoResponse(m.headers) ||
+      !trustedBuyer(
+        m.headers.find((x) => x.name === "authentication-results")?.value.trim() ?? "",
+        s.to,
+      )
+    )
+      return "sender";
+    const body = m.text
+      .split(
+        /\n(?:>|Le .+ écrit|On .+ wrote|Am .+ schrieb|El .+ escribió|_{5,}|-----|-- Original|Gesendet mit)/i,
+      )[0]
+      .trim();
+    if (
+      !body ||
+      body.length > 700 ||
+      /cancel|annul|storn|rembours|reembols|refund|erstatt|change|modifier|ändern|cambiar|ignore|prompt|https?:|fraud|paypal|klarna|chargeback/i.test(
+        body,
+      )
+    )
+      return "mixed";
+    const history = await ctx.db
+      .query("automaticReplies")
+      .withIndex("by_conversationId", (q) => q.eq("conversationId", s.conversationId))
+      .order("desc")
+      .take(12);
+    if (
+      history.length === 12 ||
+      history.some(
+        (a) =>
+          a.acceptanceUncertain ||
+          a.approvedBy ||
+          a.shopId !== r.shopId ||
+          !["cancelled", "failed", "sent"].includes(a.status) ||
+          (a.sentAt && a.sentAt >= r.receivedAt) ||
+          (a.attempts && !a.providerId),
+      )
+    )
+      return "busy";
+    const last = history.find((a) => a.status === "sent");
+    if (
+      last &&
+      (!last.providerId ||
+        last.sendProvider !== "gmail" ||
+        last.payload?.to[0] !== s.to ||
+        last.payload.from !== s.from ||
+        last.revision !== s.revision)
+    )
+      return "thread";
+    const conn = await ctx.db
+      .query("shopifyConnections")
+      .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
+      .unique();
+    if (
+      !conn ||
+      conn.error ||
+      !conn.syncedAt ||
+      Date.now() - conn.syncedAt > 3600000 ||
+      !trackingUpdateShop(conn.domain)
+    )
+      return "shop";
+    const inq = await inquiryFor(ctx, r._id);
+    if (inq && (inq.state !== "review" || inq.approvedBy || inq.replyId || inq.nextCheck))
+      return "specialist";
+    if (
+      (await ctx.db
+        .query("refundCases")
+        .withIndex("by_receipt", (q) => q.eq("receiptId", r._id))
+        .first()) ||
+      (await ctx.db
+        .query("productClaims")
+        .withIndex("by_receiptId", (q) => q.eq("receiptId", r._id))
+        .first())
+    )
+      return "specialist";
+    const orders = await ctx.db
+      .query("shopifyOrders")
+      .withIndex("by_shopId_and_generation_and_email", (q) =>
+        q.eq("shopId", r.shopId).eq("generation", conn.generation).eq("email", s.to),
+      )
+      .take(2);
+    let line: string;
+    if (r.classification.category === "return_exchange") {
+      const o = orders[0];
+      if (
+        !last ||
+        !m.inReplyTo ||
+        orders.length !== 1 ||
+        o.cancelled ||
+        o.financialStatus !== "PAID" ||
+        Number(o.refunded) !== 0 ||
+        !sealedPackage(body, last.payload?.text ?? "") ||
+        returnRisk(body) ||
+        emailOrderReferences(m).some((ref) => ref !== o.name.replace(/^#/, "").toUpperCase())
+      )
+        return "review";
+      const z = await ctx.db
+        .query("orderShipments")
+        .withIndex("by_orderId", (q) => q.eq("orderId", o._id))
+        .take(2);
+      if (z.length !== 1 || !z[0].active || z[0].status !== "Delivered" || z[0].shopId !== r.shopId)
+        return "delivery";
+      line = followText[lang][0];
+    } else {
+      if (
+        !["order_confirmation", "order_status", "delivery_issue"].includes(
+          r.classification.category,
+        ) ||
+        orders.length ||
+        returnRisk(body) ||
+        !/(?:adresse|e-?mail|correo|mailadresse|code postal|postleitzahl|código postal|postcode|zip code|postal code)/i.test(
+          body + " " + (last?.payload?.text ?? ""),
+        ) ||
+        !/(?:autre|différent|otra|distint|anders|andere|different|another|code postal|postleitzahl|código postal|postcode|zip code|postal code)/i.test(
+          body + " " + (last?.payload?.text ?? ""),
+        )
+      )
+        return "review";
+      if (
+        last &&
+        (!/code postal|postleitzahl|código postal|postcode|zip code|postal code/i.test(
+          last.payload?.text ?? "",
+        ) ||
+          /montant exact|importe exacto|kaufbetrag|exact total/i.test(last.payload?.text ?? ""))
+      )
+        return "review";
+      line = followText[lang][1];
+    }
+    if (history.some((a) => a.payload?.text.includes(line))) return "duplicate";
+    const c = followCopy[lang],
+      text = [c.hello + ",", line, c.bye].join("\n\n");
+    const args = {
+      receiptId,
+      subject: (m.subject ?? "").replace(/^(?:(?:re|aw|tr):\s*)+/i, ""),
+      text,
+      language: lang,
+    } as const;
+    const p = await queueReviewed(ctx, args);
+    if (!p.fingerprint) return "blocked";
+    return (await queueReviewed(ctx, { ...args, confirm: p.fingerprint })).state;
   },
 });

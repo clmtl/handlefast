@@ -32,3 +32,53 @@ export function acknowledgeOnly(body: string) {
     t,
   );
 }
+
+export function instructionsAfterOffer(body: string, prior: string, order: string) {
+  if (
+    !order ||
+    !prior.split(/[\s,.!?;:()]+/).includes(order) ||
+    !/\b(?:20|40|60)\s*%/.test(prior) ||
+    !/behalten|garder|conservar|keep|quedarte/i.test(prior) ||
+    !/retour|rückgabe|rücksend|devolu|return/i.test(prior)
+  )
+    return false;
+  if (
+    /(?:retour|rücksend|return|devoluci).{0,15}(?:china|chine)|\b(?:accept\w*|akzeptier\w*|acept\w*|einverstanden|agree|refund|rembours\w*|erstatt\w*|reembols\w*)\b|%|https?:/i.test(
+      body,
+    )
+  )
+    return false;
+  return /rücksend(?:ung|eadresse|eschein)|zurück(?:schicken|senden)|adresse de retour|je (?:souhaite|veux) (?:le )?renvoyer|return (?:address|instructions|documents)|dirección de devolución|quiero devolver/i.test(
+    body,
+  );
+}
+export const followText = {
+  fr: [
+    "Vous pouvez laisser l’emballage fermé. Souhaitez-vous retourner l’article ? Une confirmation suffit pour que nous vérifiions les modalités de retour. Gardez l’emballage en attendant nos indications.",
+    "Pour retrouver votre achat sans divulguer vos informations, pourriez-vous répondre depuis l’adresse utilisée lors de la commande ? Si vous n’y avez plus accès, indiquez uniquement les éléments manquants parmi le numéro de commande, le nom, le code postal, le montant exact et la date d’achat. Aucune donnée bancaire n’est nécessaire.",
+  ],
+  es: [
+    "Puedes dejar el embalaje cerrado. ¿Quieres devolver el artículo? Basta con que nos lo confirmes para revisar las condiciones de devolución. Conserva el embalaje mientras tanto.",
+    "Para localizar tu compra de forma segura, ¿puedes escribirnos desde la dirección que utilizaste al comprar? Si ya no tienes acceso, indica solo los datos que falten entre el número de pedido, el nombre, el código postal, el importe exacto y la fecha de compra. No necesitamos datos bancarios.",
+  ],
+  de: [
+    "Sie müssen die Verpackung nicht öffnen. Möchten Sie den Artikel zurücksenden? Eine kurze Bestätigung genügt, damit wir die Rücksendung prüfen können. Bitte bewahren Sie die Verpackung auf.",
+    "Könnten Sie uns zur sicheren Zuordnung von der beim Kauf verwendeten E-Mail-Adresse aus schreiben? Falls Sie keinen Zugriff mehr haben, ergänzen Sie bitte nur die noch fehlenden Angaben zu Bestellnummer, Name, Postleitzahl, Kaufbetrag und Kaufdatum. Bankdaten benötigen wir nicht.",
+  ],
+  en: [
+    "You can leave the packaging sealed. Would you like to return the item? A short confirmation is enough for us to check the return instructions. Please keep the packaging for now.",
+    "Could you reply from the email address used at checkout so we can identify the order securely? If you no longer have access, please provide only the missing details from the order number, name, postcode, exact total and purchase date. No bank details are needed.",
+  ],
+};
+export function sealedPackage(body: string, prior: string) {
+  return (
+    /verpackung|emballage|packaging|embalaje/i.test(prior) &&
+    /beschädigt|endommag|damaged|dañad/i.test(prior) &&
+    /(?:packung|verpackung|paket) nicht geöffnet|nicht ausgepackt|je n.ai pas ouvert|no he abierto|(?:haven.t|have not|didn.t) opened?/i.test(
+      body,
+    ) &&
+    !/möchte .{0,20}zurück|adresse|dirección|address|quiero devolver|je souhaite|please return|refund|rembours|reembols|erstatt|https?:|@|\?/i.test(
+      body,
+    )
+  );
+}
