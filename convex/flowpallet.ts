@@ -870,6 +870,7 @@ export const followExisting = internalAction({
       v.literal("trace"),
       v.literal("stop"),
     ),
+    reviewedJpeg: v.optional(v.string()),
     automatic: v.optional(v.boolean()),
     confirm: v.optional(v.string()),
   },
@@ -880,8 +881,13 @@ export const followExisting = internalAction({
   }),
   handler: async (
     ctx,
-    { id, kind, automatic, confirm },
+    { id, kind, automatic, confirm, reviewedJpeg },
   ): Promise<{ state: string; fingerprint?: string; count?: number }> => {
+    if (
+      reviewedJpeg !== undefined &&
+      (automatic || kind !== "proof" || !/^[a-f0-9]{64}$/.test(reviewedJpeg))
+    )
+      return { state: "review" };
     const link = kind === "link";
     const compact = kind === "compact";
     const proof = compact || kind === "proof";
@@ -953,7 +959,8 @@ export const followExisting = internalAction({
             extension: "jpg",
           },
         ];
-      } else images = await proofImages(await ctx.storage.get(s.raw), s.item, s.count);
+      } else
+        images = await proofImages(await ctx.storage.get(s.raw), s.item, s.count, reviewedJpeg);
       if (!images.length) {
         if (automatic) await ctx.runMutation(internal.flowWatch.privateProof, { id, hash: s.hash });
         return { state: "no_safe_photo" };

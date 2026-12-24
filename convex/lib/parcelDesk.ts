@@ -113,7 +113,13 @@ export async function instructionsSent(
   if (!row.payload) return;
   const destination = sentDestination(row.payload.text);
   const manual = !!(
-    row.approvedBy && ["return_exchange", "refund"].includes(r.classification?.category ?? "")
+    (row.approvedBy ||
+      (row.reassessment?.reviewed &&
+        row.plan?.intent === "reviewed_followup" &&
+        r.classification?.category === "return_exchange" &&
+        row.sendProvider === "gmail" &&
+        destination === "CN")) &&
+    ["return_exchange", "refund"].includes(r.classification?.category ?? "")
   );
   if (!destination || (!manual && (step?.action !== "instructions" || destination !== "CN")))
     return;

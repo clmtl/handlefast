@@ -2023,7 +2023,7 @@ export const sent = internalMutation({
         row.generatedDraft ? "À partir d’un brouillon de l’IA" : undefined,
         row._id,
       );
-      if (row.returnStep?.action === "instructions" || row.approvedBy)
+      if (row.returnStep?.action === "instructions" || row.approvedBy || row.reassessment?.reviewed)
         await instructionsSent(ctx, receipt, row);
       if (accepted?.offer) {
         const now = Date.now();
@@ -4150,5 +4150,77 @@ export const continueVerified = internalMutation({
     const p = await queueReviewed(ctx, args);
     if (!p.fingerprint) return "blocked";
     return (await queueReviewed(ctx, { ...args, confirm: p.fingerprint })).state;
+  },
+});
+
+// Reconcile a verified, already sent reply. No mail or financial operation.
+export const reconcileReviewed = internalMutation({
+  args: { id: v.id("automaticReplies") },
+  returns: v.string(),
+  handler: async (ctx, { id }) => {
+    const row = await ctx.db.get(id);
+    if (
+      row?.status !== "sent" ||
+      !row.reassessment?.reviewed ||
+      row.plan?.intent !== "reviewed_followup" ||
+      !row.providerId ||
+      row.sendProvider !== "gmail" ||
+      !row.sentAt ||
+      row.acceptanceUncertain ||
+      !row.payload
+    )
+      return "blocked";
+    const r = await ctx.db.get(row.receiptId),
+      c = await ctx.db.get(row.conversationId);
+    if (
+      !r?.ticketVisible ||
+      r.shopId !== row.shopId ||
+      c?.shopId !== r.shopId ||
+      c.ticketReceiptId !== r._id ||
+      c.customerEmail !== row.payload.to[0] ||
+      r.humanReview?.status !== "waiting_customer" ||
+      r.humanReview.updatedBy ||
+      r.humanReview.editedDraft !== undefined ||
+      r.humanReview.job ||
+      r.expiresAt <= Date.now()
+    )
+      return "changed";
+    const latest = await ctx.db
+      .query("automaticReplies")
+      .withIndex("by_conversationId", (q) => q.eq("conversationId", c._id))
+      .order("desc")
+      .first();
+    if (latest?._id !== id) return "later";
+    if (r.classification?.category === "refund") {
+      await flagInquiry(
+        ctx,
+        r,
+        "Demande de remboursement reçue et réponse envoyée. Décision financière en attente.",
+        "Vérifier le montant demandé, les paiements et les remboursements existants. Décider du geste commercial avant tout versement.",
+      );
+      await ctx.db.patch(c._id, { status: "open", updatedAt: Date.now() });
+      await ctx.db.patch(id, { ticketStatusAfterReply: "open" });
+      await recordTicketActivity(
+        ctx,
+        r,
+        "status_changed",
+        aiActor,
+        "Accusé de réception envoyé. Validation du remboursement requise.",
+      );
+      return "decision";
+    }
+    if (
+      r.classification?.category !== "return_exchange" ||
+      !env.SAV_RETURN_CHINA ||
+      !row.payload.text.includes(env.SAV_RETURN_CHINA.trim())
+    )
+      return "other";
+    await instructionsSent(ctx, r, row);
+    const p = await ctx.db
+      .query("returnParcels")
+      .withIndex("by_conversationId", (q) => q.eq("conversationId", c._id))
+      .order("desc")
+      .first();
+    return p?.receiptId === r._id ? p.stage : "review";
   },
 });
