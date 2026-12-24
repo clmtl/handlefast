@@ -1,4 +1,5 @@
 import type { Doc } from "../_generated/dataModel";
+import { uncertain } from "./transitUpdate";
 import { deadlineCopy } from "./deadlineCopy";
 import { deliveryDeadline, localTime, validDay } from "./deliveryPolicy";
 import type { FlowResult } from "./flowLogistics";
@@ -318,5 +319,7 @@ export function decideDeadline(o: {
       parts.push(`${c.track} · ${url}`);
     }
   }
+  if (!parts.some((p) => p.includes(c.delay))) parts.push(c.delay);
+  if (!parts.includes(uncertain[lang])) parts.push(uncertain[lang]);
   return { step, text: [...parts, c.bye].join("\n\n"), cutoff };
 }

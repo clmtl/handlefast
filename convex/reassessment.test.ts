@@ -199,3 +199,24 @@ test.each([
     vi.unstubAllGlobals();
   }
 });
+
+import { instructionsAfterOffer, sealedPackage, purchaseQuestion } from "./lib/deskReplies";
+test("reviewed return offers require a matching order and direct request", () => {
+  const prev = "Rückgabe für #1011. Gürtel behalten mit 20 %.";
+  expect(
+    instructionsAfterOffer(
+      "Bitte senden Sie mir alle Unterlagen für die Rücksendung zu.",
+      prev,
+      "#1011",
+    ),
+  ).toBe(true);
+  expect(instructionsAfterOffer("Bitte senden Sie mir die Rücksendeadresse", prev, "#101")).toBe(
+    false,
+  );
+  expect(instructionsAfterOffer("Ich akzeptiere 20 %. Rücksendung?", prev, "#1011")).toBe(false);
+  expect(sealedPackage("Ich habe die Packung nicht geöffnet.", "Verpackung beschädigt?")).toBe(
+    true,
+  );
+  expect(sealedPackage("Ich habe die Packung nicht geöffnet.", "Guten Tag")).toBe(false);
+  expect(purchaseQuestion("Is your store currently open to new purchases?")?.language).toBe("en");
+});

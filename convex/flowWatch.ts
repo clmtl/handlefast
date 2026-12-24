@@ -1033,3 +1033,30 @@ export const privateProof = internalMutation({
     return true;
   },
 });
+
+// Refresh existing watches after a routing change. No enrollment, lease takeover or reminder reset.
+export const refreshReviews = internalMutation({
+  args: { ids: v.array(v.id("flowWatches")) },
+  returns: v.number(),
+  handler: async (ctx, { ids }) => {
+    if (ids.length > 30) return 0;
+    let n = 0;
+    for (const id of new Set(ids)) {
+      const w = await ctx.db.get(id);
+      if (
+        !w?.nextCheck ||
+        w.reserved ||
+        w.lease ||
+        !w.paused ||
+        w.failures ||
+        w.uncertain ||
+        w.evidence === "reserved" ||
+        w.followup === "reserved"
+      )
+        continue;
+      await ctx.db.patch(id, { nextCheck: Date.now() + n++ * 11000 });
+    }
+    await ctx.scheduler.runAfter(500, internal.flowWatch.scan, {});
+    return n;
+  },
+});
