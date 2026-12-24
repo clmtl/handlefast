@@ -583,6 +583,7 @@ export const watchQuestion = internalAction({
       lease,
       state,
       hash: read?.hash,
+      signal: read?.signal,
       stage: live?.data.stage,
     });
     if (state === "answered" && read && !read.draft && live && checkCard) {

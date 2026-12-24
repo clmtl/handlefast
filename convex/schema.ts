@@ -186,6 +186,10 @@ export default defineSchema({
     at: v.number(),
   }).index("by_ticket", ["ticket"]),
   flowWatches: defineTable({
+    supplierExcerpt: v.optional(v.string()),
+    supplierHuman: v.optional(v.boolean()),
+    usefulAt: v.optional(v.number()),
+    decision: v.optional(v.string()),
     lastReview: v.optional(v.number()),
     evidence: v.optional(v.string()),
     evidenceAt: v.optional(v.number()),

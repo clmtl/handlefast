@@ -250,9 +250,17 @@ export const checked = internalMutation({
     ),
     stage: v.optional(v.string()),
     hash: v.optional(v.string()),
+    signal: v.optional(
+      v.object({
+        excerpt: v.string(),
+        human: v.boolean(),
+        at: v.optional(v.number()),
+        decision: v.optional(v.string()),
+      }),
+    ),
   },
   returns: v.boolean(),
-  handler: async (ctx, { id, lease, state, stage, hash }) => {
+  handler: async (ctx, { id, lease, state, stage, hash, signal }) => {
     const w = await ctx.db.get(id),
       now = Date.now();
     if (!w || w.lease !== lease || w.reserved || !w.nextCheck || w.nextCheck < now) return false;
@@ -290,10 +298,19 @@ export const checked = internalMutation({
       claims.some((x) => x.ticketId === w.ticket || !!x.nextCheck);
     const closed = state === "closed",
       event = closed || state === "answered" || stage !== w.stage;
-    const expired = now - w.started >= 72 * hour;
+    const usefulAt = Math.max(
+      w.started,
+      w.usefulAt ?? 0,
+      w.followup === "sent" ? (w.followupAt ?? 0) : 0,
+      w.evidence === "sent" ? (w.evidenceAt ?? 0) : 0,
+      signal?.at && signal.at <= now ? signal.at : 0,
+    );
+    const expired = now - usefulAt >= 72 * hour;
+    const decision = closed ? undefined : signal?.decision;
+    const escalated = expired ? w.escalated : undefined;
     const escalation =
       expired &&
-      !w.escalated &&
+      !escalated &&
       !closed &&
       !s.o.cancelled &&
       s.o.financialStatus === "PAID" &&
@@ -315,7 +332,7 @@ export const checked = internalMutation({
     const due = dueTime({ ...w, paused });
     const reserve = !!(due && now >= due && state === "pending" && hash && stage !== "Cancel");
     const note =
-      !closed && (escalation || w.escalated)
+      !closed && (escalation || escalated)
         ? "72 h écoulées. Vérifier la réponse et la prochaine action."
         : closed
           ? "Dossier Flowpallet clôturé ou remplacé."
@@ -337,7 +354,11 @@ export const checked = internalMutation({
         closed ||
         (!paused && now - w.started >= 24 * hour && !w.lastEvent));
     await ctx.db.patch(id, {
-      escalated: escalation ? now : w.escalated,
+      escalated: escalation ? now : escalated,
+      usefulAt,
+      decision,
+      supplierExcerpt: signal?.excerpt,
+      supplierHuman: signal?.human,
       lease: reserve ? lease : undefined,
       reserved: reserve ? now : undefined,
       checked: now,
@@ -372,7 +393,7 @@ export const checked = internalMutation({
       s.policy.enabled &&
       s.policy.revision === w.revision &&
       !requiresSavApproval() &&
-      now - w.started < 72 * hour
+      !expired
     ) {
       if (
         (!w.evidence || w.evidence === "sent") &&
@@ -392,11 +413,65 @@ export const checked = internalMutation({
           ticket: w.ticket,
         });
     }
+    // Undo only the automatic Flowpallet flag. Never archive new customer input or a manual handover.
+    if (
+      !closed &&
+      !takeover &&
+      !managed &&
+      !expired &&
+      !decision &&
+      !w.uncertain &&
+      stage !== "Cancel" &&
+      r?.ticketVisible &&
+      r.shopId === s.o.shopId &&
+      h?.status === "open" &&
+      h.requiresTeamAction &&
+      !h.updatedBy &&
+      !h.draftUpdatedBy &&
+      h.reason === "sensitive_request" &&
+      !["refund", "cancellation"].includes(r.classification?.category ?? "")
+    ) {
+      const sent = await ctx.db
+        .query("automaticReplies")
+        .withIndex("by_receiptId", (q) => q.eq("receiptId", r._id))
+        .order("desc")
+        .first();
+      const m = sent?.conversationId && (await ctx.db.get(sent.conversationId));
+      if (
+        sent?.status === "sent" &&
+        sent.sendProvider === "gmail" &&
+        sent.providerId &&
+        sent.sentAt &&
+        sent.sentAt > r.receivedAt &&
+        sent.ticketStatusAfterReply === "waiting_customer" &&
+        m?.ticketReceiptId === r._id &&
+        sent.shopId === r.shopId &&
+        w.lastEvent &&
+        h.updatedAt <= w.lastEvent + 5000
+      ) {
+        await ctx.db.patch(r._id, {
+          humanReview: {
+            ...h,
+            status: "waiting_customer",
+            requiresTeamAction: undefined,
+            updatedAt: now,
+          },
+        });
+        await recordTicketActivity(
+          ctx,
+          r,
+          "status_changed",
+          systemActor,
+          "Réponse Gmail vérifiée. Suivi en attente du fournisseur.",
+        );
+      }
+    }
     if (escalation && r) await recordTicketActivity(ctx, r, "status_changed", systemActor, note);
     if (notify && r) {
       const summary = event ? note : "Aucune réponse définitive du fournisseur après 24 h.";
       await recordTicketActivity(ctx, r, "status_changed", systemActor, summary);
-      if (h?.status === "waiting_customer") await flagInquiry(ctx, r, summary);
+      if (h?.status === "waiting_customer" && (closed || stage === "Cancel" || decision))
+        await flagInquiry(ctx, r, decision ?? summary);
       if (event && r.classification?.category === "delivery_issue")
         await ctx.scheduler.runAfter(0, internal.reassessment.evaluate, {
           id: r._id,
@@ -784,6 +859,8 @@ export const desk = query({
       ticket: v.string(),
       receipt: v.optional(v.id("emailReceipts")),
       group: v.string(),
+      excerpt: v.optional(v.string()),
+      human: v.optional(v.boolean()),
       reason: v.string(),
       next: v.string(),
       at: v.optional(v.number()),
@@ -839,6 +916,7 @@ export const desk = query({
         const missingContact = !o.email && !receipt && !!w.nextCheck;
         const photoReview = w.evidence === "private";
         const stopped =
+          !!w.decision ||
           missingContact ||
           photoReview ||
           w.uncertain ||
@@ -883,17 +961,39 @@ export const desk = query({
           ticket: w.ticket,
           receipt: receipt?._id ?? related?._id,
           group,
-          reason,
+          reason:
+            w.decision ??
+            (w.escalated &&
+            !resolved &&
+            !missingContact &&
+            !cancelled &&
+            !photoReview &&
+            !w.uncertain &&
+            !w.failures
+              ? "72 h sans échange utile."
+              : reason),
+          excerpt: w.supplierExcerpt,
+          human: w.supplierHuman,
           checked: w.checked,
           next:
             group === "Traité"
               ? "Aucune action"
               : group === "Décision requise"
-                ? missingContact
-                  ? "Vérifier le contact"
-                  : photoReview
-                    ? "Examiner les pièces"
-                    : "Vérification équipe"
+                ? w.uncertain
+                  ? "Vérifier la réception avant tout renvoi"
+                  : cancelled
+                    ? "Vérifier le débit et demander le motif d’annulation"
+                    : w.decision
+                      ? "Contrôler la demande dans le fil"
+                      : w.failures
+                        ? "Vérifier la connexion fournisseur"
+                        : missingContact
+                          ? "Chercher un fil vérifié, sans SMS"
+                          : photoReview
+                            ? "Examiner les pièces"
+                            : w.escalated
+                              ? "Vérifier la dernière réponse et décider de la relance"
+                              : "Vérifier la clôture fournisseur"
                 : at
                   ? "Relance si nécessaire"
                   : "Contrôle du fil",

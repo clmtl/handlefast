@@ -42,7 +42,7 @@ export type InboxView = keyof typeof ticketTabs | keyof typeof otherTabs;
 
 const emptyState: Record<InboxView, string> = {
   open: "Aucun ticket à traiter",
-  waiting_customer: "Aucun ticket en attente du client",
+  waiting_customer: "Aucun ticket en attente",
   resolved: "Aucun ticket traité",
   all: "Aucun ticket dans cette vue",
   review: "Aucun email à vérifier",
