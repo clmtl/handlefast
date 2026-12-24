@@ -11,7 +11,7 @@ export function purchaseQuestion(body: string) {
     .replace(/\s+/g, " ")
     .replace(/^(?:hello|hi|bonjour|hola|hallo|guten tag)[,! ]+/, "");
   const choices = {
-    en: /^can i (?:place an order|order) (?:through|on|via) your (?:website|site)(?: today)?\s*\?$/,
+    en: /^(?:is your store (?:currently )?open (?:to|for) new (?:purchases|orders)|can i (?:place an order|order) (?:through|on|via) your (?:website|site)(?: today)?)\s*\?$/,
     fr: /^(?:puis-je|est-ce que je peux) (?:passer (?:une )?commande|commander) sur votre site(?: aujourd.hui)?\s*\?$/,
     es: /^¿?puedo (?:hacer un pedido|comprar) en (?:su|vuestra) (?:página )?web(?: hoy)?\s*\?$/,
     de: /^kann ich (?:heute )?(?:auf|über) (?:ihrer?|eurer?) (?:webseite|website) bestellen\s*\?$/,

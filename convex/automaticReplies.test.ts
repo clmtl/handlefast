@@ -5350,3 +5350,22 @@ test("only one server reservation for an order hold, including an uncertain resp
   await f.t.mutation(internal.flowWatch.finishDraft, { run: first.run, submitted: false });
   expect(await f.t.mutation(reserve, spec)).toBeNull();
 });
+test("generation retries stop before a third retry and never count as a send", async () => {
+  const f = await fixture(),
+    r = await requireRow(f);
+  for (let i = 0; i < 3; i++) {
+    const c = await f.t.mutation(internal.automaticReplies.claimPreparation, { id: r._id });
+    if (!c) throw Error("missing lease");
+    await f.t.mutation(internal.automaticReplies.preparationFailed, { id: r._id, token: c.token });
+    expect(await requireRow(f)).toMatchObject({
+      attempts: 0,
+      status: i === 2 ? "failed" : "queued",
+    });
+    if (i < 2) {
+      expect(
+        await f.t.mutation(internal.automaticReplies.claimPreparation, { id: r._id }),
+      ).toBeNull();
+      await f.t.run((ctx) => ctx.db.patch(r._id, { nextAttemptAt: Date.now() - 1 }));
+    }
+  }
+});

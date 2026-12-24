@@ -140,6 +140,7 @@ export const automaticReplyFields = {
   expiresAt: v.number(),
   nextAttemptAt: v.number(),
   attempts: v.number(),
+  generationRetries: v.optional(v.number()),
   approvedBy: v.optional(v.id("profiles")),
   generatedDraft: v.optional(v.boolean()),
   ticketStatusAfterReply: v.optional(storedReviewStatus),
