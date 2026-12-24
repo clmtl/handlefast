@@ -677,11 +677,12 @@ const followArgs = { id: v.id("flowWatches"), proof: v.boolean() };
 export const followContext = internalMutation({
   args: {
     ...followArgs,
+    link: v.optional(v.boolean()),
     compact: v.optional(v.boolean()),
     expected: v.optional(v.string()),
     photos: v.optional(v.array(v.object({ hash: v.string(), storageId: v.id("_storage") }))),
   },
-  handler: async (ctx, { id, proof, expected, photos, compact }) => {
+  handler: async (ctx, { id, proof, expected, photos, compact, link }) => {
     const w = await ctx.db.get(id);
     if (
       !w?.nextCheck ||
@@ -691,7 +692,13 @@ export const followContext = internalMutation({
       w.failures ||
       w.followup === "reserved" ||
       w.evidence === "reserved" ||
-      (compact ? !proof || w.evidence !== "sent" : proof ? w.evidence : w.followup) ||
+      (link
+        ? proof || w.followup !== "sent" || !w.supplierHuman
+        : compact
+          ? !proof || w.evidence !== "sent"
+          : proof
+            ? w.evidence && w.evidence !== "private"
+            : w.followup) ||
       requiresSavApproval()
     )
       return null;
@@ -735,7 +742,8 @@ export const followContext = internalMutation({
         r.shopId !== w.input.shopId ||
         r.organizationId !== s.o.organizationId ||
         m.shopId !== r.shopId ||
-        r.humanReview?.status !== "open" ||
+        !r.humanReview ||
+        !["open", "waiting_customer"].includes(r.humanReview.status) ||
         r.humanReview.updatedBy ||
         r.humanReview.editedDraft !== undefined ||
         r.humanReview.job ||
@@ -835,6 +843,7 @@ export const followDone = internalMutation({
     await ctx.db.patch(id, {
       ...(proof ? { evidence: state } : { followup: state }),
       uncertain: !ok,
+      ...(ok ? { usefulAt: Date.now(), escalated: undefined } : {}),
       note,
       nextCheck: Date.now() + 120000,
     });
