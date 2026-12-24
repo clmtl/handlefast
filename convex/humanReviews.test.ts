@@ -978,7 +978,7 @@ test("ticket activity distinguishes separate human accounts from AI and protects
     {
       action: "status_changed",
       actor: { type: "human", name: "Clément" },
-      detail: "En attente du client",
+      detail: "En attente",
     },
     { action: "draft_generated", actor: { type: "ai" } },
   ]);

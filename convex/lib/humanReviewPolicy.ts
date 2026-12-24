@@ -8,7 +8,7 @@ export const REVIEW_VERSION = 8;
 export const REVIEW_TIMEOUT = 120_000;
 export const reviewStatuses = {
   open: "À traiter",
-  waiting_customer: "En attente du client",
+  waiting_customer: "En attente",
   resolved: "Traité",
 } as const;
 export const reviewStatus = v.union(

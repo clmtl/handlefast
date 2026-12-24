@@ -1071,3 +1071,32 @@ test("narrow purchase and acknowledgement rules reject mixed requests", () => {
   expect(acknowledgeOnly("Gracias por la actualización. Seguiré a la espera.")).toBe(true);
   expect(acknowledgeOnly("Merci, mais je veux un remboursement.")).toBe(false);
 });
+
+import { watchSignal } from "./lib/flowReader";
+test("ignores robot acknowledgements for the activity deadline and removes links", () => {
+  const row = {
+    refundId: "11",
+    replyTime: "2026-01-02 12:00:00",
+    replyRole: 1,
+    textContent: "Question",
+  };
+  const agent = {
+    ...row,
+    replyRole: 2,
+    replyTime: "2026-01-03 12:00:00",
+    textContent: "Shipped today.",
+  };
+  const bot = {
+    ...row,
+    replyRole: 4,
+    replyTime: "2026-01-04 12:00:00",
+    textContent: "See https://example.org/test",
+  };
+  expect(watchSignal([row, agent, bot], "11", questionHash("Question"))).toMatchObject({
+    at: Date.UTC(2026, 0, 3, 4),
+    human: false,
+    excerpt: "See […]",
+  });
+  expect(watchSignal([row, bot], "11", questionHash("Question"))?.at).toBeUndefined();
+  expect(watchSignal([row, agent], "11", questionHash("Other"))).toBeUndefined();
+});
