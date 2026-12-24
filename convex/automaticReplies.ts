@@ -1178,7 +1178,8 @@ export const claimPreparation = internalMutation({
   ),
   handler: async (ctx, { id }) => {
     const row = await ctx.db.get(id);
-    if (row?.status !== "queued") return null;
+    if (row?.status !== "queued" || (row.generationRetries && row.nextAttemptAt > Date.now()))
+      return null;
     const receipt = await ctx.db.get(row.receiptId);
     if (!receipt) return null;
     const info = await inspect(ctx, receipt, row.revision);
@@ -1661,12 +1662,35 @@ export const prepared = internalMutation({
   },
 });
 
+async function retryGeneration(ctx: MutationCtx, row: Doc<"automaticReplies">) {
+  const retries = row.generationRetries ?? 0,
+    delay = retries === 0 ? 60000 : 300000;
+  if (
+    retries >= 2 ||
+    row.attempts ||
+    row.acceptanceUncertain ||
+    row.providerId ||
+    row.sentAt ||
+    row.payload ||
+    row.expiresAt <= Date.now() + delay + 30000
+  )
+    return false;
+  await ctx.db.patch(row._id, {
+    status: "queued",
+    token: undefined,
+    generationRetries: retries + 1,
+    nextAttemptAt: Date.now() + delay,
+  });
+  await ctx.scheduler.runAfter(delay, internal.automaticReplyProcessing.prepare, { id: row._id });
+  return true;
+}
 export const preparationFailed = internalMutation({
   args: { id: v.id("automaticReplies"), token: v.string() },
   returns: v.null(),
   handler: async (ctx, { id, token }) => {
     const row = await ctx.db.get(id);
     if (row?.status === "generating" && row.token === token) {
+      if (await retryGeneration(ctx, row)) return null;
       await ctx.db.patch(id, {
         status: "failed",
         reason: "generation_unavailable",
@@ -2126,6 +2150,7 @@ export const recover = internalMutation({
         )
         .take(10);
       for (const row of rows) {
+        if (status === "generating" && (await retryGeneration(ctx, row))) continue;
         if (row.expiresAt <= Date.now() || status === "generating") {
           await stop(ctx, row, "processing_interrupted");
           continue;
@@ -3215,6 +3240,27 @@ async function reviewSource(
     previous.some((x) => x.attempts) &&
     !prior &&
     !(
+      r.classification?.category === "presales" &&
+      parent.text &&
+      purchaseQuestion(parent.text) &&
+      trustedBuyer(
+        parent.headers.find((x) => x.name === "authentication-results")?.value.trim() ?? "",
+        parent.from.address.toLowerCase(),
+      ) &&
+      previous.filter((x) => x.attempts).length === 1 &&
+      previous.some(
+        (x) =>
+          x.status === "failed" &&
+          x.reason === "provider_rejected" &&
+          x.acceptanceUncertain === false &&
+          x.attempts === 1 &&
+          x.sendProvider === "gmail" &&
+          x.reassessment?.reviewed &&
+          x.payload?.to[0] === parent.from.address.toLowerCase() &&
+          x.payload.from === g.mailbox,
+      )
+    ) &&
+    !(
       previous.length === 1 &&
       previous[0].reason === "provider_rejected" &&
       previous[0].attempts === 1 &&
@@ -3858,7 +3904,7 @@ export const simpleDesk = internalMutation({
     if (
       r.classification.category !== "presales" ||
       recent.some((x) => x.sentAt) ||
-      !/^(?:order inquiry|order|commande|pedido|bestellung|question|consulta|anfrage)$/i.test(
+      !/^(?:order inquiry|purchase inquiry|order|commande|pedido|bestellung|question|consulta|anfrage)$/i.test(
         m.subject.trim(),
       )
     )

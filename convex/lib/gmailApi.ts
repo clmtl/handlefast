@@ -205,6 +205,7 @@ export async function currentThread(access: string, target: Target, payload: Ema
     const params = new URLSearchParams({
       q: `rfc822msgid:${parent.slice(1, -1)}`,
       maxResults: "2",
+      includeSpamTrash: "true",
     });
     const found = await gmailGet<{ messages?: { threadId: string }[] }>(
       access,
