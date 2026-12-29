@@ -155,6 +155,7 @@ type BoundCase = {
     anchor: string,
     reminders: number,
     expected?: string,
+    caseActions?: boolean,
   ) => Promise<{
     hash: string;
     pending: boolean;
@@ -595,12 +596,12 @@ export async function readFlow(
         if (activeId !== ticket || !caseData.value) return null;
         return supplierAnswer(await request(`refund/${ticket}/reply/list`), ticket, anchor);
       },
-      watched: async (ticket, anchor, reminders, expected) => {
+      watched: async (ticket, anchor, reminders, expected, caseActions) => {
         if (activeId !== ticket || !caseData.value) throw Error("TicketChanged");
         const read = async () => {
           const raw = await request(`refund/${ticket}/reply/list`);
           return {
-            ...watchState(raw, ticket, anchor, reminders),
+            ...watchState(raw, ticket, anchor, reminders, caseActions),
             signal: watchSignal(raw, ticket, anchor),
           };
         };
@@ -1263,7 +1264,22 @@ export function supplierAnswer(raw: unknown, ticket: string, anchor: string) {
     ),
   };
 }
-export function watchState(raw: unknown, ticket: string, anchor: string, reminders: number) {
+// Only complete automated tracking acknowledgements. A request, decision or
+// additional sentence must interrupt the reminder sequence for review.
+const trackingAcknowledgements = [
+  /^Order #[\w-]+ was last recorded in transit on \d{1,2} [a-z]+\. The after-sales team will check the delivery estimate and available collection options; no order changes have been requested\.$/i,
+  /^Tracking shows a delivery exception on [a-z]+ \d{1,2}\. The after-sales team will follow up on the next attempt and the official contact-verification method; no details have been changed\.$/i,
+  /^Tracking [\w-]+ shows the parcel returning to sender as of [a-z]+ \d{1,2}, but gives no location or record of arrival back at the warehouse\. The after-sales team will follow up on the return and available delivery options; no new request has been submitted\.$/i,
+  /^The last recorded tracking number is [\w-]+ with [\w-]+; its last known status was a delivery exception on [a-z]+ \d{1,2}\. The after-sales team will follow up on the reported new number and delivery status\.$/i,
+  /^The latest carrier update shows your parcel in transit on [a-z]+ \d{1,2} at \d\d:\d\d UTC; no local delivery update is shown\. Tracking updates can vary, and the after-sales team will follow up on this case\.$/i,
+];
+export function watchState(
+  raw: unknown,
+  ticket: string,
+  anchor: string,
+  reminders: number,
+  caseActions = false,
+) {
   const rows = watchReplies.parse(raw).sort((a, b) => a.replyTime.localeCompare(b.replyTime));
   if (rows.some((r) => r.refundId !== ticket)) throw Error("WrongTicket");
   const matches = rows.filter((r) => questionHash(r.textContent ?? "") === anchor);
@@ -1293,6 +1309,13 @@ export function watchState(raw: unknown, ticket: string, anchor: string, reminde
       m.replyTime === first.replyTime
     )
       return { hash, pending: false };
+    if (
+      caseActions &&
+      m.replyRole === 4 &&
+      m.replyUserId !== first.replyUserId &&
+      trackingAcknowledgements.some((pattern) => pattern.test(body))
+    )
+      continue;
     if (m.replyRole === first.replyRole && m.replyUserId === first.replyUserId) {
       if (own >= reminders || (body !== followups[own] && !(own === 1 && body === legacyReminder)))
         return { hash, pending: false };

@@ -221,6 +221,14 @@ export const scan = internalMutation({
         anchor: w.anchor,
         reminders: w.reminders,
         previous: w.observed,
+        caseActions: Boolean(
+          (
+            await ctx.db
+              .query("shopSettings")
+              .withIndex("by_shopId", (q) => q.eq("shopId", w.input.shopId))
+              .unique()
+          )?.caseActionsAt,
+        ),
         refresh: !w.failures && !!w.receiptId && (!w.lastReview || now - w.lastReview > 1800000),
         checkCard:
           !w.followup &&
@@ -338,7 +346,16 @@ export const checked = internalMutation({
       s.o.financialStatus === "PAID" &&
       !Number(s.o.refunded) &&
       !h?.draftUpdatedBy;
+    const shipments =
+      s.cases && stage === "Shipped" && !w.claim && state === "pending"
+        ? await ctx.db
+            .query("orderShipments")
+            .withIndex("by_orderId", (q) => q.eq("orderId", s.o._id))
+            .take(20)
+        : [];
     const paused =
+      shipments.length === 20 ||
+      shipments.some((p) => p.active && p.status === "Delivered") ||
       (w.paused && !resume) ||
       w.uncertain === true ||
       stage === "Cancel" ||
