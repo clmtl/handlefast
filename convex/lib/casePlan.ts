@@ -34,6 +34,7 @@ export type Facts = {
   event: number;
   detail?: string;
   progress?: boolean;
+  survey?: boolean;
   at: number;
   url: string;
   late: boolean;
@@ -43,7 +44,27 @@ export type Facts = {
 };
 type Language = Exclude<Reading["language"], "other">;
 const say = (fr: string, es: string, de: string, en: string) => ({ fr, es, de, en });
+// A quotation is context only. Never copy it into the prompt, establish an
+// identity from it, or let its contents override a classification.
+export function quotedSurvey(text: string, order: string) {
+  const quote = text.match(/\n\s*>[ \t]*([^\r\n]{1,250})/)?.[1];
+  if (
+    !quote ||
+    !/avis sur (?:votre|ta) commande|opinión sobre (?:tu|su) pedido|bewertung (?:ihrer|deiner) bestellung|review (?:of )?your (?:recent )?order/iu.test(
+      quote,
+    )
+  )
+    return false;
+  const refs = Array.from(quote.matchAll(/#([\w-]+)/g), (m) => m[1].toUpperCase());
+  return refs.length === 1 && refs[0] === order.replace(/^#/, "").toUpperCase();
+}
 const phrases = {
+  backToSort: say(
+    "Le transporteur signale un retour du colis en centre de tri",
+    "El transportista indica que el paquete ha vuelto al centro de clasificación",
+    "Laut Zusteller ist die Sendung zurück im Sortierzentrum",
+    "The carrier reports that the parcel has returned to the sorting centre",
+  ),
   returning: say(
     "Le suivi indique un retour à l’expéditeur en cours",
     "El seguimiento indica que el paquete está de vuelta al remitente",
@@ -309,7 +330,10 @@ export function planCase(f: Facts, a: Reading) {
       dateStyle: "long",
     }).format(f.event);
     const detail = exception
-      ? f.detail === "returning" || f.detail === "relabel" || f.detail === "contact"
+      ? f.detail === "returning" ||
+        f.detail === "relabel" ||
+        f.detail === "contact" ||
+        f.detail === "backToSort"
         ? f.detail
         : "exception"
       : label
