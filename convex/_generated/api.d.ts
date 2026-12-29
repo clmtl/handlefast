@@ -114,6 +114,7 @@ import type * as lib_parcelCopy from "../lib/parcelCopy.js";
 import type * as lib_parcelDesk from "../lib/parcelDesk.js";
 import type * as lib_parcelPolicy from "../lib/parcelPolicy.js";
 import type * as lib_parcelTracking from "../lib/parcelTracking.js";
+import type * as lib_pendingCase from "../lib/pendingCase.js";
 import type * as lib_phoneChange from "../lib/phoneChange.js";
 import type * as lib_productCatalog from "../lib/productCatalog.js";
 import type * as lib_productCopy from "../lib/productCopy.js";
@@ -306,6 +307,7 @@ declare const fullApi: ApiFromModules<{
   "lib/parcelDesk": typeof lib_parcelDesk;
   "lib/parcelPolicy": typeof lib_parcelPolicy;
   "lib/parcelTracking": typeof lib_parcelTracking;
+  "lib/pendingCase": typeof lib_pendingCase;
   "lib/phoneChange": typeof lib_phoneChange;
   "lib/productCatalog": typeof lib_productCatalog;
   "lib/productCopy": typeof lib_productCopy;
