@@ -1,0 +1,103 @@
+import { expect, test } from "vitest";
+import { planCase, type Facts, type Reading } from "./lib/casePlan";
+const base: Facts = {
+  language: "fr",
+  category: "delivery_issue",
+  body: "Mon colis est en retard",
+  files: 0,
+  verified: true,
+  status: "InTransit",
+  event: 1,
+  at: 2,
+  url: "https://shop.example/track/ONLY-THIS-ORDER",
+  late: false,
+  investigation: false,
+  outstanding: false,
+  prior: [],
+};
+const initial: Reading = {
+  language: "fr",
+  topic: "tracking",
+  confidence: 0.98,
+  risk: false,
+  seeksRefund: false,
+  redundant: false,
+  brokenLink: false,
+  image: "none",
+};
+const plan = (f: Partial<Facts> = {}, a: Partial<Reading> = {}) =>
+  planCase({ ...base, ...f }, { ...initial, ...a });
+test("follow up on an active enquiry without reusing a broken link or promising a refund", () => {
+  const x = plan(
+    { investigation: true, prior: ["Votre colis a été expédié."], status: "Exception" },
+    { brokenLink: true, seeksRefund: true },
+  );
+  expect(x.state).toBe("ready");
+  if (x.state === "ready") {
+    expect(x.text).toContain("incident");
+    expect(x.text).not.toContain("https:");
+    expect(x.note).toContain("opération financière");
+    expect(
+      plan(
+        { prior: [x.text], status: "Exception", investigation: true },
+        { brokenLink: true, seeksRefund: true },
+      ).state,
+    ).toBe("review");
+  }
+});
+test("address corrections never imply that the address was changed", () => {
+  for (const status of ["InTransit", "InfoReceived"]) {
+    const x = plan({ category: "order_change", status }, { topic: "address" });
+    expect(x.state === "ready" && x.text).toContain(
+      status === "InfoReceived" ? "Aucun changement" : "Aucune redirection",
+    );
+  }
+});
+test("unverified withdrawal acknowledges only the request and asks for verification", () => {
+  const x = plan(
+    { body: "Ma rétractation", category: "return_exchange", verified: false },
+    { topic: "withdrawal", seeksRefund: true },
+  );
+  expect(x.state === "ready" && x.text).toContain("rétractation");
+  expect(x.state === "ready" && x.text).not.toContain("ONLY-THIS-ORDER");
+  expect(x.state === "ready" && x.note).toContain("date initiale");
+});
+test("never disclose order information to a mismatched contact, including with attachments", () => {
+  const x = plan(
+    { category: "order_confirmation", verified: false, files: 1 },
+    { topic: "confirmation" },
+  );
+  expect(x.state === "ready" && x.text).not.toContain("ONLY-THIS-ORDER");
+  expect(plan({ category: "order_change", verified: false }, { topic: "address" }).state).toBe(
+    "review",
+  );
+});
+test("classification cannot override financial, identity, language or risk controls", () => {
+  for (const a of [
+    { risk: true },
+    { confidence: 0.91 },
+    { redundant: true },
+    { language: "de" as const },
+    { image: "unsafe" as const },
+  ])
+    expect(plan({}, a).state).toBe("review");
+  for (const f of [
+    { body: "Un litige PayPal" },
+    { status: "Delivered" },
+    { body: "demande de rétractation" },
+    { event: 3 },
+    { category: "refund" },
+  ])
+    expect(plan(f).state).toBe("review");
+});
+test("photos can clarify usage and document a defect but cannot authorize a replacement", () => {
+  const f = { category: "product_question", files: 2, verified: false };
+  expect(plan(f, { topic: "usage", image: "buckle" }).state).toBe("ready");
+  expect(plan(f, { topic: "usage", image: "none" }).state).toBe("review");
+  expect(plan(f, { topic: "defect", image: "product" }).state).toBe("review");
+  const x = plan(
+    { ...f, category: "product_issue", status: "Delivered", verified: true },
+    { topic: "defect", image: "product" },
+  );
+  expect(x.state === "ready" && x.note).toContain("stock");
+});
