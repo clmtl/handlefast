@@ -20,3 +20,22 @@ export function reminderAt(start: number, count: number, urgent: boolean, last?:
   if (!hours) return null;
   return Math.max(start + hours * 3600000, last ? last + 18 * 3600000 : 0);
 }
+
+// Process 03 has two reminders. Processes 04 and 05 have one urgent reminder.
+export function caseReminder(
+  w: {
+    started: number;
+    lastReminder?: number;
+    stage: string;
+    verifiedPhone?: boolean;
+    reminders: number;
+    paused: boolean;
+  },
+  now: number,
+) {
+  const hour = 3600000;
+  if (w.paused || now >= w.started + 72 * hour) return null;
+  if (w.verifiedPhone || ["Sourcing", "Processing"].includes(w.stage))
+    return w.reminders || w.lastReminder ? null : w.started + 6 * hour;
+  return reminderAt(w.started, w.reminders, false, w.lastReminder);
+}

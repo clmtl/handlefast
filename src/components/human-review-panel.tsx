@@ -90,6 +90,40 @@ export function HumanReviewPanel({
 
   return (
     <div className="space-y-3">
+      {value.dossier && (
+        <aside className="space-y-2 rounded-xl border bg-card p-4 text-sm">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <strong>{value.dossier.status}</strong>
+            {value.dossier.due && (
+              <span className="text-muted-foreground">
+                Prochain contrôle le {new Date(value.dossier.due).toLocaleString("fr-FR")}
+              </span>
+            )}
+          </div>
+          {value.dossier.reason && <p>{value.dossier.reason}</p>}
+          {value.dossier.links.length > 0 && (
+            <p className="font-medium">Autres fils de la commande</p>
+          )}
+          {value.dossier.links.map((link) => (
+            <a
+              key={link.id}
+              className="block border-t pt-2 hover:underline"
+              href={`/dashboard?view=inbox&ticketShop=${value.dossier?.shop}&email=${link.id}`}
+            >
+              <span className="text-muted-foreground">
+                {new Date(link.at).toLocaleDateString("fr-FR")} ·{" "}
+                {link.state === "resolved"
+                  ? "Classé"
+                  : link.state === "waiting_customer"
+                    ? "Attente client"
+                    : "Ouvert"}
+                {link.files > 0 ? ` · ${link.files} pièce(s) jointe(s)` : ""}
+              </span>
+              <p>{link.topic}</p>
+            </a>
+          ))}
+        </aside>
+      )}
       <ProductKnowledge key={receiptId} receiptId={receiptId} />
       {(!settled || (canManage && sendTarget)) && (
         <section

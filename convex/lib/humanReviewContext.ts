@@ -253,6 +253,7 @@ export async function humanReviewContext(
   // Capture only the chosen order, never broad candidates or private delivery addresses.
   const shop = await ctx.db.get(receipt.shopId);
   const input = {
+    splitActions: !!settings?.caseActionsAt,
     replyLocale,
     customerLocale,
     shopName: shop?.name ?? null,

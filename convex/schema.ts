@@ -502,6 +502,18 @@ export default defineSchema({
     autoReplyRevision: v.optional(v.number()),
     autoReplyActivatedAt: v.optional(v.number()),
     reassessmentSince: v.optional(v.number()),
+    caseActionsAt: v.optional(v.number()),
+    stockNotices: v.optional(
+      v.array(
+        v.object({
+          order: v.id("shopifyOrders"),
+          line: v.string(),
+          sku: v.string(),
+          variant: v.string(),
+          supplierVariant: v.string(),
+        }),
+      ),
+    ),
     parcelsActivatedAt: v.optional(v.number()),
     closuresActivatedAt: v.optional(v.number()),
     identificationActivatedAt: v.optional(v.number()),

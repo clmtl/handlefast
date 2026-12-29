@@ -433,6 +433,11 @@ export async function inspectAgain(
   )
     return stop("sensitive_request");
 
+  if (
+    settings.caseActionsAt &&
+    settings.stockNotices?.some((x) => x.order === cache?.selected?._id)
+  )
+    return stop("specialist");
   if (!cache || cache.mode === "manual" || !trackingUpdateShop(cache.domain) || cache.limited)
     return stop("incomplete_context");
   // A checkout confirmation code is not an order number. Use the sole

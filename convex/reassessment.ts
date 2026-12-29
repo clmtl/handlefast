@@ -7,7 +7,11 @@ import {
   internalMutation,
   internalQuery,
 } from "./_generated/server";
-import { effectiveReplyPolicy, validMessageId } from "./lib/automaticReplyPolicy";
+import {
+  AUTO_REPLY_WINDOW,
+  effectiveReplyPolicy,
+  validMessageId,
+} from "./lib/automaticReplyPolicy";
 import { normalizeOrder, ORDER_FIELDS, ORDER_QUERY, shopifyGraphql } from "./lib/commerceProviders";
 import { corroboratedStatus, type FlowResult } from "./lib/flowLogistics";
 import type { IncidentStep } from "./lib/incidentModel";
@@ -59,6 +63,43 @@ export const enable = internalMutation({
       )
         throw new Error("Disabled");
       if (!s.reassessmentSince) await ctx.db.patch(s._id, { reassessmentSince: now });
+    }
+    return shops.length;
+  },
+});
+export const configureCases = internalMutation({
+  args: {
+    organizationId: v.id("organizations"),
+    shops: v.array(v.id("shops")),
+    enabled: v.boolean(),
+  },
+  returns: v.number(),
+  handler: async (ctx, { organizationId, shops, enabled }) => {
+    if (shops.length !== 9 || new Set(shops).size !== 9) throw Error("Scope");
+    for (const shopId of shops) {
+      const shop = await ctx.db.get(shopId);
+      const settings = await ctx.db
+        .query("shopSettings")
+        .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
+        .unique();
+      const c = await ctx.db
+        .query("shopifyConnections")
+        .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
+        .unique();
+      if (
+        shop?.organizationId !== organizationId ||
+        !settings ||
+        (enabled &&
+          (!settings.reassessmentSince ||
+            !effectiveReplyPolicy(settings).enabled ||
+            requiresSavApproval() ||
+            c?.status !== "active" ||
+            !trackingUpdateShop(c.domain)))
+      )
+        throw Error("Disabled");
+      await ctx.db.patch(settings._id, {
+        caseActionsAt: enabled ? (settings.caseActionsAt ?? Date.now()) : undefined,
+      });
     }
     return shops.length;
   },
@@ -776,6 +817,40 @@ export const sweep = internalMutation({
         });
       }
       if (
+        !r.caseChecked &&
+        r.humanReview?.status === "open" &&
+        !r.humanReview.job &&
+        !r.humanReview.updatedBy &&
+        !r.humanReview.draftUpdatedBy &&
+        r.autoReplyEligibility?.eligible &&
+        r.receivedAt <= now - 20 * minute &&
+        (r.reassessment || r.closure?.state === "review")
+      ) {
+        const cfg = await ctx.db
+          .query("shopSettings")
+          .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
+          .unique();
+        if (
+          cfg?.caseActionsAt &&
+          r.receivedAt >= cfg.caseActionsAt &&
+          effectiveReplyPolicy(cfg).enabled
+        ) {
+          if (!r.closure) {
+            await ctx.db.patch(r._id, { caseChecked: now });
+            await ctx.scheduler.runAfter(0, internal.reassessment.processCase, {
+              id: r._id,
+              automatic: true,
+            });
+          } else if (r.closure.state === "review" && now - r.receivedAt > AUTO_REPLY_WINDOW) {
+            await ctx.db.patch(r._id, { caseChecked: now });
+            await ctx.scheduler.runAfter(0, internal.closures.retryVerified, {
+              receiptId: r._id,
+              preview: false,
+            });
+          }
+        }
+      }
+      if (
         r.humanReview?.status !== "open" ||
         r.humanReview.job ||
         !r.autoReplyEligibility?.eligible ||
@@ -906,5 +981,181 @@ export const postalReview = internalMutation({
         : "Recherche par nom et code postal non concluante parmi les commandes récentes. Vérifier dans Shopify.";
     await recordTicketActivity(ctx, r, "status_changed", systemActor, note);
     return true;
+  },
+});
+
+import { inspectCase } from "./lib/caseReply";
+const caseArg = { id: v.id("emailReceipts") };
+export const caseSource = internalQuery({
+  args: caseArg,
+  returns: v.union(
+    v.null(),
+    v.object({
+      key: v.string(),
+      kind: v.string(),
+      auto: v.boolean(),
+      domain: v.string(),
+      shopId: v.id("shops"),
+      gid: v.string(),
+      name: v.string(),
+      itemId: v.string(),
+      generation: v.string(),
+      connectionId: v.id("shopifyConnections"),
+      updated: v.number(),
+      number: v.string(),
+      status: v.string(),
+      email: v.string(),
+    }),
+  ),
+  handler: async (ctx, { id }) => {
+    const x = await inspectCase(ctx, id);
+    if (!x?.order || !x.safeOrder || !x.p || !x.kind || !x.order.items.length) return null;
+    const o = x.order;
+    return {
+      key: x.key,
+      kind: x.kind,
+      auto: x.auto,
+      domain: x.domain,
+      shopId: x.shopId,
+      gid: o.gid,
+      name: o.name,
+      itemId: o.items[0].id,
+      generation: o.generation,
+      connectionId: o.connectionId,
+      updated: o.sourceUpdatedAt,
+      number: x.p.number,
+      status: x.p.status ?? "",
+      email: x.email,
+    };
+  },
+});
+const caseResult = v.object({
+  state: v.string(),
+  key: v.optional(v.string()),
+  text: v.optional(v.string()),
+  reply: v.optional(v.id("automaticReplies")),
+});
+export const processCase = internalAction({
+  args: {
+    ...caseArg,
+    automatic: v.optional(v.boolean()),
+    confirm: v.optional(v.string()),
+    instructions: v.optional(v.boolean()),
+  },
+  returns: caseResult,
+  handler: async (
+    ctx,
+    { id, automatic, confirm, instructions },
+  ): Promise<typeof caseResult.type> => {
+    const x = await ctx.runQuery(internal.reassessment.caseSource, { id });
+    if (!x || (automatic && !x.auto)) return { state: "review" };
+    try {
+      const cred = await ctx.runQuery(internal.shopifyConnection.credentials, {
+        connectionId: x.connectionId,
+      });
+      if (
+        !cred ||
+        cred.generation !== x.generation ||
+        cred.shopId !== x.shopId ||
+        cred.domain !== x.domain
+      )
+        return { state: "changed" };
+      const raw = (await shopifyGraphql(cred.domain, await accessToken(ctx, cred), ORDER_QUERY, {
+        id: x.gid,
+      })) as { order: unknown };
+      const o = normalizeOrder(raw.order);
+      if (
+        o.sourceUpdatedAt !== x.updated ||
+        o.name !== x.name ||
+        o.gid !== x.gid ||
+        o.email !== x.email ||
+        o.cancelled ||
+        o.financialStatus !== "PAID" ||
+        Number(o.refunded) ||
+        o.fulfillmentStatus !== "FULFILLED" ||
+        o.tracking.length !== 1 ||
+        o.tracking[0].number !== x.number
+      )
+        return { state: "changed" };
+      const f: FlowResult | null = await ctx.runAction(internal.flowpallet.forOrder, {
+        input: { domain: x.domain, shopId: x.shopId, gid: x.gid, name: x.name },
+      });
+      if (
+        !f ||
+        f.stage !== "Shipped" ||
+        f.ticketUnavailable ||
+        f.trackingUnavailable ||
+        f.parcels.length !== 1 ||
+        f.parcels[0].degraded ||
+        ![f.parcels[0].number, f.parcels[0].localNumber].includes(x.number) ||
+        (automatic && f.ticket) ||
+        ![x.status, x.status === "Delivered" ? "D" : "-"].includes(f.parcels[0].status)
+      )
+        return { state: "supplier_review" };
+      const quote =
+        x.kind === "return"
+          ? await fetchReturnQuote(ctx, {
+              shopId: x.shopId,
+              connectionId: x.connectionId,
+              generation: x.generation,
+              gid: x.gid,
+              itemId: x.itemId,
+            })
+          : undefined;
+      return await ctx.runMutation(internal.automaticReplies.caseResponse, {
+        receiptId: id,
+        automatic,
+        confirm,
+        instructions,
+        verified: x.key,
+        quote,
+      });
+    } catch {
+      return { state: "provider_review" };
+    }
+  },
+});
+
+import { ticket, untouched } from "./lib/caseDesk";
+export const onMovement = internalMutation({
+  args: { orderId: v.id("shopifyOrders") },
+  returns: v.null(),
+  handler: async (ctx, { orderId }) => {
+    const o = await ctx.db.get(orderId);
+    if (!o?.email || o.cancelled || requiresSavApproval()) return null;
+    const settings = await ctx.db
+      .query("shopSettings")
+      .withIndex("by_shopId", (q) => q.eq("shopId", o.shopId))
+      .unique();
+    if (!settings?.caseActionsAt || !effectiveReplyPolicy(settings).enabled) return null;
+    const list = await ctx.db
+      .query("supportConversations")
+      .withIndex("by_shopId_and_customerEmail", (q) =>
+        q.eq("shopId", o.shopId).eq("customerEmail", o.email!),
+      )
+      .take(12);
+    if (list.length === 12) return null;
+    for (const c of list) {
+      if (!c.ticketReceiptId || c.lastMessageAt < settings.caseActionsAt) continue;
+      const t = await ticket(ctx, c.ticketReceiptId);
+      if (
+        !t ||
+        t.order?._id !== orderId ||
+        !untouched(t.r) ||
+        t.r.receivedAt < settings.caseActionsAt ||
+        !t.r.autoReplyEligibility?.eligible ||
+        t.r.receivedAt + AUTO_REPLY_DELAY > Date.now() ||
+        Date.now() - t.r.receivedAt > retryWindow ||
+        t.r.closure ||
+        t.r.reassessment?.reason === "queued"
+      )
+        continue;
+      if (t.r.caseChecked) await ctx.db.patch(t.r._id, { caseChecked: undefined });
+      await ctx.scheduler.runAfter(0, internal.reassessment.evaluate, {
+        id: t.r._id,
+        commit: true,
+      });
+    }
+    return null;
   },
 });

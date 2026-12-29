@@ -10,7 +10,7 @@ import { requiresSavApproval } from "./lib/savGate";
 import { shopifyContactAddress } from "./lib/shopifyContact";
 import { recordTicketActivity, systemActor } from "./lib/ticketActivity";
 
-import { reminderAt } from "./lib/supplierMemory";
+import { caseReminder, reminderAt } from "./lib/supplierMemory";
 const hour = 3600000;
 type Watch = Doc<"flowWatches">;
 export function dueTime(
@@ -43,15 +43,14 @@ async function source(ctx: MutationCtx, i: FlowInput) {
     conn.generation !== o.generation
   )
     return null;
-  const policy = effectiveReplyPolicy(
-    await ctx.db
-      .query("shopSettings")
-      .withIndex("by_shopId", (q) => q.eq("shopId", i.shopId))
-      .unique(),
-  );
+  const settings = await ctx.db
+    .query("shopSettings")
+    .withIndex("by_shopId", (q) => q.eq("shopId", i.shopId))
+    .unique();
   return {
     o,
-    policy,
+    cases: !!settings?.caseActionsAt,
+    policy: effectiveReplyPolicy(settings),
     healthy: !conn.error && !!conn.syncedAt && Date.now() - conn.syncedAt < 3600000,
   };
 }
@@ -305,7 +304,7 @@ export const checked = internalMutation({
       w.evidence === "sent" ? (w.evidenceAt ?? 0) : 0,
       signal?.at && signal.at <= now ? signal.at : 0,
     );
-    const expired = now - usefulAt >= 72 * hour;
+    const expired = now - (s.cases ? w.started : usefulAt) >= 72 * hour;
     const decision = closed ? undefined : signal?.decision;
     const escalated = expired ? w.escalated : undefined;
     const escalation =
@@ -316,8 +315,30 @@ export const checked = internalMutation({
       s.o.financialStatus === "PAID" &&
       !managed &&
       h?.status !== "resolved";
+    // Resume only after two reads agree on a still unanswered ticket.
+    const resume =
+      s.cases &&
+      state === "pending" &&
+      !signal?.human &&
+      !decision &&
+      !w.decision &&
+      !w.escalated &&
+      !w.supplierHuman &&
+      !w.followup &&
+      !w.evidence &&
+      !w.claim &&
+      !w.failures &&
+      !!hash &&
+      w.observed === hash &&
+      !!stage &&
+      stage === w.stage &&
+      !!r &&
+      !r.relatedRequest &&
+      s.o.financialStatus === "PAID" &&
+      !Number(s.o.refunded) &&
+      !h?.draftUpdatedBy;
     const paused =
-      w.paused ||
+      (w.paused && !resume) ||
       w.uncertain === true ||
       stage === "Cancel" ||
       expired ||
@@ -329,7 +350,7 @@ export const checked = internalMutation({
       !s.policy.enabled ||
       s.policy.revision !== w.revision ||
       requiresSavApproval();
-    const due = dueTime({ ...w, paused });
+    const due = s.cases ? caseReminder({ ...w, paused }, now) : dueTime({ ...w, paused });
     const reserve = !!(due && now >= due && state === "pending" && hash && stage !== "Cancel");
     const note =
       !closed && (escalation || escalated)
@@ -364,6 +385,7 @@ export const checked = internalMutation({
       checked: now,
       failures: 0,
       observed: hash,
+      ...(s.cases && stage && stage !== "Cancel" && !closed ? { stage } : {}),
       lastReview:
         state === "answered" &&
         (!w.lastReview || hash !== w.observed || now - w.lastReview > 1800000)
@@ -466,13 +488,22 @@ export const checked = internalMutation({
         );
       }
     }
-    if (escalation && r) await recordTicketActivity(ctx, r, "status_changed", systemActor, note);
+    if (escalation && r) {
+      await recordTicketActivity(ctx, r, "status_changed", systemActor, note);
+      if (s.cases && !takeover && !h?.updatedBy && !h?.draftUpdatedBy && !h?.requiresTeamAction)
+        await flagInquiry(
+          ctx,
+          r,
+          note,
+          "Vérifier le dernier échange Flowpallet. Décider de la suite avant toute autre relance.",
+        );
+    }
     if (notify && r) {
       const summary = event ? note : "Aucune réponse définitive du fournisseur après 24 h.";
       await recordTicketActivity(ctx, r, "status_changed", systemActor, summary);
       if (h?.status === "waiting_customer" && (closed || stage === "Cancel" || decision))
         await flagInquiry(ctx, r, decision ?? summary);
-      if (event && r.classification?.category === "delivery_issue")
+      if (event && (s.cases || r.classification?.category === "delivery_issue"))
         await ctx.scheduler.runAfter(0, internal.reassessment.evaluate, {
           id: r._id,
           commit: true,

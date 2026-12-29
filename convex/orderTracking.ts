@@ -148,6 +148,16 @@ export const apply = internalMutation({
           Date.now() +
           (["Delivered", "Returned"].includes(update.status) ? 365 * 86_400_000 : 6 * 60 * 60_000),
       });
+      if (update.eventAt && (row.eventAt !== update.eventAt || row.status !== update.status)) {
+        const cfg = await ctx.db
+          .query("shopSettings")
+          .withIndex("by_shopId", (q) => q.eq("shopId", row.shopId))
+          .unique();
+        if (cfg?.caseActionsAt)
+          await ctx.scheduler.runAfter(0, internal.reassessment.onMovement, {
+            orderId: row.orderId,
+          });
+      }
       const scenario = trackingScenarioFor(update.status);
       const carrierEventAt = update.events[0]?.time;
       if (scenario && carrierEventAt && row.status !== update.status)
