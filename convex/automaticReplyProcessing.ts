@@ -4,7 +4,7 @@ import { env, internalAction } from "./_generated/server";
 import { planAutomaticReply, planChange, planDeadline } from "./lib/automaticReplyModel";
 import { deliverEmail } from "./lib/emailTransport";
 import { type DeliveryResult, sendGmail } from "./lib/gmailApi";
-import { planProduct, validateProduct } from "./lib/productPlanner";
+import { planProduct, ProductHandoff, validateProduct } from "./lib/productPlanner";
 import { fetchReturnQuote } from "./lib/savReturnOrder";
 
 export const prepare = internalAction({
@@ -73,8 +73,12 @@ export const prepare = internalAction({
         contextKey: input.contextKey,
         plan,
       });
-    } catch {
+    } catch (error) {
+      // The product planner deliberately declines unsupported requests.
+      // Only retry technical errors, never reinterpret a safety refusal.
+      const productHandoff = error instanceof ProductHandoff;
       await ctx.runMutation(internal.automaticReplies.preparationFailed, {
+        productHandoff,
         id,
         token: input.token,
       });

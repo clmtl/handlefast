@@ -10,6 +10,8 @@ import { productCopy } from "./productCopy";
 import { type ProductRef, type ProductStep, safeFact, sensitiveProduct } from "./productPolicy";
 import { copy, savLanguage } from "./savCopy";
 
+export class ProductHandoff extends Error {}
+
 const request = z.object({
   kind: z.enum([
     "dimensions",
@@ -108,7 +110,7 @@ function normalized(t: string) {
 async function resolve(input: Input, r: Request, text: string) {
   const links = productLinks(input.domain, text);
   const count = r.kind === "compare" ? 2 : 1;
-  if (links.size > count) throw Error("Mixed");
+  if (links.size > count) throw new ProductHandoff("Mixed");
   if (!links.size || links.size < count) {
     for (const term of r.search.slice(0, count)) {
       if (
@@ -133,7 +135,7 @@ async function resolve(input: Input, r: Request, text: string) {
   return Promise.all(
     [...links].map(async ([handle, variant]) => {
       const p = await readProduct(input.domain, handle);
-      if (variant && !p.variants.some((v) => v.id === variant)) throw Error("Variant");
+      if (variant && !p.variants.some((v) => v.id === variant)) throw new ProductHandoff("Variant");
       return { p, variant: variant || (p.variants.length === 1 ? p.variants[0].id : "") };
     }),
   );
@@ -177,7 +179,7 @@ export function checkAnswer(
     (/(?:chine|china|cina|chines|chinois|chino)/i.test(a.body) &&
       (r.kind !== "origin" || !china.test(text)))
   )
-    throw Error("Unsafe");
+    throw new ProductHandoff("Unsafe");
   if (a.action === "supplier") {
     if (
       !items.length ||
@@ -189,15 +191,16 @@ export function checkAnswer(
     )
       throw Error("Escalation");
   } else if (!a.body.trim()) throw Error("Empty");
-  if (r.measurement !== "none" && r.kind === "size" && a.action !== "clarify") throw Error("Size");
+  if (r.measurement !== "none" && r.kind === "size" && a.action !== "clarify")
+    throw new ProductHandoff("Size");
   const photos: string[] = [];
   const facts: string[] = [];
   for (const [index, { p, variant, note, blocked }] of items.entries()) {
     const s = a.sources[index];
     if (variant && !s.variant && a.action !== "answer") s.variant = variant;
-    if (variant && s.variant !== variant) throw Error("Conflict");
+    if (variant && s.variant !== variant) throw new ProductHandoff("Conflict");
     const v = p.variants.find((x) => x.id === s.variant);
-    if (s.variant && !v) throw Error("Variant");
+    if (s.variant && !v) throw new ProductHandoff("Variant");
     if (
       s.quotes.length > 6 ||
       s.quotes.some(
@@ -208,13 +211,13 @@ export function checkAnswer(
           !safeFact(q),
       )
     )
-      throw Error("Evidence");
+      throw new ProductHandoff("Evidence");
     if (a.action !== "answer") continue;
     if (r.kind === "photo") {
-      if (!v?.photo) throw Error("NoImage");
+      if (!v?.photo) throw new ProductHandoff("NoImage");
       photos.push(v.photo);
     } else if (r.kind === "stock") {
-      if (!v || (blocked.includes(v.id) && v.available)) throw Error("Stock");
+      if (!v || (blocked.includes(v.id) && v.available)) throw new ProductHandoff("Stock");
       facts.push(
         ...p.variants
           .filter((x) => x.id === v.id || (x.available && !blocked.includes(x.id)))
@@ -224,15 +227,15 @@ export function checkAnswer(
       !s.quotes.length ||
       (r.kind === "size" && (!v || !s.quotes.some((q) => q !== v.title)))
     )
-      throw Error("NoProof");
+      throw new ProductHandoff("NoProof");
     facts.push(...s.quotes, p.title, v?.title ?? "");
   }
   if (a.action === "answer") {
     if (china.test(a.body) && !a.sources.some((s) => s.quotes.some((q) => china.test(q))))
-      throw Error("Origin");
+      throw new ProductHandoff("Origin");
     const numbers = (s: string): string[] => s.replace(/,/g, ".").match(/\d+(?:\.\d+)?/g) ?? [];
     const known = numbers(facts.join(" "));
-    if (numbers(a.body).some((n) => !known.includes(n))) throw Error("UnknownNumber");
+    if (numbers(a.body).some((n) => !known.includes(n))) throw new ProductHandoff("UnknownNumber");
   }
   return photos;
 }
@@ -255,11 +258,13 @@ export function supplierFallback(kind: string, text: string) {
 export async function planProduct(input: Input): Promise<Result> {
   const { ctx, shopId, domain } = input;
   const text = input.prompt.replace(/[\w.+-]+@[\w.-]+\.\w+/g, "[email]");
-  if (sensitiveProduct(text) || text.length > 7000) throw Error("Sensitive");
+  if (sensitiveProduct(text) || text.length > 7000) throw new ProductHandoff("Sensitive");
   const r = await ask(input, classify, { message: text }, request);
   const lang = savLanguage(r.locale);
-  if (!lang || r.kind === "human" || r.confidence < 0.95 || r.confidence > 1)
-    throw Error(!lang ? "Language" : r.kind === "human" ? "Scope" : "Confidence");
+  if (!lang || r.kind === "human" || r.confidence < 0.95 || r.confidence > 1) {
+    if (!lang || r.kind === "human") throw new ProductHandoff(!lang ? "Language" : "Scope");
+    throw Error("Confidence");
+  }
   const products = await resolve(input, r, text);
   const items = await Promise.all(
     products.map(async ({ p, variant }) => {
@@ -297,7 +302,7 @@ export async function planProduct(input: Input): Promise<Result> {
     };
   }
   const data = context();
-  if (JSON.stringify(data).length > 46000) throw Error("Oversized");
+  if (JSON.stringify(data).length > 46000) throw new ProductHandoff("Oversized");
   const m = r.measurement;
   let a: Answer =
     r.kind === "size" && m !== "none" && items.length === 1
@@ -318,8 +323,10 @@ export async function planProduct(input: Input): Promise<Result> {
   }
   if (!a.sources.length && (a.action === "clarify" || a.action === "supplier"))
     a.sources = items.map((x) => ({ variant: x.variant, quotes: [] }));
-  if (a.action === "human" || a.sources.length !== items.length)
-    throw Error(a.action === "human" ? "Handoff" : "MissingSources");
+  if (a.action === "human" || a.sources.length !== items.length) {
+    if (a.action === "human") throw new ProductHandoff("Handoff");
+    throw Error("MissingSources");
+  }
   let repeat = false;
   for (const [i, x] of items.entries()) {
     const variant = a.sources[i].variant;
@@ -343,7 +350,7 @@ export async function planProduct(input: Input): Promise<Result> {
         x.blocked.length > 0 && x.p.variants.some((v) => x.blocked.includes(v.id) && v.available),
     )
   )
-    throw Error("StockConflict");
+    throw new ProductHandoff("StockConflict");
   if (a.action === "answer" && r.kind === "photo") a.body = productCopy(lang, "photo");
   const photos = checkAnswer(r, a, text, items);
   const refs: ProductRef[] = items.map(({ p, variant, noteAt, status }, i) => ({
@@ -372,7 +379,7 @@ export async function planProduct(input: Input): Promise<Result> {
     automaticLinks: { product: refs.length, photo: photos.length },
   };
   const valid = await ask(input, verify, proof, z.object({ approved: z.boolean() }));
-  if (!valid.approved && a.action !== "supplier") throw Error("Review");
+  if (!valid.approved && a.action !== "supplier") throw new ProductHandoff("Review");
   if (!valid.approved) a.question = supplierFallback(r.kind, text);
   const team = a.action === "supplier";
   const c = copy[lang];
