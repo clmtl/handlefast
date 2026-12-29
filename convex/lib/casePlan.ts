@@ -6,6 +6,7 @@ import { repeatedUpdate } from "./supplierMemory";
 export const reading = z.object({
   topic: z.enum([
     "tracking",
+    "timing",
     "deadline",
     "address",
     "confirmation",
@@ -32,6 +33,7 @@ export type Facts = {
   status: string;
   event: number;
   detail?: string;
+  progress?: boolean;
   at: number;
   url: string;
   late: boolean;
@@ -71,6 +73,18 @@ const phrases = {
     "Tu paquete llegó a un centro de clasificación",
     "Ihre Sendung ist im Sortierzentrum eingetroffen",
     "Your parcel arrived at a sorting facility",
+  ),
+  timing: say(
+    "Je comprends que vous espériez une livraison plus rapide. Voici la dernière étape enregistrée depuis notre échange.",
+    "Entiendo que esperabas una entrega más rápida. Hay una actualización desde nuestro último mensaje.",
+    "Ich verstehe, dass Sie mit einer schnelleren Lieferung gerechnet haben. Seit unserer letzten Nachricht gibt es eine neue Meldung.",
+    "I understand you expected a faster delivery. There has been a new update since our last message.",
+  ),
+  checkContact: say(
+    "Pensez à vérifier aussi vos courriers indésirables pour retrouver le message du transporteur et confirmer vos coordonnées via son canal officiel.",
+    "Revisa también el correo no deseado por si el transportista te ha escrito para que confirmes tus datos por su canal oficial.",
+    "Bitte prüfen Sie auch Ihren Spam-Ordner auf eine Nachricht des Zustellers und bestätigen Sie Ihre Angaben nur über dessen offiziellen Kanal.",
+    "Please also check your spam folder for a message from the carrier and use its official channel to verify your contact details.",
   ),
   flight: say(
     "Le suivi indique l’arrivée du vol international",
@@ -145,7 +159,7 @@ const phrases = {
     "We are sorry for the wait. Our team will check the progress of the shipment.",
   ),
   deadline: say(
-    "Nous avons bien noté votre contrainte de date. Nous ne pouvons pas garantir la livraison avant cette date.",
+    "À ce stade, nous ne pouvons pas garantir une date précise de livraison.",
     "Hemos tomado nota de la fecha indicada. No podemos garantizar la entrega para ese día.",
     "Wir haben Ihren Termin vermerkt. Eine Zustellung bis dahin können wir nicht garantieren.",
     "We have noted your deadline. We cannot guarantee delivery by that date.",
@@ -169,7 +183,7 @@ const phrases = {
     "Your request has been noted. Please wait for delivery. If you do not want to keep the item, let us know when it arrives for return instructions.",
   ),
   money: say(
-    "Votre demande de remboursement est enregistrée et reste à examiner avec le résultat de la vérification.",
+    "Nous avons noté votre message concernant le remboursement. Notre équipe examinera les options possibles dès que le résultat de la vérification sera disponible.",
     "Tu solicitud de reembolso queda registrada para su revisión junto con el resultado de la consulta.",
     "Ihre Erstattungsanfrage ist vermerkt und wird zusammen mit dem Ergebnis der Prüfung bearbeitet.",
     "Your refund request has been recorded for review alongside the outcome of the enquiry.",
@@ -228,6 +242,24 @@ export function planCase(f: Facts, a: Reading) {
     (!withdrawal && /widerruf|rétractation|desistimiento|withdrawal/i.test(f.body))
   )
     return hold("unsupported");
+  if (
+    a.topic === "timing" &&
+    (!f.progress ||
+      !f.verified ||
+      !f.prior.length ||
+      f.outstanding ||
+      f.investigation ||
+      a.seeksRefund ||
+      a.brokenLink ||
+      f.late ||
+      f.status !== "InTransit" ||
+      !["other", "delivery_issue", "order_status"].includes(f.category) ||
+      !["local", "sorting", "flight"].includes(f.detail ?? "") ||
+      !/délai|retard|lent|rapide|longtemps|durée|tarda|plazo|rápid|demora|retras|langsamer|lange|schneller|slow|faster|sooner|delay/i.test(
+        f.body,
+      ))
+  )
+    return hold("no_new_milestone");
   if (a.topic === "usage" || a.topic === "defect") {
     if (!product || !f.files || !["product", "buckle"].includes(a.image) || a.seeksRefund)
       return hold("product");
@@ -285,10 +317,14 @@ export function planCase(f: Facts, a: Reading) {
         : f.detail === "local" || f.detail === "sorting" || f.detail === "flight"
           ? f.detail
           : "transit";
-    parts.push(phrases[detail][lang] + " (" + date + ").");
+    if (a.topic === "timing") add("timing");
+    const scan = phrases[detail][lang] + " (" + date + ").";
+    if (a.topic === "timing" && f.prior.some((p) => p.includes(scan))) return hold("repeat");
+    parts.push(scan);
+    if (detail === "contact") add("checkContact");
     if (f.url && !exception && !a.brokenLink) parts.push(c.track + "\n" + f.url);
     else if (!f.url && !exception && !a.brokenLink) return hold("link");
-    if (!address) parts.push(c.delay + " " + c.where);
+    if (!address && a.topic !== "timing") parts.push(c.delay + " " + c.where);
     if (a.topic === "deadline" && a.confidence >= 0.92) add("deadline");
     if (address) add(label || exception ? "checkAddress" : "address");
     if (f.investigation) add("investigation");

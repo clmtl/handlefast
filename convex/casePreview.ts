@@ -18,6 +18,7 @@ export const inputs = internalQuery({
         verified: v.boolean(),
         status: v.string(),
         event: v.number(),
+        progress: v.optional(v.boolean()),
         detail: v.optional(v.string()),
         at: v.number(),
         url: v.string(),

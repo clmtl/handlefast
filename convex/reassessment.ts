@@ -1192,6 +1192,18 @@ export const onMovement = internalMutation({
       )
         continue;
       if (t.r.caseChecked) await ctx.db.patch(t.r._id, { caseChecked: undefined });
+      // A timing remark can warrant an update only after a new scan.
+      if (
+        t.r.caseFollowupChecked &&
+        settings.caseFollowupsAt &&
+        t.r.receivedAt >= settings.caseFollowupsAt &&
+        t.r.classification?.category === "other" &&
+        Date.now() - t.r.receivedAt < AUTO_REPLY_WINDOW &&
+        t.cache?.shipments.some(
+          (p) => p.active && (p.events[0]?.time ?? 0) > t.r.caseFollowupChecked!,
+        )
+      )
+        await ctx.db.patch(t.r._id, { caseFollowupChecked: undefined });
       await ctx.scheduler.runAfter(0, internal.reassessment.evaluate, {
         id: t.r._id,
         commit: true,
