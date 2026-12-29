@@ -3,6 +3,7 @@ import type { QueryCtx } from "../_generated/server";
 import { pastCase, ticket } from "./caseDesk";
 import { inspectCase } from "./caseReply";
 import { type Facts, quotedSurvey } from "./casePlan";
+import { emailOrderReferences, orderName } from "./commerceModel";
 import { riskHistory } from "./closurePolicy";
 import { sha256 } from "./commerceSecrets";
 import { deliveryDeadline } from "./deliveryPolicy";
@@ -210,6 +211,21 @@ export async function caseInputs(ctx: QueryCtx, id: Id<"emailReceipts">, histori
     body,
     files: m.attachmentCount,
     verified,
+    identified: !!(
+      verified &&
+      o &&
+      before[0]?.plan?.intent === "auto_case_confirmation" &&
+      before[0]?.reassessment?.caseKey &&
+      before[0].sendProvider === "gmail" &&
+      before[0].revision === effectiveReplyPolicy(s).revision &&
+      before[0].sentAt &&
+      r.receivedAt - before[0].sentAt < 72 * 3600000 &&
+      emailOrderReferences({ text: body }).length === 1 &&
+      emailOrderReferences({ text: body })[0] === orderName(o.name) &&
+      !watch &&
+      !m.attachmentCount &&
+      !cache.unmatchedReference
+    ),
     survey: verified && !!o && quotedSurvey(m.text ?? "", o.name),
     status: verified ? p!.status : "",
     event: verified ? scan! : 0,

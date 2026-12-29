@@ -110,7 +110,7 @@ export const follow = internalAction({
   args: { id: v.id("emailReceipts") },
   returns: v.string(),
   handler: async (ctx, { id }): Promise<string> => {
-    let x;
+    let x: Awaited<ReturnType<typeof readIntent>>;
     try {
       x = await readIntent(ctx, id, false);
     } catch {
@@ -122,5 +122,21 @@ export const follow = internalAction({
       key: x.key,
       analysis: JSON.stringify(x.answer),
     });
+  },
+});
+
+import { fetchReturnQuote } from "./lib/savReturnOrder";
+export const prepareNext = internalAction({
+  args: { id: v.id("emailReceipts"), reply: v.id("automaticReplies") },
+  returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    const s = await ctx.runQuery(internal.automaticReplies.pendingSource, args);
+    if (!s || !["progress", "instructions"].includes(s.step)) return null;
+    const quote =
+      s.step === "instructions" && s.order
+        ? await fetchReturnQuote(ctx, s.order).catch(() => undefined)
+        : undefined;
+    await ctx.runMutation(internal.automaticReplies.queueNext, { ...args, quote });
+    return null;
   },
 });

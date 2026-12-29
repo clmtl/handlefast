@@ -1831,7 +1831,25 @@ export const claimSend = internalMutation({
       await stop(ctx, row, "unsafe_link");
       return null;
     }
-    if (row.reassessment?.supplier) {
+    if (row.reassessment?.pending) {
+      const p = row.reassessment.pending;
+      const x = await activePending(ctx, receipt._id, p.reply);
+      const msg = x && (await pendingMessage(ctx, x, p.quote, id));
+      if (
+        !connection ||
+        row.attempts ||
+        Date.now() - row.reassessment.checkedAt > 60000 ||
+        !msg ||
+        msg.key !== row.reassessment.fingerprint ||
+        msg.text !== row.payload.text ||
+        msg.prior !== row.reassessment.prior ||
+        msg.payload.to[0] !== row.payload.to[0] ||
+        msg.payload.from !== row.payload.from
+      ) {
+        await stop(ctx, row, "context_changed");
+        return null;
+      }
+    } else if (row.reassessment?.supplier) {
       const x = row.reassessment.supplier;
       const verified = await updateContext(ctx, x.source, x.ticket, x.event, x.kind, x.number, id);
       if (
@@ -2191,6 +2209,23 @@ export const sent = internalMutation({
       await ctx.db.patch(conversation._id, {
         status: close ? "closed" : accepted || inquiry ? "open" : "pending",
         updatedAt: Date.now(),
+      });
+    }
+    if (
+      receipt &&
+      providerId &&
+      row.sendProvider === "gmail" &&
+      row.reassessment?.caseKey &&
+      row.plan?.intent.startsWith("auto_case_") &&
+      row.reassessment.teamNote
+    ) {
+      await startPending(ctx, id, row.plan.intent.slice("auto_case_".length));
+    } else if (
+      receipt?.casePending &&
+      row.reassessment?.pending?.reply === receipt.casePending.reply
+    ) {
+      await ctx.db.patch(receipt._id, {
+        casePending: row.returnStep ? undefined : { ...receipt.casePending, milestone: "sent" },
       });
     }
     return null;
@@ -4353,7 +4388,7 @@ export const caseResponse = internalMutation({
       (/https?:|#\w*\d|\d{5}|[€$]/i.test(text) || /#|\d{4}/.test(subject ?? ""))
     )
       return { state: "identity" };
-    let step;
+    let step: Doc<"automaticReplies">["returnStep"];
     if (
       !text &&
       x.kind === "return" &&
@@ -4471,5 +4506,468 @@ export const queueCasePlan = internalMutation({
     const preview = await queueReviewed(ctx, args, extra);
     if (!preview.fingerprint) return preview.state;
     return (await queueReviewed(ctx, { ...args, confirm: preview.fingerprint }, extra)).state;
+  },
+});
+
+import {
+  inspectPending,
+  pendingTopics,
+  pendingLabels,
+  requiresDecision,
+  type Next,
+} from "./lib/pendingCase";
+import { shipmentTrackingUrl } from "./lib/storefrontTrackingShops";
+import type { ReturnQuote } from "./lib/savReturns";
+import { family as pendingFamily } from "./lib/caseDesk";
+type Pending = NonNullable<Awaited<ReturnType<typeof inspectPending>>>;
+type Job = NonNullable<Doc<"emailReceipts">["casePending"]>;
+
+async function schedulePending(
+  ctx: MutationCtx,
+  x: Pending,
+  topic: string,
+  changes: Partial<Job> = {},
+) {
+  const { r, order } = x.t;
+  const now = Date.now();
+  const due = Math.min(x.until, now + (x.step === "identify" ? 6 * 3600000 : 30 * 60000));
+  const next = {
+    reply: x.a._id,
+    topic,
+    order: order?._id,
+    ...r.casePending,
+    ...changes,
+    due: Math.max(now + 1000, due),
+    label: pendingLabels[x.step],
+  };
+  await ctx.db.patch(r._id, { casePending: next });
+  await ctx.scheduler.runAt(next.due, internal.automaticReplies.checkPending, {
+    id: r._id,
+    due: next.due,
+  });
+}
+async function startPending(ctx: MutationCtx, id: Id<"automaticReplies">, topic: string) {
+  if (!pendingTopics.includes(topic)) return;
+  const x = await inspectPending(ctx, id, topic);
+  if (!x || x.t.r.casePending) return;
+  if (requiresDecision(x.step)) {
+    await ctx.db.patch(x.t.r._id, {
+      caseNote: pendingLabels[x.step] + " " + (x.t.r.caseNote ?? ""),
+    });
+    return;
+  }
+  const { r, c } = x.t;
+  await schedulePending(ctx, x, topic);
+  await markTicketAnswered(ctx, r);
+  await ctx.db.patch(id, { ticketStatusAfterReply: "waiting_customer" });
+  await ctx.db.patch(c._id, { status: "pending" });
+  if (x.step === "feasibility")
+    await ctx.scheduler.runAfter(1000, internal.flowpallet.addressOptions, {
+      id: r._id,
+      reply: id,
+    });
+}
+async function escalatePending(ctx: MutationCtx, r: Doc<"emailReceipts">, step: Next) {
+  await ctx.db.patch(r._id, { casePending: undefined });
+  const note = pendingLabels[step];
+  await flagInquiry(ctx, r, note, r.caseNote ?? note);
+  await recordTicketActivity(ctx, r, "status_changed", aiActor, note);
+}
+const pendingArgs = { id: v.id("emailReceipts"), reply: v.id("automaticReplies") };
+async function activePending(
+  ctx: MutationCtx,
+  id: Id<"emailReceipts">,
+  reply: Id<"automaticReplies">,
+) {
+  const r = await ctx.db.get(id),
+    j = r?.casePending;
+  if (
+    !j ||
+    j.reply !== reply ||
+    r.humanReview?.status !== "waiting_customer" ||
+    r.humanReview.requiresTeamAction
+  )
+    return null;
+  const x = await inspectPending(ctx, reply, j.topic);
+  return x?.t.r._id === id ? x : null;
+}
+export const checkPending = internalMutation({
+  args: { id: v.id("emailReceipts"), due: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { id, due }) => {
+    const r = await ctx.db.get(id),
+      j = r?.casePending;
+    if (!j || j.due !== due || Date.now() < due) return null;
+    const x = await activePending(ctx, id, j.reply);
+    if (!x) {
+      const h = r.humanReview;
+      if (
+        r.ticketVisible &&
+        h?.status === "waiting_customer" &&
+        !h.updatedBy &&
+        !h.draftUpdatedBy &&
+        !h.job &&
+        h.editedDraft === undefined &&
+        !h.requiresTeamAction &&
+        !r.relatedRequest &&
+        !r.automaticReplySuppressed &&
+        r.automationBlock !== "human_takeover"
+      )
+        await escalatePending(ctx, r, "review");
+      else await ctx.db.patch(id, { casePending: undefined });
+      return null;
+    }
+    if (requiresDecision(x.step) || x.step === "feasibility")
+      await escalatePending(ctx, r, x.step === "feasibility" ? "addressReview" : x.step);
+    else if (x.step === "delivered")
+      await ctx.db.patch(id, {
+        casePending: undefined,
+        caseNote: pendingLabels.delivered + " " + (r.caseNote ?? ""),
+      });
+    else if (x.step === "progress" || x.step === "instructions") {
+      if (j.milestone === "preparing") await escalatePending(ctx, r, "review");
+      else {
+        await schedulePending(ctx, x, j.topic, { milestone: "preparing" });
+        await ctx.scheduler.runAfter(0, internal.caseReading.prepareNext, { id, reply: j.reply });
+      }
+    } else await schedulePending(ctx, x, j.topic);
+    return null;
+  },
+});
+export const pendingSource = internalQuery({
+  args: pendingArgs,
+  returns: v.union(
+    v.null(),
+    v.object({
+      step: v.string(),
+      input: flowInput,
+      number: v.string(),
+      status: v.string(),
+      order: v.union(
+        v.null(),
+        v.object({
+          connectionId: v.id("shopifyConnections"),
+          shopId: v.id("shops"),
+          gid: v.string(),
+          generation: v.string(),
+          itemId: v.string(),
+        }),
+      ),
+    }),
+  ),
+  handler: async (ctx, { id, reply }) => {
+    const r = await ctx.db.get(id),
+      j = r?.casePending;
+    if (
+      !j ||
+      j.reply !== reply ||
+      r.humanReview?.status !== "waiting_customer" ||
+      r.humanReview.requiresTeamAction
+    )
+      return null;
+    const x = await inspectPending(ctx, reply, j.topic);
+    const o = x?.t.order;
+    if (!x || x.t.r._id !== id || !o || !x.t.cache || !x.p) return null;
+    return {
+      step: x.step,
+      input: { name: o.name, gid: o.gid, shopId: o.shopId, domain: x.t.cache.domain },
+      number: x.p.number,
+      status: x.p.status,
+      order:
+        o.items.length === 1
+          ? {
+              connectionId: o.connectionId,
+              shopId: o.shopId,
+              gid: o.gid,
+              generation: o.generation,
+              itemId: o.items[0].id,
+            }
+          : null,
+    };
+  },
+});
+export const addressCheck = internalMutation({
+  args: {
+    ...pendingArgs,
+    stage: v.union(v.literal("reserve"), v.literal("sent"), v.literal("failed")),
+    number: v.string(),
+    status: v.string(),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, { id, reply, stage, number, status }) => {
+    const x = await activePending(ctx, id, reply),
+      j = x?.t.r.casePending;
+    if (!x || !j || j.topic !== "address") return false;
+    if (stage === "reserve") {
+      if (
+        j.inquiry ||
+        x.w?.nextCheck ||
+        x.step !== "feasibility" ||
+        x.p?.number !== number ||
+        x.p?.status !== status ||
+        Date.now() - x.a.sentAt! > 300000 ||
+        !x.t.order
+      )
+        return false;
+      const peers = await pendingFamily(ctx, x.t);
+      if (
+        peers.limited ||
+        peers.list[0]?.r._id !== id ||
+        peers.list.some((p) => p.r.casePending?.inquiry)
+      )
+        return false;
+      const existing = await ctx.db
+        .query("supplierCases")
+        .withIndex("by_shopId_and_gid", (q) => q.eq("shopId", x.a.shopId).eq("gid", x.t.order!.gid))
+        .take(5);
+      if (existing.length >= 5 || existing.some((c) => c.nextCheck || c.state !== "closed"))
+        return false;
+      await ctx.db.patch(id, { casePending: { ...j, inquiry: "reserved" } });
+    } else if (
+      stage === "sent" &&
+      j.inquiry === "reserved" &&
+      x.w?.nextCheck &&
+      x.w.receiptId === id
+    ) {
+      await schedulePending(ctx, x, j.topic, { inquiry: "sent" });
+    } else if (stage === "failed" && j.inquiry !== "sent" && !x.w?.nextCheck)
+      await escalatePending(ctx, x.t.r, "addressReview");
+    else return false;
+    return true;
+  },
+});
+
+// Rebuild both the message and the eligible recipient inside the send mutation.
+async function pendingMessage(
+  ctx: MutationCtx,
+  x: Pending,
+  quote?: ReturnQuote,
+  skip?: Id<"automaticReplies">,
+) {
+  const { a, p, step, t } = x,
+    { r, c, order: o, m, cache } = t,
+    j = r.casePending;
+  if (
+    !p ||
+    !o ||
+    !cache ||
+    j?.milestone !== "preparing" ||
+    !["progress", "instructions"].includes(step) ||
+    !a.providerId ||
+    !a.payload ||
+    !a.sentAt ||
+    Date.now() - a.sentAt < 900000 ||
+    !cache.lastSuccessfulSync ||
+    Date.now() - cache.lastSuccessfulSync > 3600000 ||
+    !p.syncedAt ||
+    Date.now() - p.syncedAt > 12 * 3600000 ||
+    m.cc.length ||
+    !a.gmailConnectionId ||
+    x.scan <= a.sentAt ||
+    !p.events.some((e) => e.time === x.scan)
+  )
+    return null;
+  const g = await gmailConnection(ctx, r.shopId),
+    shop = await ctx.db.get(r.shopId);
+  if (
+    !shop ||
+    shop.organizationId !== r.organizationId ||
+    !g ||
+    g._id !== a.gmailConnectionId ||
+    g.sendProblem ||
+    g.mailbox !== a.payload.from
+  )
+    return null;
+  const peers = await pendingFamily(ctx, t);
+  if (
+    peers.limited ||
+    peers.list.some((v) => v.r._id !== r._id && v.r.humanReview?.status !== "resolved")
+  )
+    return null;
+  const all = await ctx.db
+    .query("automaticReplies")
+    .withIndex("by_conversationId", (q) => q.eq("conversationId", c._id))
+    .order("desc")
+    .take(25);
+  if (
+    all.length >= 25 ||
+    all.some(
+      (b) =>
+        b._id !== skip &&
+        b._id !== a._id &&
+        (b.createdAt >= a.createdAt ||
+          b.acceptanceUncertain ||
+          b.returnStep ||
+          b.claim ||
+          b.refund),
+    )
+  )
+    return null;
+  if (
+    await ctx.db
+      .query("refundCases")
+      .withIndex("by_order", (q) => q.eq("orderId", o._id))
+      .first()
+  )
+    return null;
+  for (const table of ["productClaims", "returnParcels"] as const) {
+    const existing = await ctx.db
+      .query(table)
+      .withIndex("by_orderId", (q) => q.eq("orderId", o._id))
+      .first();
+    if (existing) return null;
+  }
+  const dest = await manualReplyTarget(ctx, r, { id: a.providerId, mailbox: g.mailbox });
+  if (
+    !dest ||
+    dest.to !== o.email ||
+    a.payload.to.length !== 1 ||
+    a.payload.to[0] !== dest.to ||
+    dest.from !== a.payload.from ||
+    dest.conversationId !== c._id ||
+    (!m.gmailThreadId && !a.gmailThreadId)
+  )
+    return null;
+  const lang = savLanguage(a.plan?.customerLocale);
+  if (!lang) return null;
+  let body: string | undefined, returnStep: Doc<"automaticReplies">["returnStep"];
+  if (step === "instructions") {
+    if (
+      !quote ||
+      !env.SAV_RETURN_CHINA ||
+      !p.milestones?.delivered ||
+      p.milestones.delivered <= a.sentAt ||
+      r.classification?.category !== "return_exchange" ||
+      !m.text ||
+      returnRisk(m.text) ||
+      !/widerruf|rétract|desistimiento|withdraw/i.test(m.text) ||
+      (await ctx.db
+        .query("automaticReplies")
+        .withIndex("by_returnStep_orderId", (q) => q.eq("returnStep.orderId", o._id))
+        .filter((q) => q.neq(q.field("_id"), skip ?? a._id))
+        .first())
+    )
+      return null;
+    const calendar = await ctx.db
+      .query("deliveryPolicies")
+      .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
+      .unique();
+    const decision = decideReturn({
+      intent: "return_address",
+      order: o,
+      at: Date.now(),
+      delivered: p.milestones.delivered,
+      now: Date.now(),
+      domain: cache.domain,
+      body: m.text,
+      quote,
+      timezone: calendar?.timezone ?? "Europe/Paris",
+      holidays: calendar?.holidays ?? [],
+    });
+    if (!decision || decision.step.action !== "instructions") return null;
+    returnStep = { ...decision.step, firstAt: r.receivedAt, notifiedAt: r.receivedAt };
+    body = renderReturn(lang, decision, env.SAV_RETURN_CHINA) ?? undefined;
+  } else {
+    const link = shipmentTrackingUrl(cache.domain, p.number),
+      copy = followCopy[lang];
+    if (
+      !link ||
+      !["delivery_deadline", "delivery_issue", "tracking_issue", "order_status"].includes(
+        r.classification?.category ?? "",
+      )
+    )
+      return null;
+    if (p.status === "AvailableForPickup") {
+      const notices = await ctx.db
+        .query("delayNotices")
+        .withIndex("by_shipmentId_and_trackingScenario", (q) =>
+          q.eq("shipmentId", p._id).eq("trackingScenario", "notify_pickup"),
+        )
+        .first();
+      if (notices) return null;
+    }
+    const notice = p.status === "OutForDelivery" ? copy.today : incidentPhrases[lang][7];
+    if (all.some((b) => b._id !== skip && b.payload?.text.includes(notice))) return null;
+    body = [copy.hello + ",", notice, copy.track + "\n" + link, copy.bye].join("\n\n");
+  }
+  if (!body || hasDirectTrackingLink(body) || containsPrivateOrderLink(body)) return null;
+  const text = signSupportReply(body, serviceSignature(shop, lang));
+  const key = await sha256(
+    JSON.stringify([
+      a._id,
+      a.providerId,
+      j,
+      lang,
+      o._id,
+      o.sourceUpdatedAt,
+      p.number,
+      p.status,
+      x.scan,
+      r.humanReview?.updatedAt,
+      c.lastMessageAt,
+      dest.from,
+      dest.to,
+      text,
+      returnStep,
+    ]),
+  );
+  return {
+    key,
+    text,
+    returnStep,
+    lang,
+    prior: a.providerId,
+    payload: { ...a.payload, text, reply_to: dest.from },
+  };
+}
+export const queueNext = internalMutation({
+  args: { ...pendingArgs, quote: v.optional(returnQuote) },
+  returns: v.null(),
+  handler: async (ctx, { id, reply, quote }) => {
+    const x = await activePending(ctx, id, reply);
+    if (!x || x.t.r.casePending?.milestone !== "preparing") return null;
+    const a = x.a,
+      now = Date.now();
+    const already = await ctx.db
+      .query("automaticReplies")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", id))
+      .order("desc")
+      .first();
+    if (already?.reassessment?.pending?.reply === reply) return null;
+    const msg = await pendingMessage(ctx, x, quote);
+    if (!msg) {
+      await escalatePending(ctx, x.t.r, "review");
+      return null;
+    }
+    const job = await ctx.db.insert("automaticReplies", {
+      receiptId: id,
+      shopId: a.shopId,
+      conversationId: a.conversationId,
+      revision: a.revision,
+      processVersion: PROCESS_VERSION,
+      createdAt: now,
+      expiresAt: Math.min(x.t.r.expiresAt, now + 60000),
+      status: "ready",
+      attempts: 0,
+      nextAttemptAt: now,
+      replyToken: crypto.randomUUID(),
+      contextKey: msg.key,
+      returnStep: msg.returnStep,
+      reassessment: {
+        pending: { reply, quote, priorThread: a.gmailThreadId, earlier: [] },
+        checkedAt: now,
+        prior: msg.prior,
+        fingerprint: msg.key,
+      },
+      plan: {
+        intent: "pending_" + x.step,
+        customerLocale: msg.lang,
+        confidence: 1,
+        requiresAction: false,
+      },
+      payload: msg.payload,
+    });
+    await ctx.scheduler.runAfter(0, internal.automaticReplyProcessing.send, { id: job });
+    return null;
   },
 });
