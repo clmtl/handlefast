@@ -9,7 +9,7 @@ import {
 } from "./_generated/server";
 import { effectiveReplyPolicy, validMessageId } from "./lib/automaticReplyPolicy";
 import { normalizeOrder, ORDER_FIELDS, ORDER_QUERY, shopifyGraphql } from "./lib/commerceProviders";
-import type { FlowResult } from "./lib/flowLogistics";
+import { corroboratedStatus, type FlowResult } from "./lib/flowLogistics";
 import type { IncidentStep } from "./lib/incidentModel";
 import { foundReply, missingLanguage, movingParcel } from "./lib/missingEmail";
 import { type Checked, inspectAgain, retryWindow } from "./lib/reassessment";
@@ -197,6 +197,60 @@ async function decide(ctx: ActionCtx, s: Checked): Promise<Verdict> {
         return hold("tracking_unavailable");
       const p = f.parcels[0];
       if (!s.inquiry && f.ticket) return hold("supplier_wait");
+      if (
+        parcel.registered &&
+        !parcel.error &&
+        parcel.events[0]?.time &&
+        parcel.syncedAt &&
+        parcel.syncedAt <= Date.now() &&
+        parcel.syncedAt >= parcel.events[0].time
+      )
+        p.status = corroboratedStatus(p, {
+          number: parcel.number,
+          status: parcel.status,
+          time: parcel.events[0].time,
+        });
+      if (
+        s.category === "delivery_issue" &&
+        parcel.status === "Delivered" &&
+        !s.transit &&
+        !s.missing &&
+        !s.prior &&
+        !s.inquiry &&
+        !s.previous &&
+        s.first
+      ) {
+        const at = parcel.milestones?.delivered;
+        if (
+          !at ||
+          !parcel.registered ||
+          parcel.error ||
+          p.degraded ||
+          p.status !== "Delivered" ||
+          at !== p.lastScan ||
+          at !== s.scan ||
+          at !== parcel.events[0]?.time ||
+          !parcel.syncedAt ||
+          parcel.syncedAt < at ||
+          parcel.syncedAt > Date.now() ||
+          at > s.receivedAt ||
+          at < o.placedAt ||
+          Date.now() - at > 30 * 86400000
+        )
+          return hold("tracking_unavailable");
+        const plan = await planAgain(key, s, "delivered", "Delivered");
+        if (!plan || plan.language !== savLanguage(s.lang) || Date.now() - f.checkedAt > minute)
+          return hold("review_required");
+        const text = compose(s, plan);
+        if (!text) return hold("review_required");
+        return {
+          reason: "ready",
+          intent: plan.choice,
+          confidence: plan.confidence,
+          language: plan.language,
+          text,
+        };
+      }
       if (
         !p.degraded &&
         // A refresh is read-only. Local confirmation is still required before sending.
@@ -421,7 +475,14 @@ async function decide(ctx: ActionCtx, s: Checked): Promise<Verdict> {
         !s.scan ||
         s.scan < o.placedAt ||
         s.scan > Date.now() ||
-        Date.now() - s.scan > 5 * 86400000 ||
+        Date.now() - s.scan >
+          (parcel.status === "InTransit" &&
+          !parcel.milestones?.localCourier &&
+          parcel.registered &&
+          p.lastScan === s.scan
+            ? 7
+            : 5) *
+            86400000 ||
         (parcel.status === "OutForDelivery" && Date.now() - s.scan > 12 * 3600000) ||
         p.degraded ||
         p.status !== parcel.status ||
