@@ -255,11 +255,29 @@ export const hasDraftToApprove = query({
   },
 });
 
+import { caseInfo } from "./lib/caseDesk";
+const caseView = v.object({
+  shop: v.id("shops"),
+  status: v.string(),
+  due: v.optional(v.number()),
+  reason: v.string(),
+  links: v.array(
+    v.object({
+      id: v.id("emailReceipts"),
+      at: v.number(),
+      files: v.number(),
+      topic: v.string(),
+      state: v.string(),
+    }),
+  ),
+});
+
 export const get = query({
   args: { receiptId: v.id("emailReceipts") },
   returns: v.union(
     v.null(),
     v.object({
+      dossier: v.union(caseView, v.null()),
       review: v.union(humanReviewValidator, v.null()),
       canManage: v.boolean(),
       stale: v.boolean(),
@@ -281,6 +299,7 @@ export const get = query({
         ? null
         : await reviewSendTarget(ctx, receipt, context);
     return {
+      dossier: await caseInfo(ctx, receipt),
       signatureName: supportSignature(shop, receipt.humanReview?.draftLocale),
       sendTarget: target ? { to: target.to, from: target.from } : null,
       review: receipt.humanReview

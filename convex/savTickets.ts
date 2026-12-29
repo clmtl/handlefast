@@ -477,3 +477,171 @@ export const reviewedResolution = internalMutation({
     return true;
   },
 });
+
+import { family, ticket, untouched } from "./lib/caseDesk";
+import { sha256 } from "./lib/commerceSecrets";
+import { systemActor } from "./lib/ticketActivity";
+import { effectiveReplyPolicy } from "./lib/automaticReplyPolicy";
+
+export const stockNotice = internalMutation({
+  args: {
+    shop: v.id("shops"),
+    order: v.id("shopifyOrders"),
+    line: v.string(),
+    sku: v.string(),
+    variant: v.string(),
+    supplierVariant: v.string(),
+    clear: v.boolean(),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, { shop, clear, ...notice }) => {
+    const s = await ctx.db
+      .query("shopSettings")
+      .withIndex("by_shopId", (q) => q.eq("shopId", shop))
+      .unique();
+    const o = await ctx.db.get(notice.order);
+    if (
+      !s?.caseActionsAt ||
+      o?.shopId !== shop ||
+      (!clear &&
+        !o.items.some(
+          (x) => x.id === notice.line && x.variant === notice.variant && x.sku === notice.sku,
+        ))
+    )
+      return false;
+    const list = (s.stockNotices ?? []).filter(
+      (n) => n.order !== notice.order || n.line !== notice.line,
+    );
+    if (!clear) list.push(notice);
+    if (list.length > 100) return false;
+    await ctx.db.patch(s._id, { stockNotices: list });
+    return true;
+  },
+});
+
+// An operator can acknowledge that an older topic is covered by the primary.
+// Keep messages and attachments available through the order, never delete evidence.
+export const groupReviewed = internalMutation({
+  args: {
+    primary: v.id("emailReceipts"),
+    copy: v.id("emailReceipts"),
+    note: v.string(),
+    confirm: v.optional(v.string()),
+  },
+  returns: v.object({ state: v.string(), key: v.optional(v.string()) }),
+  handler: async (ctx, { primary, copy, note, confirm }) => {
+    const t = await ticket(ctx, primary);
+    const blocked = { state: "protected" };
+    if (
+      !t?.order ||
+      !t.email ||
+      !note.trim() ||
+      note.length > 400 ||
+      t.r.relatedRequest ||
+      !t.r.humanReview ||
+      t.r.humanReview.job ||
+      t.r.humanReview.updatedBy ||
+      t.r.humanReview.draftUpdatedBy ||
+      t.r.humanReview.editedDraft !== undefined ||
+      t.r.humanReview.status === "resolved"
+    )
+      return blocked;
+    const settings = await ctx.db
+      .query("shopSettings")
+      .withIndex("by_shopId", (q) => q.eq("shopId", t.r.shopId))
+      .unique();
+    if (!settings?.caseActionsAt || !effectiveReplyPolicy(settings).enabled) return blocked;
+    const { list, limited } = await family(ctx, t);
+    const other = list.find((x) => x.r._id === copy);
+    if (
+      limited ||
+      !other ||
+      copy === primary ||
+      !untouched(other.r) ||
+      !other.r.humanReview ||
+      other.r.closure ||
+      other.r.receivedAt > Date.now() - 900000
+    )
+      return blocked;
+    const proof = [];
+    for (const a of [t, other]) {
+      const last = await ctx.db
+        .query("supportMessages")
+        .withIndex("by_conversationId_and_receivedAt", (q) => q.eq("conversationId", a.c._id))
+        .order("desc")
+        .first();
+      const replies = await ctx.db
+        .query("automaticReplies")
+        .withIndex("by_receiptId", (q) => q.eq("receiptId", a.r._id))
+        .take(10);
+      if (
+        last?._id !== a.m._id ||
+        replies.length === 10 ||
+        replies.some(
+          (z) =>
+            z.acceptanceUncertain ||
+            z.approvedBy ||
+            !(
+              (z.status === "cancelled" && !z.attempts && !z.providerId) ||
+              (a === t && z.status === "sent" && z.providerId && z.payload?.to[0] === t.email)
+            ),
+        )
+      )
+        return blocked;
+      const answered = replies.some((z) => z.status === "sent");
+      if (
+        a === t &&
+        !answered &&
+        (t.r.receivedAt < other.r.receivedAt || a.r.humanReview?.status !== "open")
+      )
+        return blocked;
+      proof.push([
+        a.r._id,
+        a.r.humanReview?.updatedAt,
+        a.m._id,
+        a.m.attachmentCount,
+        replies.map((x) => [x._id, x.status]),
+      ]);
+    }
+    for (const table of [
+      "refundCases",
+      "productClaims",
+      "returnParcels",
+      "orderInquiries",
+    ] as const) {
+      const jobs = await ctx.db
+        .query(table)
+        .withIndex("by_conversationId", (q) => q.eq("conversationId", other.c._id))
+        .take(10);
+      if (
+        jobs.length >= 10 ||
+        jobs.some(
+          (x) => !["closed", "done", "dismissed"].includes("state" in x ? x.state : x.stage),
+        )
+      )
+        return { state: "specialist" };
+    }
+    const key = await sha256(
+      JSON.stringify([proof, note, t.order._id, t.order.sourceUpdatedAt, list.map((x) => x.r._id)]),
+    );
+    if (!confirm) return { state: "preview", key };
+    if (key !== confirm) return { state: "changed" };
+    const now = Date.now();
+    await ctx.db.patch(copy, {
+      relatedRequest: primary,
+      automationBlock: "duplicate_request",
+      caseNote: note,
+      humanReview: {
+        ...other.r.humanReview,
+        updatedAt: now,
+        status: "resolved",
+        requiresTeamAction: undefined,
+      },
+    });
+    await ctx.db.patch(other.c._id, { status: "closed", updatedAt: now });
+    await ctx.db.patch(primary, { caseNote: note });
+    for (const a of [t, other])
+      await recordTicketActivity(ctx, a.r, "ticket_updated", systemActor, note);
+    return { state: "linked" };
+  },
+});
