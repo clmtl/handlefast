@@ -105,6 +105,16 @@ export const automaticReplyFields = {
       reviewed: v.optional(v.boolean()),
       caseKey: v.optional(v.string()),
       teamNote: v.optional(v.string()),
+      pending: v.optional(
+        v.object({
+          reply: v.id("automaticReplies"),
+          earlier: v.array(v.string()),
+          priorThread: v.optional(v.string()),
+          quote: v.optional(
+            v.object({ cents: v.number(), grams: v.number(), updatedAt: v.number() }),
+          ),
+        }),
+      ),
       supplier: v.optional(
         v.object({
           source: v.union(v.id("flowWatches"), v.id("supplierCases")),

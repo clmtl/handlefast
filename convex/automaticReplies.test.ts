@@ -5546,3 +5546,165 @@ test.each([
   if (mode === "normal") expect(outcome?.gmail?.strictThread).toBe(true);
   else expect(outcome).toBeNull();
 });
+
+import { nextStep } from "./lib/pendingCase";
+test("monitor owns only the waiting stage, never a financial or warehouse action", () => {
+  const action = {
+    topic: "tracking",
+    age: 0,
+    status: "InTransit",
+    verified: true,
+    now: 100,
+    sent: 25,
+    scan: 12,
+  };
+  const w = { nextCheck: 120, started: 1, failures: 0, stage: "Shipped", paused: false };
+  expect(nextStep({ ...action, watch: w })).toBe("supplier");
+  expect(nextStep({ ...action, watch: { ...w, urgentOnce: true } })).toBe("urgent");
+  expect(nextStep({ ...action, watch: w, now: 72 * 3600000 + 1 })).toBe("overdue");
+  expect(nextStep({ ...action, watch: { ...w, uncertain: true } })).toBe("review");
+  expect(nextStep({ ...action, topic: "withdrawal", verified: false })).toBe("identityReview");
+  expect(nextStep({ ...action, topic: "withdrawal" })).toBe("arrival");
+  expect(nextStep({ ...action, topic: "withdrawal", status: "Delivered", legacy: true })).toBe(
+    "legacy",
+  );
+  expect(nextStep({ ...action, topic: "withdrawal", status: "Delivered" })).toBe("instructions");
+  expect(nextStep({ ...action, topic: "address" })).toBe("feasibility");
+  expect(nextStep({ ...action, topic: "address", inquiry: "reserved" })).toBe("addressReview");
+  expect(nextStep({ ...action, topic: "defect", watch: { ...w, evidence: "private" } })).toBe(
+    "privateProof",
+  );
+  expect(nextStep({ ...action, topic: "confirmation", verified: false })).toBe("identify");
+  expect(nextStep({ ...action, status: "AvailableForPickup", scan: 50 })).toBe("progress");
+  expect(nextStep({ ...action, status: "AvailableForPickup", scan: 50, milestone: "sent" })).toBe(
+    "carrier",
+  );
+});
+test.each([
+  "progress",
+  "address",
+  "withdrawal",
+  "manual",
+  "changed",
+  "disabled",
+])("confirmed case followup starts a bounded monitor (%s)", async (mode) => {
+  vi.setSystemTime(Date.UTC(2026, 11, 29, 12));
+  vi.stubEnv("SAV_RETURN_CHINA", "Warehouse CN fixture");
+  const topic = mode === "address" || mode === "withdrawal" ? mode : "tracking";
+  const f = await followUpFixture();
+  const { shipmentId, orderId } = await seedOrder(f);
+  const id = f.receiptId;
+  const at = (await receipt(f))!.receivedAt;
+  const settings = await f.t.run(async (ctx) => {
+    const s = (await ctx.db.query("shopSettings").first())!;
+    await ctx.db.patch(s._id, { caseActionsAt: at - 1, caseFollowupsAt: at - 1 });
+    await ctx.db.patch(orderId, { customerLocale: "fr", placedAt: at - 86400000 });
+    if (topic !== "tracking") {
+      const m = (await ctx.db.query("supportMessages").first())!;
+      await ctx.db.patch(id, {
+        classification: {
+          ...classification,
+          version: 2,
+          confidence: 0.99,
+          category: topic === "address" ? "order_change" : "return_exchange",
+        },
+      });
+      await ctx.db.patch(m._id, {
+        text:
+          topic === "address"
+            ? "Je souhaite corriger mon adresse"
+            : "Je vous informe de ma rétractation.",
+      });
+      await ctx.db.patch(orderId, { destination: { country: "FR", zip: "75001", city: "Paris" } });
+    }
+    await ctx.db.patch(shipmentId, { eventAt: at });
+    return s._id;
+  });
+  const x = await f.t.query(internal.casePreview.inputs, { id, historical: false });
+  const args = {
+    receiptId: id,
+    key: x!.key!,
+    analysis: JSON.stringify({
+      language: "fr",
+      topic,
+      confidence: 0.99,
+      risk: false,
+      seeksRefund: topic === "tracking",
+      redundant: false,
+      brokenLink: false,
+      image: "none",
+    }),
+  };
+  expect(await f.t.mutation(internal.automaticReplies.queueCasePlan, args)).toBe("queued");
+  const job = (await f.t.run((ctx) => ctx.db.query("automaticReplies").order("desc").first()))!;
+  const claim = await f.t.mutation(internal.automaticReplies.claimSend, { id: job._id });
+  expect(claim?.gmail?.strictThread).toBe(true);
+  await f.t.mutation(internal.automaticReplies.sent, {
+    id: job._id,
+    providerId: "confirmed",
+    token: claim!.token,
+    gmailThreadId: "thread",
+  });
+  const r = (await receipt(f))!;
+  expect(r.casePending?.topic).toBe(topic);
+  expect(r.humanReview?.status).toBe("waiting_customer");
+  const due = r.casePending!.due;
+  const replay = await f.t.query(internal.casePreview.pending, { id, topic });
+  if (mode === "address") {
+    expect(replay.step).toBe("feasibility");
+    const reserved = {
+      id,
+      reply: job._id,
+      stage: "reserve" as const,
+      number: "SYNTHETIC-NEVER-REGISTER",
+      status: "InTransit",
+    };
+    expect(await f.t.mutation(internal.automaticReplies.addressCheck, reserved)).toBe(true);
+    expect(await f.t.mutation(internal.automaticReplies.addressCheck, reserved)).toBe(false);
+    return;
+  }
+  expect(replay.step).toBe(mode === "withdrawal" ? "arrival" : "carrier");
+  expect((await receipt(f))!.casePending?.due).toBe(due);
+  vi.setSystemTime(due);
+  await f.t.run(async (ctx) => {
+    const mailbox = (await ctx.db.query("gmailConnections").first())!;
+    await ctx.db.patch(mailbox._id, { lastSync: due });
+    if (mode === "disabled") await ctx.db.patch(settings, { caseFollowupsAt: undefined });
+    if (mode === "manual")
+      await ctx.db.patch(id, { humanReview: { ...r.humanReview!, updatedBy: f.shop.profileId } });
+    await ctx.db.patch(shipmentId, {
+      status: mode === "withdrawal" ? "Delivered" : "OutForDelivery",
+      milestones: mode === "withdrawal" ? { delivered: due } : undefined,
+      syncedAt: due,
+      events: [{ time: due, description: "Out for delivery", location: "" }],
+    });
+  });
+  for (let i = 0; i < 2; i++)
+    await f.t.mutation(internal.automaticReplies.checkPending, { id, due });
+  const updated = (await receipt(f))!;
+  if (mode === "disabled" || mode === "manual") {
+    expect(updated.casePending).toBeUndefined();
+    expect(
+      mode === "manual" ? updated.humanReview?.updatedBy : updated.humanReview?.requiresTeamAction,
+    ).toBeTruthy();
+    return;
+  }
+  expect(updated.casePending?.milestone).toBe("preparing");
+  for (let i = 0; i < 2; i++)
+    await f.t.mutation(internal.automaticReplies.queueNext, {
+      id,
+      reply: job._id,
+      quote:
+        mode === "withdrawal" ? { grams: 200, cents: 2500, updatedAt: job.createdAt } : undefined,
+    });
+  const rows = await f.t.run((ctx) => ctx.db.query("automaticReplies").collect());
+  const notices = rows.filter((v) => v.reassessment?.pending);
+  expect(notices).toHaveLength(1);
+  if (mode === "changed") await f.t.run((ctx) => ctx.db.patch(orderId, { cancelled: true }));
+  const send = await f.t.mutation(internal.automaticReplies.claimSend, { id: notices[0]._id });
+  expect(!!send?.gmail?.strictThread).toBe(mode !== "changed");
+  if (mode === "withdrawal") {
+    expect(notices[0].returnStep?.notifiedAt).toBe(at);
+    expect(notices[0].payload?.text).toContain("Warehouse CN fixture");
+  }
+});

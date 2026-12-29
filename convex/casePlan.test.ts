@@ -158,3 +158,21 @@ test("review invitations are context only for their own order, never a delivery 
   const x = plan({ survey: true, status: "Exception", detail: "backToSort" });
   expect(x.state === "ready" && x.text).toContain("retour du colis en centre de tri");
 });
+test("a confirmed reference can resume an identity check without revealing delivery details", () => {
+  const a = { ...initial, topic: "confirmation" as const };
+  const f = {
+    body: "Ma commande #1015",
+    category: "order_confirmation",
+    status: "Delivered",
+    identified: true,
+  };
+  const x = plan(f, a);
+  expect(x.state).toBe("ready");
+  if (x.state === "ready") {
+    expect(x.text).toContain("réception du paiement");
+    expect(x.text).not.toContain("https:");
+    expect(x.note).toBeUndefined();
+  }
+  const y = plan({ ...f, verified: false }, a);
+  expect(y.state === "ready" && y.text.includes("réception du paiement")).toBe(false);
+});

@@ -109,17 +109,17 @@ export async function replyTarget(
     .withIndex("by_receiptId", (q) => q.eq("receiptId", row.receiptId))
     .first();
   const copy = (await ctx.db.get(row.receiptId))?.gmailCopy;
+  const continuation = row.reassessment?.pending ?? row.reassessment?.supplier;
   return {
     mirror:
       copy?.status === "sent" && copy.sentMessageId
         ? { receipt: row.receiptId, ses: copy.sentMessageId }
         : undefined,
     id: connection._id,
-    threadId: parent?.gmailThreadId ?? row.reassessment?.supplier?.priorThread,
-    requirePrior:
-      !parent?.gmailThreadId && row.reassessment?.supplier?.priorThread ? true : undefined,
+    threadId: parent?.gmailThreadId ?? continuation?.priorThread,
+    requirePrior: !parent?.gmailThreadId && continuation?.priorThread ? true : undefined,
     after: parent?.receivedAt,
-    earlier: row.reassessment?.supplier?.earlier ?? row.claim?.earlier,
+    earlier: continuation?.earlier ?? row.claim?.earlier,
     ignoreSentId: row.reassessment?.prior ?? row.claim?.ignoreId ?? row.refund?.ignoreId,
     directIntake:
       row.reassessment &&

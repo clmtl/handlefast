@@ -1070,3 +1070,69 @@ export const checkClarification = internalAction({
   },
 });
 import { compactJpeg } from "./lib/compactJpeg";
+
+// A feasibility question never submits an address or requests a redirection.
+export const addressOptions = internalAction({
+  args: { id: v.id("emailReceipts"), reply: v.id("automaticReplies") },
+  returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    const s = await ctx.runQuery(internal.automaticReplies.pendingSource, args);
+    if (!s || s.step !== "feasibility") return null;
+    const { number, status } = s;
+    const update = (stage: "reserve" | "sent" | "failed"): Promise<boolean> =>
+      ctx.runMutation(internal.automaticReplies.addressCheck, { ...args, stage, number, status });
+    const text =
+      "Information only. Is a delivery address correction still possible? Please confirm the local carrier, the applicable procedure and any deadline. Do not change the address, redirect, hold or cancel the parcel. No charges or replacement authorized.";
+    try {
+      const f = await verify(s.input),
+        p = f?.data.parcels[0];
+      if (
+        !f ||
+        f.bound.activeId ||
+        f.data.ticketUnavailable ||
+        f.data.trackingUnavailable ||
+        f.data.stage !== "Shipped" ||
+        f.data.parcels.length !== 1 ||
+        !p ||
+        p.degraded ||
+        p.number !== number ||
+        !(p.status === status || (p.status === "T" && status === "InTransit"))
+      )
+        throw Error("changed");
+      const preview = await f.bound.reviewedQuestion(9, text);
+      if (!preview.key || !(await update("reserve"))) return null;
+      const refreshed = await verify(s.input);
+      if (
+        !refreshed ||
+        refreshed.bound.activeId ||
+        refreshed.data.stage !== f.data.stage ||
+        refreshed.data.ticketUnavailable ||
+        refreshed.data.trackingUnavailable ||
+        refreshed.data.parcels.length !== 1 ||
+        refreshed.data.parcels[0].number !== number ||
+        refreshed.data.parcels[0].status !== p.status
+      )
+        throw Error("stale");
+      const started = Date.now();
+      const result = await refreshed.bound.reviewedQuestion(9, text, preview.key);
+      if (
+        !result.ticket ||
+        !(await ctx.runMutation(internal.flowWatch.enroll, {
+          input: s.input,
+          ticket: result.ticket,
+          started,
+          stage: f.data.stage,
+          claim: false,
+          urgentOnce: true,
+          receiptId: args.id,
+          anchor: questionHash(text),
+        }))
+      )
+        throw Error("unconfirmed");
+      await update("sent");
+    } catch {
+      await update("failed");
+    }
+    return null;
+  },
+});

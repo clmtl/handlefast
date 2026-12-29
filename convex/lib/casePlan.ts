@@ -30,6 +30,7 @@ export type Facts = {
   body: string;
   files: number;
   verified: boolean;
+  identified?: boolean;
   status: string;
   event: number;
   detail?: string;
@@ -112,6 +113,18 @@ const phrases = {
     "El seguimiento indica la llegada del vuelo internacional",
     "Die Sendungsverfolgung meldet die Ankunft des internationalen Flugs",
     "Tracking shows that the international flight has arrived",
+  ),
+  confirmed: say(
+    "Merci pour la référence. Nous avons retrouvé votre commande et confirmé la réception du paiement.",
+    "Gracias por la referencia. Hemos localizado tu pedido y confirmado la recepción del pago.",
+    "Vielen Dank für die Bestellnummer. Wir haben Ihre Bestellung gefunden und den Zahlungseingang bestätigt.",
+    "Thank you for the reference. We found your order and confirmed receipt of payment.",
+  ),
+  missingAddress: say(
+    "Si vous ne nous avez pas encore envoyé l’adresse complète, merci de préciser la rue, le numéro, le complément éventuel, la ville, le code postal et le pays.",
+    "Si aún no nos has enviado la dirección completa, indícanos la calle, el número, el piso si procede, la ciudad, el código postal y el país.",
+    "Falls uns Ihre vollständige Adresse noch nicht vorliegt, teilen Sie uns bitte Straße, Hausnummer, Adresszusatz, Ort, Postleitzahl und Land mit.",
+    "If you have not already sent the full address, please include the street, number, unit, city, postcode and country.",
   ),
   identity: say(
     "Pour vérifier l’achat, pouvez-vous nous écrire depuis l’adresse utilisée lors de la commande et préciser sa référence si vous en disposez ? Si vous avez commandé par téléphone, indiquez le numéro utilisé.",
@@ -196,6 +209,12 @@ const phrases = {
     "Hemos recibido tu solicitud de cambio de dirección. Nuestro equipo comprobará si aún es posible corregirla. El cambio no está confirmado.",
     "Wir haben Ihre Adressanfrage erhalten und prüfen, ob eine Korrektur noch möglich ist. Eine Änderung ist nicht bestätigt.",
     "We have received your address request. Our team will check whether a correction is still possible. No change has been confirmed.",
+  ),
+  returnOnDelivery: say(
+    "Merci d’attendre la livraison. Nous vous communiquerons les consignes de retour dès que la livraison sera confirmée. Votre demande est déjà enregistrée.",
+    "Por favor, espera a la entrega. Te enviaremos las instrucciones de devolución cuando se confirme la entrega. Tu solicitud ya está registrada.",
+    "Bitte warten Sie die Zustellung ab. Sobald die Zustellung bestätigt ist, senden wir Ihnen die Rücksendeanleitung. Ihr Widerruf ist bereits erfasst.",
+    "Please wait for delivery. We will send the return instructions when delivery is confirmed. Your withdrawal is already recorded.",
   ),
   wait: say(
     "Votre demande est enregistrée. Merci de patienter jusqu’à la livraison. Si vous ne souhaitez pas garder l’article, signalez-nous sa réception pour obtenir les instructions de retour.",
@@ -292,6 +311,22 @@ export function planCase(f: Facts, a: Reading) {
       note =
         "Photos reçues. Examiner le défaut, la variante, le stock et l’accord du client avant toute offre ou réexpédition. Ne pas redemander les mêmes preuves.";
     }
+  } else if (
+    f.identified &&
+    f.verified &&
+    a.topic === "confirmation" &&
+    f.category === "order_confirmation" &&
+    !a.seeksRefund &&
+    !a.brokenLink &&
+    !f.files &&
+    !f.investigation &&
+    f.body.length <= 160 &&
+    !/[€$?]|rembours|reembols|cancel|annul|storn|erstatt|refund|delivery|livraison|entrega|lieferung/i.test(
+      f.body,
+    )
+  ) {
+    add("confirmed");
+    note = "";
   } else if (!f.verified || (a.topic === "confirmation" && f.category === "order_confirmation")) {
     if (
       !["confirmation", "withdrawal", "tracking"].includes(a.topic) ||
@@ -308,6 +343,8 @@ export function planCase(f: Facts, a: Reading) {
     )
       return hold("identity");
     add("identity");
+    if (a.topic === "confirmation")
+      note = "Vérifier la référence à la prochaine réponse du client.";
   } else {
     if (
       f.files ||
@@ -350,11 +387,14 @@ export function planCase(f: Facts, a: Reading) {
     else if (!f.url && !exception && !a.brokenLink) return hold("link");
     if (!address && a.topic !== "timing") parts.push(c.delay + " " + c.where);
     if (a.topic === "deadline" && a.confidence >= 0.92) add("deadline");
-    if (address) add(label || exception ? "checkAddress" : "address");
+    if (address) {
+      add(label || exception ? "checkAddress" : "address");
+      if (label && !/\d{4,6}/.test(f.body) && !f.prior.length) add("missingAddress");
+    }
     if (f.investigation) add("investigation");
     else if (delay) add("delay");
     if (!withdrawal && a.seeksRefund) add(delay ? "money" : "wait");
-    else if (withdrawal) add(exception ? "money" : "wait");
+    else if (withdrawal) add("returnOnDelivery");
     if (
       !withdrawal &&
       (address ||
