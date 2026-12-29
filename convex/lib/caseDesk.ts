@@ -156,7 +156,7 @@ export async function caseInfo(ctx: QueryCtx, r: R) {
       : limited
         ? "Rapprochement à vérifier."
         : w?.escalated || waiting || w?.uncertain
-          ? w.note
+          ? [w.note, r.caseNote].filter(Boolean).join(" ")
           : (r.caseNote ?? ""),
     links: list
       .filter((x) => x.r._id !== r._id)
@@ -168,4 +168,25 @@ export async function caseInfo(ctx: QueryCtx, r: R) {
         state: x.r.humanReview?.status ?? "open",
       })),
   };
+}
+
+// A narrow acknowledgment can be classified without interpreting quoted mail.
+export function shortThanks(input: string) {
+  const text = input
+    .split(
+      /\n(?:Enviado desde Outlook para Android<https:\/\/aka\.ms\/AAb9ysg>|_{5,}|-----Original Message-----|>)/i,
+    )[0]
+    .trim();
+  return /^(?:(?:recibido|entendido|d.accord|bien reçu|ok|verstanden|got it)[\s!,.]*)?(?:merci(?: beaucoup)?(?: pour votre réponse)?|(?:muchas )?gracias(?: por (?:su|tu) (?:atención|respuesta))?|vielen dank|danke|thank you|thanks)[\s!,.]*(?:felices fiestas[\s!,.]*)?(?:saludos|cordialement|grüße)?[\s!,.]*$/iu.test(
+    text,
+  );
+}
+export function pitch(input: string) {
+  const body = input.split(/\n(?:On .+ wrote:|>|_{5,})/i)[0];
+  return (
+    /\bcollaboration\b/i.test(body) &&
+    /\brevenue\b/i.test(body) &&
+    /\b(?:compensate|commission)\b/i.test(body) &&
+    !/order|refund|delivery|return|support|parcel|purchas|complaint|cancel|chargeback/i.test(body)
+  );
 }

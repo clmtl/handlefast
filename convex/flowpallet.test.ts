@@ -1106,6 +1106,8 @@ test("case reminders respect absolute escalation, suspension, urgent and normal 
   const hour = 3600000;
   const w = { started: 0, stage: "Shipped", reminders: 0, paused: false };
   expect(caseReminder(w, 0)).toBe(24 * hour);
+  expect(caseReminder({ ...w, urgentOnce: true }, 0)).toBe(6 * hour);
+  expect(caseReminder({ ...w, urgentOnce: true, reminders: 1 }, 0)).toBeNull();
   expect(caseReminder({ ...w, reminders: 1 }, 0)).toBe(48 * hour);
   expect(caseReminder({ ...w, reminders: 2 }, 0)).toBeNull();
   expect(caseReminder({ ...w, paused: true }, 0)).toBeNull();

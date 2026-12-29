@@ -28,6 +28,7 @@ export function caseReminder(
     lastReminder?: number;
     stage: string;
     verifiedPhone?: boolean;
+    urgentOnce?: boolean;
     reminders: number;
     paused: boolean;
   },
@@ -35,7 +36,7 @@ export function caseReminder(
 ) {
   const hour = 3600000;
   if (w.paused || now >= w.started + 72 * hour) return null;
-  if (w.verifiedPhone || ["Sourcing", "Processing"].includes(w.stage))
+  if (w.urgentOnce || w.verifiedPhone || ["Sourcing", "Processing"].includes(w.stage))
     return w.reminders || w.lastReminder ? null : w.started + 6 * hour;
   return reminderAt(w.started, w.reminders, false, w.lastReminder);
 }
