@@ -63,6 +63,43 @@ export const enable = internalMutation({
     return shops.length;
   },
 });
+export const configureCases = internalMutation({
+  args: {
+    organizationId: v.id("organizations"),
+    shops: v.array(v.id("shops")),
+    enabled: v.boolean(),
+  },
+  returns: v.number(),
+  handler: async (ctx, { organizationId, shops, enabled }) => {
+    if (shops.length !== 9 || new Set(shops).size !== 9) throw Error("Scope");
+    for (const shopId of shops) {
+      const shop = await ctx.db.get(shopId);
+      const settings = await ctx.db
+        .query("shopSettings")
+        .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
+        .unique();
+      const c = await ctx.db
+        .query("shopifyConnections")
+        .withIndex("by_shopId", (q) => q.eq("shopId", shopId))
+        .unique();
+      if (
+        shop?.organizationId !== organizationId ||
+        !settings ||
+        (enabled &&
+          (!settings.reassessmentSince ||
+            !effectiveReplyPolicy(settings).enabled ||
+            requiresSavApproval() ||
+            c?.status !== "active" ||
+            !trackingUpdateShop(c.domain)))
+      )
+        throw Error("Disabled");
+      await ctx.db.patch(settings._id, {
+        caseActionsAt: enabled ? (settings.caseActionsAt ?? Date.now()) : undefined,
+      });
+    }
+    return shops.length;
+  },
+});
 export const source = internalQuery({
   args: arg,
   handler: (ctx, { id, reviewedMissingOrder }) =>

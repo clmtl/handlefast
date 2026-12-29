@@ -502,6 +502,7 @@ export default defineSchema({
     autoReplyRevision: v.optional(v.number()),
     autoReplyActivatedAt: v.optional(v.number()),
     reassessmentSince: v.optional(v.number()),
+    caseActionsAt: v.optional(v.number()),
     parcelsActivatedAt: v.optional(v.number()),
     closuresActivatedAt: v.optional(v.number()),
     identificationActivatedAt: v.optional(v.number()),

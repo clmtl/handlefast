@@ -167,6 +167,14 @@ export const reserve = internalMutation({
       c.spec.item !== x.order?.items[c.analysis.line]?.id
     )
       return false;
+    if (effect === "authorize") {
+      const settings = await ctx.db
+        .query("shopSettings")
+        .withIndex("by_shopId", (q) => q.eq("shopId", x.r.shopId))
+        .unique();
+      // Customer consent permits an offer, never a warehouse instruction.
+      if (settings?.caseActionsAt) return false;
+    }
     if (effect === "open") {
       if (
         c.state !== "scheduled" ||

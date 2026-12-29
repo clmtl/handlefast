@@ -1100,3 +1100,16 @@ test("ignores robot acknowledgements for the activity deadline and removes links
   expect(watchSignal([row, bot], "11", questionHash("Question"))?.at).toBeUndefined();
   expect(watchSignal([row, agent], "11", questionHash("Other"))).toBeUndefined();
 });
+
+import { caseReminder } from "./lib/supplierMemory";
+test("case reminders respect absolute escalation, suspension, urgent and normal budgets", () => {
+  const hour = 3600000;
+  const w = { started: 0, stage: "Shipped", reminders: 0, paused: false };
+  expect(caseReminder(w, 0)).toBe(24 * hour);
+  expect(caseReminder({ ...w, reminders: 1 }, 0)).toBe(48 * hour);
+  expect(caseReminder({ ...w, reminders: 2 }, 0)).toBeNull();
+  expect(caseReminder({ ...w, paused: true }, 0)).toBeNull();
+  expect(caseReminder({ ...w, lastReminder: 55 * hour, reminders: 1 }, 72 * hour)).toBeNull();
+  expect(caseReminder({ ...w, stage: "Processing" }, 0)).toBe(6 * hour);
+  expect(caseReminder({ ...w, stage: "Processing", reminders: 1 }, 0)).toBeNull();
+});
