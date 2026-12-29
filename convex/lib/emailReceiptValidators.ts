@@ -35,6 +35,7 @@ export const receiptFields = {
   deskChecked: v.optional(v.number()),
   caseNote: v.optional(v.string()),
   caseChecked: v.optional(v.number()),
+  caseFollowupChecked: v.optional(v.number()),
   organizationId: v.id("organizations"),
   shopId: v.id("shops"),
   routeId: v.id("inboundEmailRoutes"),

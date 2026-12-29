@@ -31,6 +31,7 @@ export type Facts = {
   verified: boolean;
   status: string;
   event: number;
+  detail?: string;
   at: number;
   url: string;
   late: boolean;
@@ -41,6 +42,42 @@ export type Facts = {
 type Language = Exclude<Reading["language"], "other">;
 const say = (fr: string, es: string, de: string, en: string) => ({ fr, es, de, en });
 const phrases = {
+  returning: say(
+    "Le suivi indique un retour à l’expéditeur en cours",
+    "El seguimiento indica que el paquete está de vuelta al remitente",
+    "Laut Sendungsverfolgung geht das Paket an den Absender zurück",
+    "Tracking shows the parcel is returning to the sender",
+  ),
+  relabel: say(
+    "Le suivi signale un changement d’étiquette. Le nouveau numéro reste à vérifier",
+    "El seguimiento indica un cambio de etiqueta. Falta confirmar el nuevo número",
+    "Die Sendung wurde zur Neuetikettierung gemeldet. Die neue Nummer muss noch geprüft werden",
+    "Tracking shows relabelling. The new tracking number still needs verification",
+  ),
+  contact: say(
+    "Le transporteur signale une tentative infructueuse liée aux coordonnées de contact",
+    "El transportista indica un intento fallido por un problema con los datos de contacto",
+    "Der Zusteller meldet einen fehlgeschlagenen Versuch wegen der Kontaktdaten",
+    "The carrier reports a failed delivery attempt due to contact details",
+  ),
+  local: say(
+    "Le colis a été remis au transporteur local",
+    "El paquete se ha entregado al transportista local",
+    "Die Sendung wurde dem örtlichen Zusteller übergeben",
+    "The parcel was handed to the local carrier",
+  ),
+  sorting: say(
+    "Votre colis est arrivé en centre de tri",
+    "Tu paquete llegó a un centro de clasificación",
+    "Ihre Sendung ist im Sortierzentrum eingetroffen",
+    "Your parcel arrived at a sorting facility",
+  ),
+  flight: say(
+    "Le suivi indique l’arrivée du vol international",
+    "El seguimiento indica la llegada del vuelo internacional",
+    "Die Sendungsverfolgung meldet die Ankunft des internationalen Flugs",
+    "Tracking shows that the international flight has arrived",
+  ),
   identity: say(
     "Pour vérifier l’achat, pouvez-vous nous écrire depuis l’adresse utilisée lors de la commande et préciser sa référence si vous en disposez ? Si vous avez commandé par téléphone, indiquez le numéro utilisé.",
     "Para localizar la compra, ¿podrías escribirnos desde el correo utilizado al comprar e indicarnos la referencia si la tienes? Si compraste con un teléfono, indícanos el número utilizado.",
@@ -141,12 +178,23 @@ const phrases = {
 export function planCase(f: Facts, a: Reading) {
   const hold = (reason: string) => ({ state: "review" as const, reason });
   const lang = a.language;
+  // For a verified delivery question, a lower-confidence distinction between
+  // date and tracking can still yield the same factual scan. No operation.
+  const factual =
+    f.verified &&
+    !a.seeksRefund &&
+    !f.files &&
+    ["tracking", "deadline"].includes(a.topic) &&
+    ["other", "delivery_issue", "tracking_issue", "delivery_deadline", "order_status"].includes(
+      f.category,
+    ) &&
+    (f.status === "Exception" || (f.status === "InTransit" && !!f.detail));
   if (
     lang === "other" ||
     f.language !== lang ||
     a.risk ||
     !Number.isFinite(a.confidence) ||
-    a.confidence < 0.92 ||
+    a.confidence < (factual ? 0.88 : 0.92) ||
     a.confidence > 1 ||
     a.redundant ||
     riskHistory(f.body) ||
@@ -191,7 +239,7 @@ export function planCase(f: Facts, a: Reading) {
       note =
         "Photos reçues. Examiner le défaut, la variante, le stock et l’accord du client avant toute offre ou réexpédition. Ne pas redemander les mêmes preuves.";
     }
-  } else if (!f.verified) {
+  } else if (!f.verified || (a.topic === "confirmation" && f.category === "order_confirmation")) {
     if (
       !["confirmation", "withdrawal", "tracking"].includes(a.topic) ||
       product ||
@@ -228,14 +276,21 @@ export function planCase(f: Facts, a: Reading) {
       timeZone: "Europe/Paris",
       dateStyle: "long",
     }).format(f.event);
-    parts.push(
-      phrases[exception ? "exception" : label ? "label" : "transit"][lang] + " (" + date + ").",
-    );
+    const detail = exception
+      ? f.detail === "returning" || f.detail === "relabel" || f.detail === "contact"
+        ? f.detail
+        : "exception"
+      : label
+        ? "label"
+        : f.detail === "local" || f.detail === "sorting" || f.detail === "flight"
+          ? f.detail
+          : "transit";
+    parts.push(phrases[detail][lang] + " (" + date + ").");
     if (f.url && !exception && !a.brokenLink) parts.push(c.track + "\n" + f.url);
     else if (!f.url && !exception && !a.brokenLink) return hold("link");
     if (!address) parts.push(c.delay + " " + c.where);
-    if (a.topic === "deadline") add("deadline");
-    if (address) add(label ? "checkAddress" : "address");
+    if (a.topic === "deadline" && a.confidence >= 0.92) add("deadline");
+    if (address) add(label || exception ? "checkAddress" : "address");
     if (f.investigation) add("investigation");
     else if (delay) add("delay");
     if (!withdrawal && a.seeksRefund) add(delay ? "money" : "wait");

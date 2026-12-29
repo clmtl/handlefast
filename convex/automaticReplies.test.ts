@@ -5491,3 +5491,58 @@ test.each([
   expect(await f.t.mutation(run, { ...args, preview: false })).toBe("scheduled");
   expect(await f.t.mutation(run, { ...args, preview: false })).toBe("protected");
 });
+
+test.each([
+  "normal",
+  "changed",
+  "disabled",
+])("new follow-up is opt-in and binds the latest facts at dispatch (%s)", async (mode) => {
+  const f = await followUpFixture();
+  const { orderId, shipmentId } = await seedOrder(f);
+  const id = f.receiptId;
+  const read = (historical = false) => f.t.query(internal.casePreview.inputs, { id, historical });
+  const receiptRow = await receipt(f);
+  if (!receiptRow) throw Error();
+  const at = receiptRow.receivedAt;
+  const settings = await f.t.run(async (ctx) => {
+    const s = await ctx.db.query("shopSettings").first();
+    if (!s) throw Error();
+    await ctx.db.patch(s._id, { caseActionsAt: at - 1, caseFollowupsAt: at + 1 });
+    await ctx.db.patch(orderId, { customerLocale: "fr", placedAt: at - 86400000 });
+    await ctx.db.patch(shipmentId, { eventAt: at });
+    return s._id;
+  });
+  expect(await read()).toBeNull();
+  expect(await read(true)).toBeNull();
+  await f.t.run(async (ctx) => ctx.db.patch(settings, { caseFollowupsAt: at - 1 }));
+  const x = await read();
+  expect(x?.facts.verified).toBe(true);
+  if (!x?.key) throw Error("no key");
+  const args = {
+    receiptId: id,
+    key: x.key,
+    analysis: JSON.stringify({
+      language: "fr",
+      topic: "tracking",
+      confidence: 0.99,
+      risk: false,
+      seeksRefund: false,
+      redundant: false,
+      brokenLink: false,
+      image: "none",
+    }),
+  };
+  const queue = internal.automaticReplies.queueCasePlan;
+  expect(await f.t.mutation(queue, { ...args, key: "not-the-key" })).toBe("changed");
+  expect(await f.t.mutation(queue, args)).toBe("queued");
+  expect(await f.t.mutation(queue, args)).toBe("changed");
+  const job = await f.t.run((ctx) => ctx.db.query("automaticReplies").order("desc").first());
+  if (!job) throw Error();
+  expect(job.plan?.intent).toBe("auto_case_tracking");
+  if (mode === "disabled")
+    await f.t.run((ctx) => ctx.db.patch(settings, { caseFollowupsAt: undefined }));
+  if (mode === "changed") await f.t.run((ctx) => ctx.db.patch(shipmentId, { status: "Delivered" }));
+  const outcome = await f.t.mutation(internal.automaticReplies.claimSend, { id: job._id });
+  if (mode === "normal") expect(outcome?.gmail?.strictThread).toBe(true);
+  else expect(outcome).toBeNull();
+});

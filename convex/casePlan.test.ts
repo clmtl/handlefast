@@ -101,3 +101,24 @@ test("photos can clarify usage and document a defect but cannot authorize a repl
   );
   expect(x.state === "ready" && x.note).toContain("stock");
 });
+test("an order confirmation question cannot reveal a delivered candidate", () => {
+  const x = plan(
+    { category: "order_confirmation", status: "Delivered" },
+    { topic: "confirmation" },
+  );
+  expect(x.state === "ready" && x.text).toContain("vérifier l’achat");
+  expect(x.state === "ready" && x.text).not.toContain("ONLY-THIS-ORDER");
+});
+test("only verified factual scans can use the narrower uncertainty margin", () => {
+  const x = plan({ detail: "sorting" }, { topic: "deadline", confidence: 0.89 });
+  expect(x.state === "ready" && x.text).toContain("centre de tri");
+  expect(x.state === "ready" && x.text).not.toContain("contrainte de date");
+  expect(plan({}, { confidence: 0.89, seeksRefund: true }).state).toBe("review");
+  expect(plan({ verified: false }, { confidence: 0.89 }).state).toBe("review");
+  expect(plan({}, { confidence: 0.87 }).state).toBe("review");
+});
+test("relabelled shipments cannot repeat stale tracking links", () => {
+  const x = plan({ status: "Exception", detail: "relabel", investigation: true });
+  expect(x.state === "ready" && x.text).toContain("étiquette");
+  expect(x.state === "ready" && x.text).not.toContain("ONLY-THIS-ORDER");
+});

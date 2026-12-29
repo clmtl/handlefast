@@ -744,7 +744,9 @@ export const routeCase = internalMutation({
         ) ||
         attempts[0]?.receiptId !== watch.receiptId ||
         attempts[0]?.status !== "sent" ||
-        attempts[0]?.plan?.intent !== "case_followup" ||
+        !["case_followup", "auto_case_tracking", "auto_case_deadline"].includes(
+          attempts[0]?.plan?.intent ?? "",
+        ) ||
         attempts[0]?.sendProvider !== "gmail" ||
         !attempts[0]?.providerId ||
         attempts[0]?.payload?.to[0] !== t.email ||
