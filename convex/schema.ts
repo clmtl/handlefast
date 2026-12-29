@@ -504,6 +504,7 @@ export default defineSchema({
     autoReplyActivatedAt: v.optional(v.number()),
     reassessmentSince: v.optional(v.number()),
     caseActionsAt: v.optional(v.number()),
+    caseFollowupsAt: v.optional(v.number()),
     stockNotices: v.optional(
       v.array(
         v.object({
