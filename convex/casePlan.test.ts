@@ -146,3 +146,15 @@ test("delivery-time remarks require new, verified progress beyond the previous r
   ])
     expect(plan({ ...f, ...changes }, a).state).toBe("review");
 });
+import { quotedSurvey } from "./lib/casePlan";
+test("review invitations are context only for their own order, never a delivery instruction", () => {
+  const mail =
+    "Toujours en attente\n\n> Votre avis sur votre commande récente #1234\n> Commander à nouveau";
+  expect(quotedSurvey(mail, "#1234")).toBe(true);
+  expect(quotedSurvey(mail, "#123")).toBe(false);
+  expect(quotedSurvey("Votre avis sur votre commande #1234", "#1234")).toBe(false);
+  expect(quotedSurvey("Merci\n> Votre avis sur votre commande #1234 #5678", "#1234")).toBe(false);
+  expect(plan({ survey: true, body: "Merci" }, { topic: "review" }).state).toBe("review");
+  const x = plan({ survey: true, status: "Exception", detail: "backToSort" });
+  expect(x.state === "ready" && x.text).toContain("retour du colis en centre de tri");
+});
