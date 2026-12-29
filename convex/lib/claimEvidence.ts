@@ -12,7 +12,7 @@ export const digest = (data: Uint8Array | string) =>
   createHash("sha256").update(data).digest("hex");
 export const nonce = (bytes: number) => randomBytes(bytes).toString("hex");
 // Strip all app-specific segments (including EXIF, GPS, thumbnails) and comments, including between progressive scans.
-export function cleanJpeg(input: ArrayBuffer, stripTrailer = false) {
+export function cleanJpeg(input: ArrayBuffer, stripTrailer = false, forAnalysis = false) {
   const b = Buffer.from(input);
   if (b.length > 7_000_000 || b.readUInt16BE() !== 0xffd8) throw Error("Unsupported");
   const out = [b.subarray(0, 2)];
@@ -31,7 +31,12 @@ export function cleanJpeg(input: ArrayBuffer, stripTrailer = false) {
     const n = b.readUInt16BE(offset);
     if (n < 2 || offset + n > b.length) throw Error("Invalid");
     if (tag <= 194) {
-      if (frame || n < 8 || b.readUInt16BE(offset + 3) * b.readUInt16BE(offset + 5) > 24000000)
+      if (
+        frame ||
+        n < 8 ||
+        b.readUInt16BE(offset + 3) * b.readUInt16BE(offset + 5) >
+          (forAnalysis ? 25_000_000 : 24_000_000)
+      )
         throw Error("Frame");
       frame = true;
     }
@@ -55,16 +60,14 @@ export function cleanJpeg(input: ArrayBuffer, stripTrailer = false) {
   }
   throw Error("Incomplete");
 }
-export async function pictures(blob: Blob | null, count: number, inspectOnly = false) {
+export async function pictures(blob: Blob | null, count: number) {
   if (!blob || blob.size > 18000000 || count < 1 || count > 3) throw Error("Size");
   const m = await PostalMime.parse(await blob.arrayBuffer());
   if (m.attachments.length !== count) throw Error("Mismatch");
   return m.attachments.map((x) => {
     if (x.mimeType !== "image/jpeg" || !(x.content instanceof ArrayBuffer)) throw Error("Format");
-    if (x.content.byteLength > (inspectOnly ? 7_000_000 : 4_000_000)) throw Error("Size");
-    // Some mobile cameras append a video or thumbnail. Discard all bytes
-    // after the JPEG end marker for inspection only. Never forward them.
-    return cleanJpeg(x.content, inspectOnly);
+    if (x.content.byteLength > 4_000_000) throw Error("Size");
+    return cleanJpeg(x.content);
   });
 }
 const rules =
