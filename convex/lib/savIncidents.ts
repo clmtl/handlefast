@@ -1,6 +1,6 @@
 import type { Doc } from "../_generated/dataModel";
 import { deliveryBusinessDay, deliveryDeadline } from "./deliveryPolicy";
-import type { FlowResult } from "./flowLogistics";
+import { corroboratedStatus, type FlowResult } from "./flowLogistics";
 import type { IncidentReason, IncidentStep } from "./incidentModel";
 import { copy, type SavLanguage } from "./savCopy";
 import { shipmentTrackingUrl } from "./storefrontTrackingShops";
@@ -193,7 +193,13 @@ export function decideIncident(opts: {
       p.number !== s.number ||
       (opts.reported &&
         ![p.number, p.localNumber].some((n) => n && n.toUpperCase() === opts.reported)) ||
-      s.status !== p.status ||
+      s.status !==
+        corroboratedStatus(
+          p,
+          movement && s.registered && s.syncedAt && s.syncedAt >= movement && s.syncedAt <= now
+            ? { number: s.number, status: s.status, time: movement }
+            : undefined,
+        ) ||
       !s.syncedAt ||
       (!["Delivered", "Returned"].includes(s.status) && now - s.syncedAt > 12 * hour)
     )

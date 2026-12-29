@@ -220,3 +220,58 @@ test("reviewed return offers require a matching order and direct request", () =>
   expect(sealedPackage("Ich habe die Packung nicht geöffnet.", "Guten Tag")).toBe(false);
   expect(purchaseQuestion("Is your store currently open to new purchases?")?.language).toBe("en");
 });
+
+import { corroboratedStatus } from "./lib/flowLogistics";
+import { compose } from "./lib/reassessmentCopy";
+test.each([
+  ["T", "InTransit"],
+  ["D", "Delivered"],
+  ["E", "Exception"],
+])("corroborate %s only against the same verified scan", (code, status) => {
+  const p = {
+    number: "abc",
+    localNumber: "",
+    carrier: "yunexpress",
+    localCarrier: "",
+    degraded: false,
+    status: code,
+    confirmLocally: true,
+    lastScan: 1234,
+  };
+  const item = { status, number: "abc", time: 1234 };
+  expect(corroboratedStatus(p, item)).toBe(status);
+  expect(corroboratedStatus(p, { ...item, time: 1235 })).toBe(code);
+  expect(corroboratedStatus(p, { ...item, number: "xyz" })).toBe(code);
+  expect(corroboratedStatus(p, { ...item, status: "Returned" })).toBe(code);
+  expect(corroboratedStatus({ ...p, carrier: "other" }, item)).toBe(code);
+  expect(corroboratedStatus({ ...p, degraded: true }, item)).toBe(code);
+});
+test("first delivery check requires the matching date and no previous answer", () => {
+  const at = Date.UTC(2026, 1, 1);
+  const s = {
+    shop: { name: "Test" },
+    order: { placedAt: at - 1000 },
+    timezone: "UTC",
+    first: true,
+    receivedAt: at + 1,
+    scan: at,
+    shipment: { status: "Delivered", milestones: { delivered: at } },
+  } as Checked;
+  const plan = {
+    language: "es",
+    choice: "delivered",
+    confidence: 0.99,
+    opening: "Untrusted",
+    policy: false,
+    deadline: false,
+    map: false,
+    suppliedEmail: false,
+    needsAction: false,
+  } as const;
+  expect(compose(s, plan)).toContain("febrero");
+  expect(compose(s, plan)).not.toContain("Untrusted");
+  expect(compose({ ...s, previous: "already asked" }, plan)).toBeNull();
+  expect(compose({ ...s, scan: at + 1 }, plan)).toBeNull();
+  expect(compose({ ...s, first: false }, plan)).toBeNull();
+  expect(sufficient("delivered", 0.9, 0.99)).toBe(false);
+});
