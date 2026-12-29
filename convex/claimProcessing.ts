@@ -179,7 +179,9 @@ export const process = internalAction({
               effect: "authorize",
             }))
           )
-            return hold("Confirmation à contrôler.");
+            return hold(
+              "Accord reçu. Vérifier la variante et le stock puis valider manuellement le renvoi. Aucun renvoi demandé.",
+            );
           if ((await bound.claimThread(thread, c.ticketId, "authorize")) !== "free")
             throw Error("Changed");
           return finish({
