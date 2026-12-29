@@ -40,7 +40,6 @@ import {
   trustedBuyer,
 } from "./lib/changePolicy";
 import { claimFor, claimSent, claimStop, registerClaim, validClaimSend } from "./lib/claimDesk";
-import { repeatedUpdate } from "./lib/supplierMemory";
 import { running, scheduleClosure, stopClosure, validClosureSend } from "./lib/closureDesk";
 import { emailOrderReferences } from "./lib/commerceModel";
 import { sha256 } from "./lib/commerceSecrets";
@@ -91,6 +90,7 @@ import { shopifyContactAddress } from "./lib/shopifyContact";
 import { normalizeCustomerLocale } from "./lib/shopLanguage";
 import { gmailConnection, shopSender } from "./lib/shopSender";
 import { trackingUpdateShop } from "./lib/storefrontTrackingShops";
+import { repeatedUpdate } from "./lib/supplierMemory";
 import {
   aiActor,
   attribute,
@@ -395,6 +395,15 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
       !trackingUpdateShop(domain) ||
       !(await gmailConnection(ctx, receipt.shopId)) ||
       sensitiveProduct(`${original} ${message.subject ?? ""}`)
+    )
+      return { blocked: "human_required" } as const;
+    // Route shop-level questions to the delayed template handler. Sending
+    // them to the product planner used to trigger three out-of-scope attempts.
+    const storefront = trackingUpdateShop(domain);
+    if (
+      ["presales", "other"].includes(classification.category) &&
+      storefront &&
+      storefrontQuestion(message.text, message.subject ?? "", storefront.origins[0])
     )
       return { blocked: "human_required" } as const;
     const conversationId = message.conversationId;
@@ -1734,11 +1743,19 @@ async function retryGeneration(ctx: MutationCtx, row: Doc<"automaticReplies">) {
   return true;
 }
 export const preparationFailed = internalMutation({
-  args: { id: v.id("automaticReplies"), token: v.string() },
+  args: {
+    id: v.id("automaticReplies"),
+    token: v.string(),
+    productHandoff: v.optional(v.boolean()),
+  },
   returns: v.null(),
-  handler: async (ctx, { id, token }) => {
+  handler: async (ctx, { id, token, productHandoff }) => {
     const row = await ctx.db.get(id);
     if (row?.status === "generating" && row.token === token) {
+      if (productHandoff) {
+        await stop(ctx, row, "human_required");
+        return null;
+      }
       if (await retryGeneration(ctx, row)) return null;
       await ctx.db.patch(id, {
         status: "failed",
@@ -3847,9 +3864,10 @@ export const supplierUpdate = internalMutation({
 
 import {
   acknowledgeOnly,
-  purchaseQuestion,
-  instructionsAfterOffer,
   followText,
+  instructionsAfterOffer,
+  purchaseQuestion,
+  storefrontQuestion,
 } from "./lib/deskReplies";
 export const simpleDesk = internalMutation({
   args: { receiptId: v.id("emailReceipts"), preview: v.boolean() },
@@ -3862,26 +3880,36 @@ export const simpleDesk = internalMutation({
       .query("supportMessages")
       .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
       .unique();
+    const conn = await ctx.db
+      .query("shopifyConnections")
+      .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
+      .unique();
+    const storefront = trackingUpdateShop(conn?.domain ?? "");
     if (
       !m?.text ||
-      !m.subject ||
       m.attachmentCount ||
       m.direction !== "inbound" ||
       r.automationBlock === "human_takeover" ||
       !r.autoReplyEligibility?.eligible ||
       r.classification?.source !== "ai" ||
-      r.classification.needsReview ||
-      (r.classification.confidence ?? 0) <
-        (r.classification.category === "closure" ? 0.95 : 0.97) ||
+      !Number.isFinite(r.classification.confidence) ||
+      (r.classification.confidence ?? 2) > 1 ||
       !from.endsWith("@gmail.com") ||
-      !trackingUpdateShop(
-        (
-          await ctx.db
-            .query("shopifyConnections")
-            .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
-            .first()
-        )?.domain ?? "",
-      )
+      !storefront ||
+      !conn ||
+      conn.status !== "active" ||
+      m.to.length !== 1 ||
+      s.revision !== r.autoReplyEligibility.revision ||
+      r.triageUpdatedBy ||
+      r.classificationUpdatedBy ||
+      r.humanReview?.draftUpdatedBy ||
+      !trustedBuyer(
+        m.headers.find((x) => x.name.toLowerCase() === "authentication-results")?.value.trim() ??
+          "",
+        to,
+      ) ||
+      (r.classification.category === "closure" &&
+        (r.classification.needsReview || (r.classification.confidence ?? 0) < 0.98 || !m.subject))
     )
       return "review";
     const recent = await ctx.db
@@ -3956,28 +3984,29 @@ export const simpleDesk = internalMutation({
       return "acknowledgement";
     }
     if (
-      r.classification.category !== "presales" ||
-      recent.some((x) => x.sentAt) ||
-      !/^(?:order inquiry|purchase inquiry|order|commande|pedido|bestellung|question|consulta|anfrage)$/i.test(
-        m.subject.trim(),
-      )
+      !["presales", "other"].includes(r.classification.category) ||
+      (r.classification.confidence ?? 0) < (r.classification.category === "other" ? 0.75 : 0.9) ||
+      !isEditable(r) ||
+      m.inReplyTo ||
+      m.references.length ||
+      recent.length >= 12 ||
+      recent.some((x) => x.sentAt || x.attempts || x.approvedBy || x.reason === "human_takeover") ||
+      shop.status === "disabled"
     )
       return "review";
-    const a = purchaseQuestion(m.text);
-    if (!a || shop.status === "disabled") return "review";
-    if (!preview) {
-      const args = { receiptId, subject: m.subject, ...a };
-      const first = await queueReviewed(ctx, args);
-      if (!first.fingerprint) return "blocked";
-      return (await queueReviewed(ctx, { ...args, confirm: first.fingerprint })).state;
-    }
+    const a = storefrontQuestion(m.text, m.subject ?? "", storefront.origins[0]);
+    if (!a) return "review";
+    const args = { receiptId, subject: m.subject?.trim() || shop.name, ...a };
+    const first = await queueReviewed(ctx, args);
+    if (!first.fingerprint) return "blocked";
+    if (!preview) return (await queueReviewed(ctx, { ...args, confirm: first.fingerprint })).state;
     return "purchase";
   },
 });
 
+import { sealedPackage } from "./lib/deskReplies";
 import { isEditable } from "./lib/reassessment";
 import { copy as followCopy } from "./lib/savCopy";
-import { sealedPackage } from "./lib/deskReplies";
 // A fallback after the normal workflows. It never includes order data or makes changes.
 export const continueVerified = internalMutation({
   args: { receiptId: v.id("emailReceipts") },

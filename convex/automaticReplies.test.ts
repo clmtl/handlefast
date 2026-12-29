@@ -5369,3 +5369,75 @@ test("generation retries stop before a third retry and never count as a send", a
     }
   }
 });
+
+import { storefrontQuestion } from "./lib/deskReplies";
+
+test.each([
+  ["es", "Contacto,\n¿Sigues aceptando pedidos?", ""],
+  ["en", "Are you currently accepting new orders?", "Product Availability"],
+  ["de", "Haben Sie heute geöffnet?", "Testshop"],
+  [
+    "en",
+    "Hi Test-Shop,\nWhile browsing on my phone, I noticed your online store test-shop.example and was curious if you also have a physical location where customers can shop in person?",
+    "Test-shop, test-shop.example?",
+  ],
+  ["fr", "Avez-vous une boutique physique ?", ""],
+  ["en", "Shop Is anyone here to take my order?", ""],
+])("answers a complete storefront question in %s: %s", (language, body, subject) => {
+  expect(storefrontQuestion(body, subject, "https://test-shop.example")?.language).toBe(language);
+});
+test.each([
+  ["Haben Sie heute geöffnet? Bestellung stornieren", ""],
+  ["Are you currently accepting new orders?", "Refund"],
+  ["Are you currently accepting new orders? Send it today.", "Order"],
+  ["Do you have a physical store?", "other-shop.example"],
+  ["Do you have a physical store? Where is my parcel?", "Question"],
+])("does not partially answer mixed messages %s", (body, subject) => {
+  expect(storefrontQuestion(body, subject, "https://test-shop.example")).toBeNull();
+});
+test("retry a failed preparation only once via the storefront desk, with a safe subject", async () => {
+  const f = await followUpFixture();
+  const row = await requireRow(f);
+  await f.t.run(async (ctx) => {
+    const m = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", f.receiptId))
+      .unique();
+    if (!m) throw Error();
+    await ctx.db.patch(m._id, {
+      text: "¿Sigues aceptando pedidos?",
+      subject: undefined,
+      references: [],
+      inReplyTo: undefined,
+    });
+    await ctx.db.patch(row._id, {
+      status: "failed",
+      reason: "generation_unavailable",
+      generationRetries: 2,
+    });
+    await ctx.db.patch(f.receiptId, {
+      classification: { ...classification, category: "presales" },
+    });
+  });
+  const run = internal.automaticReplies.simpleDesk;
+  const args = { receiptId: f.receiptId, preview: true };
+  expect(await f.t.mutation(run, args)).toBe("purchase");
+  expect(await f.t.mutation(run, { ...args, preview: false })).toBe("queued");
+  expect(await f.t.mutation(run, { ...args, preview: false })).toBe("blocked");
+});
+test("an intentional product handoff is not a technical failure", async () => {
+  const f = await fixture(),
+    r = await requireRow(f);
+  const c = await f.t.mutation(internal.automaticReplies.claimPreparation, { id: r._id });
+  if (!c) throw Error();
+  await f.t.mutation(internal.automaticReplies.preparationFailed, {
+    id: r._id,
+    token: c.token,
+    productHandoff: true,
+  });
+  expect(await requireRow(f)).toMatchObject({
+    attempts: 0,
+    status: "cancelled",
+    reason: "human_required",
+  });
+});

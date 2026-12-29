@@ -9,11 +9,11 @@ export function purchaseQuestion(body: string) {
     .trim()
     .toLowerCase()
     .replace(/\s+/g, " ")
-    .replace(/^(?:hello|hi|bonjour|hola|hallo|guten tag)[,! ]+/, "");
+    .replace(/^(?:hello|hi|bonjour|hola|hallo|contacto|guten tag)[,! ]+/, "");
   const choices = {
-    en: /^(?:is your store (?:currently )?open (?:to|for) new (?:purchases|orders)|can i (?:place an order|order) (?:through|on|via) your (?:website|site)(?: today)?)\s*\?$/,
+    en: /^(?:are you (?:currently |still )?accepting (?:new )?orders|(?:shop )?is anyone here to take my order|is your store (?:currently )?open (?:to|for) new (?:purchases|orders)|can i (?:place an order|order) (?:through|on|via) your (?:website|site)(?: today)?)\s*\?$/,
     fr: /^(?:puis-je|est-ce que je peux) (?:passer (?:une )?commande|commander) sur votre site(?: aujourd.hui)?\s*\?$/,
-    es: /^¿?puedo (?:hacer un pedido|comprar) en (?:su|vuestra) (?:página )?web(?: hoy)?\s*\?$/,
+    es: /^¿?(?:sigues? aceptando pedidos|aceptan (?:nuevos )?pedidos|puedo (?:hacer un pedido|comprar) en (?:su|vuestra) (?:página )?web(?: hoy)?)\s*\?$/,
     de: /^kann ich (?:heute )?(?:auf|über) (?:ihrer?|eurer?) (?:webseite|website) bestellen\s*\?$/,
   };
   for (const l of Object.keys(choices) as (keyof typeof choices)[])
@@ -81,4 +81,64 @@ export function sealedPackage(body: string, prior: string) {
       body,
     )
   );
+}
+
+// Only for the nine configured storefronts. Match the entire request, not
+// a keyword inside an order issue. No promise of stock or delivery date.
+export function storefrontQuestion(body: string, subject: string, origin: string) {
+  const host = new URL(origin).hostname;
+  const name = host.split(".")[0];
+  const title = subject.trim().toLowerCase();
+  const normalized = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").replace(/[ &-]/g, "");
+  const store = normalized(title) === normalized(name);
+  if (
+    !store &&
+    title &&
+    !/^(?:order inquiry|purchase inquiry|product availability|order|commande|pedido|bestellung|question|consulta|anfrage|opening hours|horaires|öffnungszeiten)$/i.test(
+      title,
+    ) &&
+    title !== name + ", " + host + "?"
+  )
+    return null;
+  const t = body.trim().replace(/\s+/g, " ").toLowerCase();
+  if (/^(?:hallo[,! ]+)?haben sie (?:heute )?geöffnet\s*\?$/.test(t)) {
+    return {
+      language: "de" as const,
+      text: "Guten Tag,\n\nvielen Dank für Ihre Nachricht! Wir verkaufen ausschließlich online. Sie können in unserem Onlineshop rund um die Uhr bestellen.\n\nFreundliche Grüße",
+    };
+  }
+  const greeting = "hi " + name + ", ";
+  const intro =
+    "while browsing on my phone, i noticed your online store " +
+    host +
+    " and was curious if you also have ";
+  const question = t.startsWith(greeting) ? t.slice(greeting.length) : t;
+  const short = question.startsWith(intro)
+    ? "do you have " + question.slice(intro.length)
+    : question;
+  if (
+    /^do you have a physical (?:store|location)(?: where customers can shop in person)?\s*\?$/.test(
+      short,
+    )
+  ) {
+    return {
+      language: "en" as const,
+      text: "Hello,\n\nThanks for your interest! We sell exclusively online and don’t have a physical store. You can place an order on our website at any time.\n\nKind regards,",
+    };
+  }
+  if (
+    /^(?:bonjour[,! ]+)?(?:avez-vous (?:une boutique|un magasin) physique|êtes-vous ouverts? (?:aujourd.hui|le dimanche))\s*\?$/.test(
+      t,
+    )
+  )
+    return {
+      language: "fr" as const,
+      text: "Bonjour,\n\nMerci pour votre message ! Nous vendons exclusivement en ligne. Vous pouvez commander sur notre site 24 h/24, tous les jours.\n\nBien cordialement,",
+    };
+  if (/^(?:hola[,! ]+)?¿?(?:tienen tienda física|están abiertos hoy)\s*\?$/.test(t))
+    return {
+      language: "es" as const,
+      text: "Hola,\n\n¡Gracias por tu interés! Vendemos exclusivamente por internet. Puedes hacer tu pedido en nuestra web las 24 horas del día.\n\nUn saludo,",
+    };
+  return purchaseQuestion(body);
 }
