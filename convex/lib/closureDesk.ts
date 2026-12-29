@@ -4,6 +4,7 @@ import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { cachedOrderContext } from "../orderContext";
 import { AUTO_REPLY_WINDOW, type EmailPayload, validMessageId } from "./automaticReplyPolicy";
 import { trustedBuyer } from "./changePolicy";
+import { family, ticket } from "./caseDesk";
 import { riskHistory } from "./closurePolicy";
 import { currentClassification } from "./emailReceiptValidators";
 import { manualReplyTarget } from "./manualReply";
@@ -266,7 +267,30 @@ export async function context(ctx: QueryCtx, r: Receipt, outgoing?: Doc<"automat
       ? c
       : null;
   const prior = last ? await ctx.db.get(last.receiptId) : null;
+  const settings = await ctx.db
+    .query("shopSettings")
+    .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
+    .unique();
+  let unresolved = false;
+  if (settings?.caseActionsAt) {
+    const t = await ticket(ctx, r._id);
+    if (!t) return null;
+    const siblings = await family(ctx, t);
+    unresolved =
+      siblings.limited ||
+      siblings.list.some((x) => x.r._id !== r._id && x.r.humanReview?.status !== "resolved");
+    if (t.order) {
+      const watch = await ctx.db
+        .query("flowWatches")
+        .withIndex("by_orderId_and_started", (q) => q.eq("orderId", t.order!._id))
+        .order("desc")
+        .first();
+      unresolved ||=
+        !!watch?.nextCheck || !!settings.stockNotices?.some((x) => x.order === t.order?._id);
+    }
+  }
   const conflict =
+    unresolved ||
     !!(active.length && !supplier) ||
     !!(
       last?.incident?.reason &&

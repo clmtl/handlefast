@@ -1768,7 +1768,8 @@ export const preparationFailed = internalMutation({
   },
 });
 
-import { ticket as caseTicket } from "./lib/caseDesk";
+import { ticket as caseTicket, buyer as caseBuyer } from "./lib/caseDesk";
+import { inspectCase } from "./lib/caseReply";
 export const claimSend = internalMutation({
   args: { id: v.id("automaticReplies") },
   returns: v.union(v.null(), sendClaim),
@@ -1847,7 +1848,14 @@ export const claimSend = internalMutation({
         return null;
       }
     } else if (row.reassessment?.reviewed) {
-      const current = await reviewSource(ctx, receipt._id, id);
+      const current = await reviewSource(ctx, receipt._id, id, !!row.reassessment.caseKey);
+      if (
+        row.reassessment.caseKey &&
+        (await inspectCase(ctx, receipt._id, id))?.key !== row.reassessment.caseKey
+      ) {
+        await stop(ctx, row, "context_changed");
+        return null;
+      }
       if (
         !connection ||
         row.attempts ||
@@ -2026,6 +2034,7 @@ export const sent = internalMutation({
           row.plan?.intent === "followup_pickup_inquiry"));
     const inquiry = Boolean(
       transitReview ||
+        row.reassessment?.teamNote ||
         row.claim?.wait ||
         row.refund?.wait ||
         row.incident?.reason ||
@@ -2084,6 +2093,21 @@ export const sent = internalMutation({
             },
           },
         });
+      } else if (row.reassessment?.teamNote) {
+        const h = receipt.humanReview;
+        if (h && !h.updatedBy && !h.draftUpdatedBy) {
+          await ctx.db.patch(receipt._id, {
+            caseNote: row.reassessment.teamNote,
+            humanReview: { ...h, status: "open", requiresTeamAction: true, updatedAt: Date.now() },
+          });
+          await recordTicketActivity(
+            ctx,
+            receipt,
+            "ticket_updated",
+            aiActor,
+            row.reassessment.teamNote,
+          );
+        }
       } else if (transitReview) {
         await flagInquiry(
           ctx,
@@ -3245,6 +3269,7 @@ async function reviewSource(
   ctx: MutationCtx,
   receiptId: Id<"emailReceipts">,
   skip?: Id<"automaticReplies">,
+  allowVerifiedForm = false,
 ) {
   const r = await ctx.db.get(receiptId),
     h = r?.humanReview;
@@ -3372,7 +3397,11 @@ async function reviewSource(
     r,
     prior ? { mailbox: g.mailbox, id: prior } : undefined,
   );
-  if (!dest || dest.from !== g.mailbox || dest.to !== parent.from.address.toLowerCase())
+  if (
+    !dest ||
+    dest.from !== g.mailbox ||
+    dest.to !== (allowVerifiedForm ? caseBuyer(parent) : parent.from.address.toLowerCase())
+  )
     return null;
   const { from, to, conversationId } = dest;
   const key = await sha256(
@@ -3427,8 +3456,9 @@ async function queueReviewed(
     language: "fr" | "es" | "de" | "en";
     confirm?: string;
   },
+  extra?: { caseKey: string; teamNote?: string; step?: Doc<"automaticReplies">["returnStep"] },
 ) {
-  const s = await reviewSource(ctx, receiptId);
+  const s = await reviewSource(ctx, receiptId, undefined, !!extra);
   if (
     !s ||
     !text.trim() ||
@@ -3442,7 +3472,7 @@ async function queueReviewed(
     return { state: "blocked" };
   const { r, shop, key, from, to, prior, conversationId, messageId, references, revision } = s;
   const body = signSupportReply(text, serviceSignature(shop, language));
-  const fingerprint = await sha256(JSON.stringify([key, body, subject, language]));
+  const fingerprint = await sha256(JSON.stringify([key, body, subject, language, extra]));
   if (!confirm) return { state: "preview", fingerprint, shop: shop.name, to, from };
   if (confirm !== fingerprint || (await holdRelated(ctx, r))) return { state: "changed" };
   const now = Date.now();
@@ -3459,9 +3489,17 @@ async function queueReviewed(
     attempts: 0,
     replyToken: crypto.randomUUID(),
     contextKey: key,
-    reassessment: { reviewed: true, fingerprint: key, prior, checkedAt: now },
+    returnStep: extra?.step,
+    reassessment: {
+      reviewed: true,
+      fingerprint: key,
+      prior,
+      checkedAt: now,
+      caseKey: extra?.caseKey,
+      teamNote: extra?.teamNote,
+    },
     plan: {
-      intent: "reviewed_followup",
+      intent: extra?.caseKey ? "case_followup" : "reviewed_followup",
       requiresAction: false,
       confidence: 1,
       customerLocale: language,
@@ -4268,5 +4306,127 @@ export const reconcileReviewed = internalMutation({
       .order("desc")
       .first();
     return p?.receiptId === r._id ? p.stage : "review";
+  },
+});
+
+import { mixedCopy } from "./lib/caseReply";
+const caseResult = v.object({
+  state: v.string(),
+  key: v.optional(v.string()),
+  text: v.optional(v.string()),
+  reply: v.optional(v.id("automaticReplies")),
+});
+export const caseResponse = internalMutation({
+  args: {
+    receiptId: v.id("emailReceipts"),
+    text: v.optional(v.string()),
+    subject: v.optional(v.string()),
+    teamNote: v.optional(v.string()),
+    confirm: v.optional(v.string()),
+    automatic: v.optional(v.boolean()),
+    quote: v.optional(returnQuote),
+    verified: v.optional(v.string()),
+    instructions: v.optional(v.boolean()),
+  },
+  returns: caseResult,
+  handler: async (
+    ctx,
+    { receiptId, text, subject, teamNote, confirm, automatic, quote, verified, instructions },
+  ) => {
+    const x = await inspectCase(ctx, receiptId);
+    if (!x) return { state: "protected" };
+    const { lang, order: o, p } = x;
+    if (automatic && (!x.auto || verified !== x.key || text || subject || teamNote || instructions))
+      return { state: "review" };
+    if (
+      !x.safeOrder &&
+      text &&
+      (/https?:|#\w*\d|\d{5}|[€$]/i.test(text) || /#|\d{4}/.test(subject ?? ""))
+    )
+      return { state: "identity" };
+    let step;
+    if (
+      !text &&
+      x.kind === "return" &&
+      x.safeOrder &&
+      o &&
+      p?.status === "Delivered" &&
+      p.eventAt &&
+      !x.offerExists &&
+      !x.files &&
+      quote &&
+      verified === x.key
+    ) {
+      const decision = decideReturn({
+        intent: instructions ? "return_address" : "return_request",
+        at: x.receivedAt,
+        now: Date.now(),
+        delivered: p.milestones?.delivered ?? p.eventAt,
+        domain: x.domain,
+        ...x.calendar,
+        order: o,
+        quote,
+        body: x.body,
+      });
+      if (!decision || !["offer", "instructions"].includes(decision.step.action))
+        return { state: "return_review" };
+      step = decision.step;
+      text = renderReturn(lang, decision, env.SAV_RETURN_CHINA) ?? undefined;
+    }
+    if (
+      !text &&
+      x.kind === "address" &&
+      x.safeOrder &&
+      x.url &&
+      x.late === false &&
+      p?.status === "InTransit" &&
+      p.eventAt &&
+      Date.now() - p.eventAt < 7 * 86400000 &&
+      verified === x.key
+    ) {
+      const c = followCopy[lang];
+      const address = {
+        fr: "Le colis a déjà été pris en charge. Nous ne pouvons plus modifier directement l’adresse. Vous pouvez vérifier les options proposées par le transporteur local dans le suivi.",
+        es: "El paquete ya está en tránsito y no podemos cambiar la dirección directamente. Puedes consultar en el seguimiento las opciones disponibles con el transportista local.",
+        de: "Das Paket ist bereits unterwegs. Wir können die Adresse nicht mehr direkt ändern. Bitte prüfen Sie in der Sendungsverfolgung die Optionen beim Zusteller.",
+        en: "Your parcel is in transit. We can no longer change the address directly. Please check the tracking page for options with your local carrier.",
+      };
+      text = [c.hello + ",", c.thanks, address[lang], c.track + "\n" + x.url, c.bye].join("\n\n");
+      teamNote =
+        "Adresse après prise en charge. Vérifier les options locales. Aucune redirection demandée.";
+    }
+    if (
+      !text &&
+      x.kind === "mixed" &&
+      x.safeOrder &&
+      x.url &&
+      x.late === false &&
+      p?.status === "InTransit" &&
+      p.eventAt &&
+      Date.now() - p.eventAt < 7 * 86400000 &&
+      verified === x.key
+    ) {
+      text = mixedCopy(lang, x.url, p.eventAt);
+      teamNote =
+        "Suivi communiqué. Conserver la date initiale et vérifier la demande de retour ou de remboursement à réception. Aucune opération financière engagée.";
+    }
+    if (
+      !text ||
+      text.length > 3000 ||
+      (teamNote && teamNote.length > 480) ||
+      x.prior.some((body) => body.trim() === text?.trim())
+    )
+      return { state: "review" };
+    const title =
+      subject ??
+      { es: "Tu solicitud", fr: "Votre demande", de: "Ihre Anfrage", en: "Your request" }[lang];
+    const extra = { caseKey: x.key, teamNote, step };
+    const args = { receiptId, text, subject: title, language: lang };
+    const preview = await queueReviewed(ctx, args, extra);
+    if (!preview.fingerprint) return { state: preview.state };
+    if (!automatic && !confirm) return { state: "preview", key: preview.fingerprint, text };
+    if (!automatic && confirm !== preview.fingerprint) return { state: "changed" };
+    const result = await queueReviewed(ctx, { ...args, confirm: preview.fingerprint }, extra);
+    return { state: result.state, reply: result.id };
   },
 });
