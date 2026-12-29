@@ -55,6 +55,18 @@ export function cleanPng(input: ArrayBuffer) {
   }
   throw Error();
 }
+// Private model input only. Never use these bytes for a supplier submission.
+export async function inspectionPhotos(blob: Blob | null, count: number) {
+  if (!blob || blob.size > 18_000_000 || count < 1 || count > 3) throw Error("Size");
+  const { attachments } = await PostalMime.parse(await blob.arrayBuffer());
+  if (attachments.length !== count) throw Error("Mismatch");
+  return attachments.map(({ content, mimeType }) => {
+    if (!(content instanceof ArrayBuffer) || content.byteLength > 7_000_000) throw Error("Size");
+    if (mimeType !== "image/png" && mimeType !== "image/jpeg") throw Error("Format");
+    const image = mimeType === "image/png" ? cleanPng(content) : cleanJpeg(content, true, true);
+    return { type: "image" as const, image, mediaType: mimeType };
+  });
+}
 export async function proof(blob: Blob | null, item: string, count: number, reviewedJpeg?: string) {
   if (!env.OPENAI_API_KEY || !blob || blob.size > 18000000 || count < 1 || count > 3) throw Error();
   const m = await PostalMime.parse(await blob.arrayBuffer());

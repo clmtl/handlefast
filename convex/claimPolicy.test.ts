@@ -142,3 +142,40 @@ test("supplier evidence requires independent category and privacy certainty", ()
   for (const k of ["productPhoto", "relevant"])
     expect(canForwardProof({ ...p, [k]: false }, safe)).toBe(false);
 });
+
+import { inspectionPhotos } from "./lib/proof";
+test("inspection accepts bounded phone photos without relaxing supplier limits", async () => {
+  const frame = (w: number, h: number) =>
+    new Uint8Array([
+      255,
+      216,
+      255,
+      192,
+      0,
+      8,
+      8,
+      h >> 8,
+      h & 255,
+      w >> 8,
+      w & 255,
+      1,
+      255,
+      218,
+      0,
+      2,
+      1,
+      2,
+      3,
+      255,
+      217,
+    ]).buffer;
+  const phone = frame(5712, 4284);
+  expect(() => cleanJpeg(phone, true)).toThrow();
+  expect(() => cleanJpeg(phone, true, true)).not.toThrow();
+  expect(() => cleanJpeg(frame(6000, 5000), true, true)).toThrow();
+  const blob = new Blob([
+    "Content-Type: multipart/mixed; boundary=a\r\n\r\n--a\r\nContent-Type: image/png\r\nContent-Disposition: attachment; filename=x.png\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=\r\n--a--\r\n",
+  ]);
+  await expect(inspectionPhotos(blob, 2)).rejects.toThrow("Mismatch");
+  await expect(inspectionPhotos(blob, 1)).rejects.toThrow();
+});

@@ -5,7 +5,7 @@ import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { type ActionCtx, env, internalAction } from "./_generated/server";
-import { pictures } from "./lib/claimEvidence";
+import { inspectionPhotos } from "./lib/proof";
 import { AUTO_REPLY_MODEL } from "./lib/automaticReplyPolicy";
 import { planCase, reading, type Reading } from "./lib/casePlan";
 
@@ -21,7 +21,7 @@ export async function readIntent(
 ): Promise<{ key: string | null; answer: Reading; plan: ReturnType<typeof planCase> } | null> {
   const x = await ctx.runQuery(internal.casePreview.inputs, { id, historical });
   if (!x || !env.OPENAI_API_KEY) return null;
-  const photos = x.raw ? await pictures(await ctx.storage.get(x.raw), x.facts.files, true) : [];
+  const photos = x.raw ? await inspectionPhotos(await ctx.storage.get(x.raw), x.facts.files) : [];
   const redact = (s: string) => s.replace(/https?:\/\/\S+|\S+@\S+|\d[\d ()+-]{6,}\d/gi, "[…]");
   const result = await generateObject({
     model: createOpenAI({ apiKey: env.OPENAI_API_KEY }).responses(AUTO_REPLY_MODEL),
@@ -43,7 +43,7 @@ export async function readIntent(
               prior: x.facts.prior.slice(0, 3).map((p) => redact(p.slice(0, 1200))),
             }),
           },
-          ...photos.map((image) => ({ type: "image" as const, image, mediaType: "image/jpeg" })),
+          ...photos,
         ],
       },
     ],
