@@ -3,7 +3,7 @@ import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx } from "./_generated/server";
 import { ensureHumanReview } from "./humanReviews";
-import { emailPayload, signSupportReply } from "./lib/automaticReplyPolicy";
+import { AUTO_REPLY_WINDOW, emailPayload, signSupportReply } from "./lib/automaticReplyPolicy";
 import { context, running, stopClosure } from "./lib/closureDesk";
 import { type Assessment, assessment, closingText, eligible } from "./lib/closurePolicy";
 import { gmailTarget } from "./lib/gmailApi";
@@ -312,5 +312,45 @@ export const finish = internalMutation({
     });
     await ctx.scheduler.runAfter(0, internal.automaticReplyProcessing.send, { id });
     return null;
+  },
+});
+
+// Internal replay only. Never retry a send or supplier notification. The
+// usual closure worker still checks Gmail, confidence and all outstanding work.
+export const retryVerified = internalMutation({
+  args: { receiptId: v.id("emailReceipts"), preview: v.boolean() },
+  returns: v.string(),
+  handler: async (ctx, { receiptId, preview }) => {
+    const r = await ctx.db.get(receiptId),
+      now = Date.now();
+    if (
+      !r?.ticketVisible ||
+      r.closure?.state !== "review" ||
+      r.closure.supplier ||
+      r.closure.due !== r.receivedAt + AUTO_REPLY_DELAY ||
+      r.receivedAt + AUTO_REPLY_WINDOW >= now ||
+      now - r.receivedAt >= 7 * 86400000 ||
+      r.automationBlock === "human_takeover" ||
+      r.relatedRequest ||
+      r.humanReview?.status !== "open" ||
+      r.humanReview.requiresTeamAction ||
+      r.humanReview.proposal?.source !== "ai" ||
+      r.humanReview.proposal.recommendation?.action !== "resolve" ||
+      (r.humanReview.proposal.confidence ?? 0) < 0.98 ||
+      (await ctx.db
+        .query("automaticReplies")
+        .withIndex("by_receiptId", (q) => q.eq("receiptId", receiptId))
+        .first())
+    )
+      return "protected";
+    const token = crypto.randomUUID();
+    const closure = { state: "scheduled" as const, token, due: now };
+    const x = await context(ctx, { ...r, closure });
+    if (!x || x.blocked || x.conflict || x.supplier || !x.t.message.gmailThreadId) return "review";
+    if (preview) return "eligible";
+    await ctx.db.patch(receiptId, { closure });
+    await ctx.scheduler.runAfter(0, internal.closureProcessing.process, { receiptId, token });
+    await ctx.scheduler.runAfter(180000, internal.closures.expire, { receiptId, token });
+    return "scheduled";
   },
 });

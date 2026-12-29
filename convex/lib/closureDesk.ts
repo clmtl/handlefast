@@ -30,7 +30,14 @@ async function enabled(ctx: QueryCtx, r: Receipt) {
     r.triageUpdatedBy ||
     r.classificationUpdatedBy ||
     r.automaticReplySuppressed ||
-    r.receivedAt + AUTO_REPLY_WINDOW < Date.now() ||
+    (r.receivedAt + AUTO_REPLY_WINDOW < Date.now() &&
+      !(
+        r.closure &&
+        r.closure.due > r.receivedAt + AUTO_REPLY_WINDOW &&
+        r.closure.due <= Date.now() &&
+        Date.now() - r.closure.due < 180000 &&
+        Date.now() - r.receivedAt < 7 * 86400000
+      )) ||
     h?.updatedBy ||
     h?.draftUpdatedBy ||
     h?.editedDraft !== undefined ||
