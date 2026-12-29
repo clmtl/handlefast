@@ -67,27 +67,38 @@ export async function readIntent(
   return { key: x.key, answer, plan: planCase(x.facts, answer) };
 }
 // Historical entry point has no mutation, scheduler, dispatch or provider write.
+const previewResult = v.object({
+  state: v.string(),
+  reason: v.string(),
+  topic: v.optional(v.string()),
+  confidence: v.optional(v.number()),
+  team: v.optional(v.boolean()),
+  followup: v.optional(v.string()),
+  newer: v.optional(v.boolean()),
+  text: v.optional(v.string()),
+});
 export const simulate = internalAction({
   args: { id: v.id("emailReceipts") },
-  returns: v.object({
-    state: v.string(),
-    reason: v.string(),
-    topic: v.optional(v.string()),
-    confidence: v.optional(v.number()),
-    team: v.optional(v.boolean()),
-    text: v.optional(v.string()),
-  }),
-  handler: async (ctx, { id }) => {
+  returns: previewResult,
+  handler: async (ctx, { id }): Promise<typeof previewResult.type> => {
     try {
       const x = await readIntent(ctx, id, true);
       if (!x) return { state: "review", reason: "context" };
       const { plan, answer } = x;
+      // A note preserves context. Only an unhandled next action needs a person.
+      // Keep later inbound messages visible without replaying or enrolling them.
+      const pending: { step: string; decision: boolean; newer: boolean } | null =
+        plan.state === "ready" && plan.note
+          ? await ctx.runQuery(internal.casePreview.pending, { id, topic: plan.topic })
+          : null;
       return {
         state: plan.state,
         reason: plan.state === "review" ? plan.reason : "reply",
         topic: answer.topic,
         confidence: answer.confidence,
-        team: plan.state === "ready" && !!plan.note,
+        team: plan.state === "review" || !!pending?.decision,
+        followup: pending?.step,
+        newer: pending?.newer,
         text: plan.state === "ready" ? plan.text.replace(/https?:\/\/\S+/g, "[link]") : undefined,
       };
     } catch (e) {
