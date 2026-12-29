@@ -34,6 +34,17 @@ export const receiptFields = {
   continuationChecked: v.optional(v.number()),
   deskChecked: v.optional(v.number()),
   caseNote: v.optional(v.string()),
+  casePending: v.optional(
+    v.object({
+      reply: v.id("automaticReplies"),
+      topic: v.string(),
+      order: v.optional(v.id("shopifyOrders")),
+      due: v.number(),
+      inquiry: v.optional(v.string()),
+      milestone: v.optional(v.string()),
+      label: v.string(),
+    }),
+  ),
   caseChecked: v.optional(v.number()),
   caseFollowupChecked: v.optional(v.number()),
   organizationId: v.id("organizations"),

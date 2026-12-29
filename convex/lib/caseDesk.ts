@@ -151,6 +151,10 @@ export async function caseInfo(ctx: QueryCtx, r: R) {
   const h = r.humanReview;
   const stock = t.order && settings.stockNotices?.some((x) => x.order === t.order?._id);
   const waiting = w?.nextCheck && !w.escalated && !w.uncertain && !w.paused;
+  const pending =
+    h?.status === "waiting_customer" && !h.updatedBy && !h.requiresTeamAction
+      ? r.casePending
+      : undefined;
   const status =
     h?.status === "resolved"
       ? "Résolu"
@@ -158,27 +162,31 @@ export async function caseInfo(ctx: QueryCtx, r: R) {
         ? "Décision équipe"
         : waiting && !["refund", "cancellation"].includes(r.classification?.category ?? "")
           ? "Attente fournisseur"
-          : h?.status === "waiting_customer"
-            ? "Attente client"
-            : h?.requiresTeamAction
-              ? "Décision équipe"
-              : "À répondre";
+          : pending && pending.topic !== "confirmation"
+            ? "Suivi automatique"
+            : h?.status === "waiting_customer"
+              ? "Attente client"
+              : h?.requiresTeamAction
+                ? "Décision équipe"
+                : "À répondre";
   return {
     shop: r.shopId,
     status,
     due:
-      status === "Attente fournisseur"
-        ? w?.nextCheck
-        : status === "À répondre"
-          ? r.reassessment?.retryAt
-          : undefined,
+      pending && status === "Suivi automatique"
+        ? pending.due
+        : status === "Attente fournisseur"
+          ? w?.nextCheck
+          : status === "À répondre"
+            ? r.reassessment?.retryAt
+            : undefined,
     reason: stock
       ? "Rupture signalée. Vérifier la variante et le stock avant toute offre."
       : limited
         ? "Rapprochement à vérifier."
         : w?.escalated || waiting || w?.uncertain
           ? [w.note, r.caseNote].filter(Boolean).join(" ")
-          : (r.caseNote ?? ""),
+          : [pending?.label, r.caseNote].filter(Boolean).join(" "),
     links: list
       .filter((x) => x.r._id !== r._id)
       .map((x) => ({
