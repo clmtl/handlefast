@@ -1115,3 +1115,33 @@ test("case reminders respect absolute escalation, suspension, urgent and normal 
   expect(caseReminder({ ...w, stage: "Processing" }, 0)).toBe(6 * hour);
   expect(caseReminder({ ...w, stage: "Processing", reminders: 1 }, 0)).toBeNull();
 });
+test("tracking acknowledgements are scoped to automated replies in enabled shops", () => {
+  const request = {
+    refundId: "11",
+    replyTime: "1",
+    replyRole: 1,
+    replyUserId: "22",
+    textContent: "Status?",
+  };
+  const ack =
+    "Tracking shows a delivery exception on December 24. The after-sales team will follow up on the next attempt and the official contact-verification method; no details have been changed.";
+  function pending(body: string, enabled = true, role = 4) {
+    return watchState(
+      [
+        request,
+        { ...request, replyTime: "2", replyRole: role, replyUserId: "23", textContent: body },
+      ],
+      "11",
+      questionHash("Status?"),
+      0,
+      enabled,
+    ).pending;
+  }
+  expect(pending(ack)).toBe(true);
+  expect(pending(ack, false)).toBe(false);
+  expect(pending(ack, true, 2)).toBe(false);
+  expect(pending(ack + " Please provide a photo.")).toBe(false);
+  expect(pending("Returns are not accepted. The after-sales team will assess your request.")).toBe(
+    false,
+  );
+});

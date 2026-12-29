@@ -558,17 +558,20 @@ export const watchQuestion = internalAction({
     reminders: v.number(),
     previous: v.optional(v.string()),
     refresh: v.optional(v.boolean()),
+    caseActions: v.optional(v.boolean()),
     checkCard: v.optional(v.union(v.literal("phone"), v.literal("hold"))),
   },
   returns: v.null(),
   handler: async (
     ctx,
-    { id, lease, input, ticket, anchor, reminders, checkCard, previous, refresh },
+    { id, lease, input, ticket, anchor, reminders, checkCard, previous, refresh, caseActions },
   ) => {
     const live = await verify(input);
     const read =
       live && live.bound.activeId === ticket
-        ? await live.bound.watched(ticket, anchor, reminders).catch(() => null)
+        ? await live.bound
+            .watched(ticket, anchor, reminders, undefined, caseActions)
+            .catch(() => null)
         : null;
     const state =
       !live || live.data.ticketUnavailable
@@ -615,7 +618,11 @@ export const watchQuestion = internalAction({
         fresh &&
         fresh.data.stage === live.data.stage &&
         fresh.bound.activeId === ticket &&
-        (await fresh.bound.watched(ticket, anchor, reminders, read.hash).catch(() => null))?.sent
+        (
+          await fresh.bound
+            .watched(ticket, anchor, reminders, read.hash, caseActions)
+            .catch(() => null)
+        )?.sent
       );
       await ctx.runMutation(internal.flowWatch.finish, { id, lease, ok });
     }
