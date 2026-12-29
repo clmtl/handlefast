@@ -645,3 +645,229 @@ export const groupReviewed = internalMutation({
     return { state: "linked" };
   },
 });
+
+import { pitch, shortThanks } from "./lib/caseDesk";
+import { TRIAGE_VERSION } from "./lib/emailTriagePolicy";
+import { requiresSavApproval } from "./lib/savGate";
+
+// Read-only preview is bound to the exact ticket, conversation and outstanding work.
+export const routeCase = internalMutation({
+  args: {
+    receiptId: v.id("emailReceipts"),
+    note: v.optional(v.string()),
+    urgent: v.optional(v.boolean()),
+    confirm: v.optional(v.string()),
+    automatic: v.optional(v.boolean()),
+  },
+  returns: v.object({ state: v.string(), key: v.optional(v.string()) }),
+  handler: async (ctx, { receiptId, note, urgent, confirm, automatic }) => {
+    const t = await ticket(ctx, receiptId),
+      now = Date.now(),
+      hold = { state: "protected" };
+    if (
+      !t ||
+      !untouched(t.r) ||
+      !t.r.humanReview ||
+      requiresSavApproval() ||
+      t.r.receivedAt + 900000 > now ||
+      t.r.expiresAt <= now ||
+      (note && note.length > 460)
+    )
+      return hold;
+    const { r, c, m, order } = t,
+      h = t.r.humanReview;
+    const settings = await ctx.db
+      .query("shopSettings")
+      .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
+      .unique();
+    if (
+      !settings?.caseActionsAt ||
+      !effectiveReplyPolicy(settings).enabled ||
+      (automatic && (note || urgent || r.receivedAt < settings.caseActionsAt))
+    )
+      return hold;
+    const last = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_conversationId_and_receivedAt", (q) => q.eq("conversationId", c._id))
+      .order("desc")
+      .first();
+    if (last?._id !== m._id) return hold;
+    const attempts = await ctx.db
+      .query("automaticReplies")
+      .withIndex("by_conversationId", (q) => q.eq("conversationId", c._id))
+      .order("desc")
+      .take(20);
+    if (
+      attempts.length === 20 ||
+      attempts.some(
+        (x) => x.acceptanceUncertain || !["cancelled", "failed", "sent"].includes(x.status),
+      )
+    )
+      return hold;
+    const watch = order
+      ? await ctx.db
+          .query("flowWatches")
+          .withIndex("by_orderId_and_started", (q) => q.eq("orderId", order._id))
+          .order("desc")
+          .first()
+      : null;
+    if (
+      urgent &&
+      (!watch ||
+        watch.receiptId !== receiptId ||
+        watch.reminders ||
+        watch.reserved ||
+        watch.lease ||
+        !watch.nextCheck ||
+        watch.uncertain)
+    )
+      return hold;
+    let mode = "decision";
+    if (!note) {
+      if (
+        !t.email ||
+        !m.text ||
+        m.attachmentCount ||
+        m.cc.length ||
+        r.classification?.source !== "ai" ||
+        r.classification.needsReview ||
+        r.caseNote ||
+        attempts.some((x) => x.receiptId === r._id || (x.sentAt && x.sentAt >= r.receivedAt))
+      )
+        return hold;
+      for (const table of [
+        "refundCases",
+        "productClaims",
+        "returnParcels",
+        "orderInquiries",
+      ] as const) {
+        const jobs = await ctx.db
+          .query(table)
+          .withIndex("by_conversationId", (q) => q.eq("conversationId", c._id))
+          .take(8);
+        if (
+          jobs.length >= 8 ||
+          jobs.some(
+            (x) => !["closed", "done", "dismissed"].includes("state" in x ? x.state : x.stage),
+          )
+        )
+          return hold;
+      }
+      if (
+        r.classification.category === "other" &&
+        !t.cache?.selected &&
+        !t.cache?.candidates.length &&
+        pitch(m.text) &&
+        (!automatic ||
+          (attempts.length === 0 &&
+            !m.inReplyTo &&
+            !m.references.length &&
+            (r.classification.confidence ?? 0) >= 0.98 &&
+            !h.requiresTeamAction))
+      )
+        mode = "commercial";
+      else if (
+        r.classification.category === "closure" &&
+        shortThanks(m.text) &&
+        r.closure?.state === "review" &&
+        !r.closure.supplier &&
+        (r.classification.confidence ?? 0) >= 0.98 &&
+        h.proposal?.source === "ai" &&
+        (h.proposal.confidence ?? 0) >= 0.98 &&
+        h.proposal.recommendation?.action === "resolve" &&
+        !h.requiresTeamAction &&
+        order &&
+        !order.cancelled &&
+        !Number(order.refunded) &&
+        !watch?.nextCheck &&
+        !settings.stockNotices?.some((x) => x.order === order._id)
+      ) {
+        const { list, limited } = await family(ctx, t);
+        const active = t.cache?.shipments.filter((x) => x.active) ?? [];
+        if (
+          limited ||
+          list.some((x) => x.r._id !== receiptId && x.r.humanReview?.status !== "resolved") ||
+          active.length !== 1 ||
+          active[0].status !== "Delivered" ||
+          active[0].error
+        )
+          return hold;
+        const suppliers = await ctx.db
+          .query("supplierCases")
+          .withIndex("by_shopId_and_gid", (q) => q.eq("shopId", r.shopId).eq("gid", order.gid))
+          .take(8);
+        if (suppliers.length >= 8 || suppliers.some((x) => x.nextCheck || x.state !== "closed"))
+          return hold;
+        const prev = attempts[0];
+        if (
+          !prev?.sentAt ||
+          prev.status !== "sent" ||
+          prev.sendProvider !== "gmail" ||
+          !prev.providerId ||
+          prev.payload?.to[0] !== t.email ||
+          prev.ticketStatusAfterReply !== "waiting_customer" ||
+          prev.refund ||
+          prev.returnStep ||
+          prev.change ||
+          prev.claim ||
+          prev.reassessment?.teamNote
+        )
+          return hold;
+        mode = "thanks";
+      } else return hold;
+    }
+    const key = await sha256(
+      JSON.stringify([
+        receiptId,
+        m._id,
+        m.updatedAt,
+        h.updatedAt,
+        mode,
+        note,
+        urgent,
+        watch?._id,
+        watch?.observed,
+        order?.sourceUpdatedAt,
+        attempts.map((a) => [a._id, a.status]),
+      ]),
+    );
+    if (!automatic && !confirm) return { state: mode, key };
+    if (!automatic && confirm !== key) return { state: "changed" };
+    if (urgent && watch) await ctx.db.patch(watch._id, { urgentOnce: true });
+    const label =
+      note ??
+      (mode === "commercial"
+        ? "Proposition commerciale hors SAV. Conservée dans Autres."
+        : "Remerciement sans demande restante. Clôture silencieuse après vérification de la livraison.");
+    if (mode === "decision") {
+      await ctx.db.patch(r._id, {
+        caseNote: label,
+        humanReview: { ...h, updatedAt: now, requiresTeamAction: true },
+      });
+    } else {
+      await ctx.db.patch(r._id, {
+        caseNote: label,
+        humanReview: { ...h, updatedAt: now, status: "resolved", requiresTeamAction: undefined },
+        ...(mode === "commercial"
+          ? {
+              ticketVisible: false,
+              triage: {
+                bucket: "other" as const,
+                reason: "commercial",
+                version: TRIAGE_VERSION,
+                source: "rules" as const,
+              },
+              triageUpdatedAt: now,
+            }
+          : { closure: r.closure && { ...r.closure, state: "done" as const, key: undefined } }),
+      });
+      await ctx.db.patch(c._id, {
+        status: "closed",
+        updatedAt: now,
+        ...(mode === "commercial" ? { ticketReceiptId: undefined } : {}),
+      });
+    }
+    await recordTicketActivity(ctx, r, "ticket_updated", systemActor, label);
+    return { state: mode };
+  },
+});

@@ -46,3 +46,13 @@ test("transit replies use the store link and published delivery window", () => {
     expect(text).not.toContain("Flowpallet");
   }
 });
+import { shortThanks, pitch } from "./lib/caseDesk";
+test("never archive a request hidden in an acknowledgement or a partnership pitch", () => {
+  expect(shortThanks("Recibido.\nMuchas gracias por su atención!\nFelices Fiestas!\nSaludos")).toBe(
+    true,
+  );
+  expect(shortThanks("Merci beaucoup, mais où est mon colis ?")).toBe(false);
+  expect(shortThanks("Thanks. Please refund me")).toBe(false);
+  expect(pitch("compensate me for our collaboration based on revenue")).toBe(true);
+  expect(pitch("compensate me for our collaboration revenue, also my order is late")).toBe(false);
+});
