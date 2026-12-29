@@ -1,0 +1,278 @@
+import { z } from "zod";
+import { riskHistory } from "./closurePolicy";
+import { copy } from "./savCopy";
+import { repeatedUpdate } from "./supplierMemory";
+
+export const reading = z.object({
+  topic: z.enum([
+    "tracking",
+    "deadline",
+    "address",
+    "confirmation",
+    "withdrawal",
+    "usage",
+    "defect",
+    "review",
+  ]),
+  language: z.enum(["fr", "es", "de", "en", "other"]),
+  confidence: z.number(),
+  seeksRefund: z.boolean(),
+  risk: z.boolean(),
+  redundant: z.boolean(),
+  image: z.enum(["none", "buckle", "product", "unrelated", "unsafe"]),
+  brokenLink: z.boolean(),
+});
+export type Reading = z.infer<typeof reading>;
+export type Facts = {
+  language: string;
+  category: string;
+  body: string;
+  files: number;
+  verified: boolean;
+  status: string;
+  event: number;
+  at: number;
+  url: string;
+  late: boolean;
+  investigation: boolean;
+  outstanding: boolean;
+  prior: string[];
+};
+type Language = Exclude<Reading["language"], "other">;
+const say = (fr: string, es: string, de: string, en: string) => ({ fr, es, de, en });
+const phrases = {
+  identity: say(
+    "Pour vérifier l’achat, pouvez-vous nous écrire depuis l’adresse utilisée lors de la commande et préciser sa référence si vous en disposez ? Si vous avez commandé par téléphone, indiquez le numéro utilisé.",
+    "Para localizar la compra, ¿podrías escribirnos desde el correo utilizado al comprar e indicarnos la referencia si la tienes? Si compraste con un teléfono, indícanos el número utilizado.",
+    "Bitte schreiben Sie uns zur Prüfung von der beim Kauf verwendeten E-Mail-Adresse aus und geben Sie, falls vorhanden, Ihre Bestellnummer an. Falls Sie mit einer Telefonnummer bestellt haben, nennen Sie uns bitte diese Nummer.",
+    "Please write from the email address used at checkout and include your order reference if available. If you ordered using a phone number, please tell us which number you used.",
+  ),
+  withdraw: say(
+    "Nous accusons réception de votre demande de rétractation à la date de votre message.",
+    "Confirmamos la recepción de tu solicitud de desistimiento con fecha de tu mensaje.",
+    "Wir bestätigen den Eingang Ihres Widerrufs zum Datum Ihrer Nachricht.",
+    "We acknowledge receipt of your withdrawal notice as of the date of your message.",
+  ),
+  photos: say(
+    "Merci pour les photos.",
+    "Gracias por las fotos.",
+    "Vielen Dank für die Fotos.",
+    "Thank you for the photos.",
+  ),
+  buckle: say(
+    "Avez-vous besoin d’aide pour passer la sangle dans la boucle ou la boucle s’ouvre-t-elle seule ?",
+    "¿Necesitas ayuda para pasar la correa por la hebilla o se abre sola?",
+    "Geht es darum, wie das Gurtende durch die Schnalle geführt wird, oder öffnet sich der Verschluss von selbst?",
+    "Do you need help threading the strap through the buckle, or does the buckle come undone by itself?",
+  ),
+  usage: say(
+    "Pour retrouver la bonne notice, pouvez-vous préciser le modèle et l’étape qui vous pose problème ?",
+    "Para buscar las instrucciones adecuadas, ¿podrías indicarnos el modelo y el paso que te resulta difícil?",
+    "Bitte nennen Sie uns das Modell und den Schritt, bei dem Sie Hilfe benötigen, damit wir die passende Anleitung prüfen können.",
+    "Could you confirm the model and which step you need help with so we can check the right instructions?",
+  ),
+  defect: say(
+    "Je suis désolé pour ce défaut. Votre demande est transmise à notre équipe pour vérification de la solution et de la disponibilité du modèle. Merci de conserver l’article en attendant nos instructions.",
+    "Sentimos el problema con el artículo. Nuestro equipo revisará tu solicitud y la disponibilidad del modelo. Por favor, conserva el artículo hasta recibir instrucciones.",
+    "Es tut uns leid, dass der Artikel einen Mangel aufweist. Unser Team prüft Ihre Anfrage und die Verfügbarkeit des Modells. Bitte bewahren Sie den Artikel auf, bis Sie weitere Hinweise erhalten.",
+    "We're sorry about the problem with your item. Our team will check your request and the availability of the model. Please keep the item until you receive instructions.",
+  ),
+  transit: say(
+    "Le dernier scan indique un colis en transit",
+    "El último registro indica que el paquete está en tránsito",
+    "Laut letztem Eintrag ist Ihr Paket unterwegs",
+    "The latest scan shows your parcel in transit",
+  ),
+  exception: say(
+    "Le suivi signale un incident de livraison",
+    "El seguimiento indica una incidencia de entrega",
+    "Die Sendungsverfolgung meldet ein Zustellproblem",
+    "Tracking shows a delivery issue",
+  ),
+  label: say(
+    "L’étiquette a été créée. La prise en charge n’est pas encore confirmée",
+    "La etiqueta se ha creado. La recogida aún no está confirmada",
+    "Das Versandetikett wurde erstellt. Die Übernahme ist noch nicht bestätigt",
+    "The label has been created. Collection is not yet confirmed",
+  ),
+  investigation: say(
+    "Une vérification logistique est en cours. Nous attendons une confirmation de la prochaine étape.",
+    "Hay una consulta logística abierta. Estamos pendientes de que se confirme el siguiente paso.",
+    "Eine Anfrage bei der Logistik läuft. Wir warten auf die Bestätigung des nächsten Schritts.",
+    "A logistics enquiry is open. We are awaiting confirmation of the next step.",
+  ),
+  delay: say(
+    "Je suis désolé pour cette attente. Notre équipe va vérifier la suite de l’acheminement.",
+    "Sentimos la espera. Nuestro equipo revisará el estado del envío.",
+    "Bitte entschuldigen Sie die Wartezeit. Unser Team prüft den weiteren Versandverlauf.",
+    "We are sorry for the wait. Our team will check the progress of the shipment.",
+  ),
+  deadline: say(
+    "Nous avons bien noté votre contrainte de date. Nous ne pouvons pas garantir la livraison avant cette date.",
+    "Hemos tomado nota de la fecha indicada. No podemos garantizar la entrega para ese día.",
+    "Wir haben Ihren Termin vermerkt. Eine Zustellung bis dahin können wir nicht garantieren.",
+    "We have noted your deadline. We cannot guarantee delivery by that date.",
+  ),
+  address: say(
+    "Après la prise en charge, nous ne pouvons plus modifier directement l’adresse. Vous pouvez consulter les options du transporteur local dans le suivi. Aucune redirection n’est confirmée.",
+    "Tras la recogida ya no podemos modificar directamente la dirección. Puedes consultar las opciones del transportista local en el seguimiento. No se ha confirmado ningún cambio.",
+    "Nach der Übernahme können wir die Adresse nicht mehr direkt ändern. Bitte prüfen Sie die Optionen des Zustellers in der Sendungsverfolgung. Eine Umleitung ist nicht bestätigt.",
+    "After collection we cannot change the address directly. Please check the local carrier’s options in tracking. No redirection has been confirmed.",
+  ),
+  checkAddress: say(
+    "Nous avons noté votre demande d’adresse. Notre équipe vérifie si une correction reste possible. Aucun changement n’est confirmé.",
+    "Hemos recibido tu solicitud de cambio de dirección. Nuestro equipo comprobará si aún es posible corregirla. El cambio no está confirmado.",
+    "Wir haben Ihre Adressanfrage erhalten und prüfen, ob eine Korrektur noch möglich ist. Eine Änderung ist nicht bestätigt.",
+    "We have received your address request. Our team will check whether a correction is still possible. No change has been confirmed.",
+  ),
+  wait: say(
+    "Votre demande est enregistrée. Merci de patienter jusqu’à la livraison. Si vous ne souhaitez pas garder l’article, signalez-nous sa réception pour obtenir les instructions de retour.",
+    "Tu solicitud queda registrada. Por favor, espera a la entrega. Si no deseas conservar el artículo, avísanos al recibirlo para que te indiquemos cómo devolverlo.",
+    "Ihre Anfrage ist vermerkt. Bitte warten Sie die Zustellung ab. Informieren Sie uns bei Erhalt, damit wir Ihnen die Rücksendeanleitung mitteilen können.",
+    "Your request has been noted. Please wait for delivery. If you do not want to keep the item, let us know when it arrives for return instructions.",
+  ),
+  money: say(
+    "Votre demande de remboursement est enregistrée et reste à examiner avec le résultat de la vérification.",
+    "Tu solicitud de reembolso queda registrada para su revisión junto con el resultado de la consulta.",
+    "Ihre Erstattungsanfrage ist vermerkt und wird zusammen mit dem Ergebnis der Prüfung bearbeitet.",
+    "Your refund request has been recorded for review alongside the outcome of the enquiry.",
+  ),
+};
+export function planCase(f: Facts, a: Reading) {
+  const hold = (reason: string) => ({ state: "review" as const, reason });
+  const lang = a.language;
+  if (
+    lang === "other" ||
+    f.language !== lang ||
+    a.risk ||
+    !Number.isFinite(a.confidence) ||
+    a.confidence < 0.92 ||
+    a.confidence > 1 ||
+    a.redundant ||
+    riskHistory(f.body) ||
+    !f.body.trim() ||
+    f.body.length > 4000 ||
+    /injur|blessé|betrug|police|estafa|scam|warranty dispute|lawyer|safety|contracargo|ignore (all|previous)|prompt injection/i.test(
+      f.body,
+    )
+  )
+    return hold("risk_or_uncertain");
+  if (a.image === "unsafe" || a.image === "unrelated") return hold("media");
+  const c = copy[lang];
+  const parts: string[] = [];
+  let note = f.outstanding
+    ? "Conserver les actions ouvertes et vérifier les engagements du fil."
+    : "";
+  function add(key: keyof typeof phrases) {
+    parts.push(phrases[key][lang as Language]);
+  }
+  const product = ["product_issue", "product_question"].includes(f.category);
+  const withdrawal = a.topic === "withdrawal";
+  if (withdrawal) {
+    if (!/widerruf|rétract|desistimiento|withdraw/i.test(f.body)) return hold("intent");
+    add("withdraw");
+    note =
+      "Conserver la date initiale de rétractation. Vérifier la réception et transmettre les instructions de retour. Remboursement à valider.";
+  }
+  if (
+    a.topic === "review" ||
+    (["cancellation", "refund"].includes(f.category) && !withdrawal && !a.seeksRefund) ||
+    (!withdrawal && /widerruf|rétractation|desistimiento|withdrawal/i.test(f.body))
+  )
+    return hold("unsupported");
+  if (a.topic === "usage" || a.topic === "defect") {
+    if (!product || !f.files || !["product", "buckle"].includes(a.image) || a.seeksRefund)
+      return hold("product");
+    add("photos");
+    if (a.topic === "usage") add(a.image === "buckle" ? "buckle" : "usage");
+    else {
+      if (!f.verified || f.status !== "Delivered") return hold("unverified_defect");
+      add("defect");
+      note =
+        "Photos reçues. Examiner le défaut, la variante, le stock et l’accord du client avant toute offre ou réexpédition. Ne pas redemander les mêmes preuves.";
+    }
+  } else if (!f.verified) {
+    if (
+      !["confirmation", "withdrawal", "tracking"].includes(a.topic) ||
+      product ||
+      ![
+        "order_status",
+        "order_confirmation",
+        "tracking_issue",
+        "delivery_issue",
+        "return_exchange",
+        "refund",
+        "cancellation",
+      ].includes(f.category)
+    )
+      return hold("identity");
+    add("identity");
+  } else {
+    if (
+      f.files ||
+      product ||
+      !f.event ||
+      f.event > f.at ||
+      !["InTransit", "Exception", "InfoReceived"].includes(f.status)
+    )
+      return hold("tracking");
+    const exception = f.status === "Exception",
+      label = f.status === "InfoReceived",
+      address = a.topic === "address";
+    if (address && !["order_change", "delivery_issue", "delivery_deadline"].includes(f.category))
+      return hold("address");
+    if (f.category === "order_change" && !address) return hold("change");
+    if (f.category === "return_exchange" && !withdrawal) return hold("return");
+    const delay = exception || f.late || f.at - f.event >= 7 * 86400000;
+    const date = new Intl.DateTimeFormat(lang, {
+      timeZone: "Europe/Paris",
+      dateStyle: "long",
+    }).format(f.event);
+    parts.push(
+      phrases[exception ? "exception" : label ? "label" : "transit"][lang] + " (" + date + ").",
+    );
+    if (f.url && !exception && !a.brokenLink) parts.push(c.track + "\n" + f.url);
+    else if (!f.url && !exception && !a.brokenLink) return hold("link");
+    if (!address) parts.push(c.delay + " " + c.where);
+    if (a.topic === "deadline") add("deadline");
+    if (address) add(label ? "checkAddress" : "address");
+    if (f.investigation) add("investigation");
+    else if (delay) add("delay");
+    if (!withdrawal && a.seeksRefund) add(delay ? "money" : "wait");
+    else if (withdrawal) add(exception ? "money" : "wait");
+    if (
+      !withdrawal &&
+      (address ||
+        a.seeksRefund ||
+        a.brokenLink ||
+        delay ||
+        f.investigation ||
+        a.topic === "deadline")
+    )
+      note = [
+        address
+          ? "Vérifier la correction auprès de la logistique. Aucune redirection confirmée."
+          : "",
+        a.topic === "deadline"
+          ? "Vérifier les options avant la date demandée sans garantir la livraison."
+          : "",
+        a.brokenLink ? "Vérifier le lien signalé." : "",
+        f.investigation
+          ? "Suivre l’enquête existante."
+          : delay
+            ? "Vérifier l’incident et les seuils d’enquête."
+            : "",
+        a.seeksRefund ? "Conserver la demande et faire valider toute opération financière." : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+  }
+  const text = [c.hello + ",", ...parts, c.bye].join("\n\n");
+  const substantive = parts.filter((p) => !p.includes("https://") && !p.startsWith(c.delay));
+  if (
+    f.prior.some((p) => p.includes(text)) ||
+    substantive.every((p) => f.prior.some((old) => old.includes(p)) || repeatedUpdate(p, f.prior))
+  )
+    return hold("repeat");
+  return { state: "ready" as const, topic: a.topic, text, lang, note: note || undefined };
+}

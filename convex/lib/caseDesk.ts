@@ -21,9 +21,30 @@ export function buyer(m: M) {
   return from !== "mailer@shopify.com" && trustedBuyer(auth, from) ? from : null;
 }
 export async function ticket(ctx: QueryCtx, id: Id<"emailReceipts">) {
+  return readTicket(ctx, id, false);
+}
+// Read a past inbound only with evidence that the audited path actually sent it.
+export async function pastCase(ctx: QueryCtx, a: Doc<"automaticReplies">) {
+  if (
+    !a.reassessment?.caseKey ||
+    a.status !== "sent" ||
+    a.sendProvider !== "gmail" ||
+    !a.providerId
+  )
+    return null;
+  const t = await readTicket(ctx, a.receiptId, true);
+  return t &&
+    t.c._id === a.conversationId &&
+    t.r.shopId === a.shopId &&
+    t.email === a.payload?.to[0]
+    ? t
+    : null;
+}
+async function readTicket(ctx: QueryCtx, id: Id<"emailReceipts">, history: boolean) {
   const r = await ctx.db.get(id);
   if (
-    !r?.ticketVisible ||
+    !r ||
+    (!history && !r.ticketVisible) ||
     r.expiresAt <= Date.now() ||
     r.triage?.bucket !== "sav" ||
     r.status !== "processed" ||
@@ -45,7 +66,7 @@ export async function ticket(ctx: QueryCtx, id: Id<"emailReceipts">) {
   const c = await ctx.db.get(m.conversationId);
   if (
     !c ||
-    c.ticketReceiptId !== id ||
+    (!history && c.ticketReceiptId !== id) ||
     c.shopId !== r.shopId ||
     c.organizationId !== r.organizationId
   )
