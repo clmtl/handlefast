@@ -7,12 +7,22 @@ import { riskHistory } from "./closurePolicy";
 import { sha256 } from "./commerceSecrets";
 import { deliveryDeadline } from "./deliveryPolicy";
 import { savLanguage } from "./savCopy";
+import { lastMovement } from "./savIncidents";
 import { reportedTrackingNumber } from "./savDelivery";
 import { shipmentTrackingUrl, trackingUpdateShop } from "./storefrontTrackingShops";
 import { AUTO_REPLY_DELAY } from "./savProcess";
 import { effectiveReplyPolicy } from "./automaticReplyPolicy";
 import { requiresSavApproval } from "./savGate";
 
+function carrierDetail(description: string) {
+  if (/^The shipment is being returned/i.test(description)) return "returning";
+  if (/^Change tracking number and relabel/i.test(description)) return "relabel";
+  if (/^Delivery failed, type: Incorrect contact/i.test(description)) return "contact";
+  if (/^Delivered to local carrier/i.test(description)) return "local";
+  if (/^Arrived at sort facility/i.test(description)) return "sorting";
+  if (/^International flight has arrived/i.test(description)) return "flight";
+  return "";
+}
 export async function caseInputs(ctx: QueryCtx, id: Id<"emailReceipts">, historical: boolean) {
   const sent = historical
     ? (
@@ -123,6 +133,9 @@ export async function caseInputs(ctx: QueryCtx, id: Id<"emailReceipts">, histori
   )
     return null;
   const reported = reportedTrackingNumber(m);
+  // eventAt can be the time the tracking feed was refreshed. Only use
+  // a dated carrier scan that existed by the cutoff for the reply.
+  const scan = lastMovement(p ?? undefined);
   const verified = !!(
     o &&
     o.financialStatus === "PAID" &&
@@ -140,12 +153,48 @@ export async function caseInputs(ctx: QueryCtx, id: Id<"emailReceipts">, histori
     p.syncedAt &&
     (p.status === "Delivered" || at - p.syncedAt < 12 * 3600000) &&
     !p.error &&
-    p.eventAt &&
-    p.eventAt <= at &&
-    p.eventAt >= o.placedAt &&
+    scan &&
+    scan <= at &&
+    scan >= o.placedAt &&
+    (!p.milestones?.delivered || p.status === "Delivered") &&
     (!reported || reported === p.number.toUpperCase())
   );
   if (o && !verified && !["product_question"].includes(category)) return null;
+  // Pending financial, return and active specialist jobs own the next
+  // communication. A paused identification or photo review can receive
+  // a factual clarification without settling the underlying claim.
+  let pendingReview = false;
+  for (const name of ["refundCases", "productClaims", "returnParcels", "orderInquiries"] as const) {
+    const jobs = await ctx.db
+      .query(name)
+      .withIndex("by_conversationId", (q) => q.eq("conversationId", c._id))
+      .order("desc")
+      .take(5);
+    if (jobs.length >= 5) return null;
+    for (const job of jobs) {
+      if (job._creationTime > at) continue;
+      const stage = "state" in job ? job.state : job.stage;
+      if (["closed", "done", "dismissed"].includes(stage)) continue;
+      if (stage !== "review" || ("nextCheck" in job && job.nextCheck)) return null;
+      if (
+        !(name === "orderInquiries" && ["order_confirmation", "order_status"].includes(category)) &&
+        !(name === "productClaims" && category === "product_issue")
+      )
+        return null;
+      pendingReview = true;
+    }
+  }
+  if (o) {
+    const offers = await ctx.db
+      .query("automaticReplies")
+      .withIndex("by_returnStep_orderId", (q) => q.eq("returnStep.orderId", o._id))
+      .take(8);
+    if (
+      offers.length >= 8 ||
+      offers.some((x) => x.createdAt <= at && (x.status !== "cancelled" || x.attempts))
+    )
+      return null;
+  }
   const calendar = await ctx.db
     .query("deliveryPolicies")
     .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
@@ -161,7 +210,8 @@ export async function caseInputs(ctx: QueryCtx, id: Id<"emailReceipts">, histori
     files: m.attachmentCount,
     verified,
     status: verified ? p!.status : "",
-    event: verified ? p!.eventAt! : 0,
+    event: verified ? scan! : 0,
+    detail: verified && p?.events[0]?.time === scan ? carrierDetail(p.events[0].description) : "",
     at,
     url: verified ? (shipmentTrackingUrl(cache.domain, p!.number) ?? "") : "",
     late:
@@ -174,17 +224,12 @@ export async function caseInputs(ctx: QueryCtx, id: Id<"emailReceipts">, histori
           timezone: calendar?.timezone ?? "Europe/Paris",
         }),
     investigation: !!watch?.nextCheck && !watch.escalated && at - watch.started < 72 * 3600000,
-    outstanding: !!(watch || origin?.work.length || origin?.offerExists),
+    outstanding: !!watch || pendingReview,
     prior,
   };
   const images = ["product_question", "product_issue"].includes(category) && m.attachmentCount > 0;
   if (images && (!r.rawStorageId || m.attachmentCount > 3)) return null;
-  if (
-    !historical &&
-    (origin?.offerExists ||
-      (origin?.work.length && category !== "order_confirmation" && category !== "order_status"))
-  )
-    return null;
+  if (origin?.offerExists) return null;
   const { at: _, ...stable } = facts;
   const key = origin ? await sha256(JSON.stringify([origin.key, stable, r.rawStorageId])) : null;
   return { facts, raw: images ? r.rawStorageId : undefined, key, caseKey: origin?.key ?? null };
