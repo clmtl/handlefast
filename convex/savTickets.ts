@@ -646,7 +646,7 @@ export const groupReviewed = internalMutation({
   },
 });
 
-import { pitch, shortThanks } from "./lib/caseDesk";
+import { pitch, shortThanks, pendingDeliveryCheck } from "./lib/caseDesk";
 import { TRIAGE_VERSION } from "./lib/emailTriagePolicy";
 import { requiresSavApproval } from "./lib/savGate";
 
@@ -655,12 +655,13 @@ export const routeCase = internalMutation({
   args: {
     receiptId: v.id("emailReceipts"),
     note: v.optional(v.string()),
+    continueWatch: v.optional(v.boolean()),
     urgent: v.optional(v.boolean()),
     confirm: v.optional(v.string()),
     automatic: v.optional(v.boolean()),
   },
   returns: v.object({ state: v.string(), key: v.optional(v.string()) }),
-  handler: async (ctx, { receiptId, note, urgent, confirm, automatic }) => {
+  handler: async (ctx, { receiptId, note, urgent, confirm, automatic, continueWatch }) => {
     const t = await ticket(ctx, receiptId),
       now = Date.now(),
       hold = { state: "protected" };
@@ -669,7 +670,9 @@ export const routeCase = internalMutation({
       !untouched(t.r) ||
       !t.r.humanReview ||
       requiresSavApproval() ||
-      t.r.receivedAt + 900000 > now ||
+      // An internal note on an already flagged case neither sends nor resolves it.
+      (t.r.receivedAt + 900000 > now && (!note || !t.r.humanReview.requiresTeamAction || urgent)) ||
+      (continueWatch && (!note || automatic || urgent)) ||
       t.r.expiresAt <= now ||
       (note && note.length > 460)
     )
@@ -722,6 +725,44 @@ export const routeCase = internalMutation({
         watch.uncertain)
     )
       return hold;
+    // A customer follow-up changes the active receipt. Only transfer the
+    // pending logistics check after operator review of the new message.
+    if (continueWatch) {
+      if (
+        !watch?.receiptId ||
+        !order ||
+        !t.email ||
+        !h.requiresTeamAction ||
+        !pendingDeliveryCheck(watch, r.receivedAt, now) ||
+        order.cancelled ||
+        order.financialStatus !== "PAID" ||
+        Number(order.refunded) ||
+        m.attachmentCount ||
+        m.cc.length ||
+        !["other", "delivery_issue", "order_status", "tracking_issue"].includes(
+          r.classification?.category ?? "",
+        ) ||
+        attempts[0]?.receiptId !== watch.receiptId ||
+        attempts[0]?.status !== "sent" ||
+        attempts[0]?.plan?.intent !== "case_followup" ||
+        attempts[0]?.sendProvider !== "gmail" ||
+        !attempts[0]?.providerId ||
+        attempts[0]?.payload?.to[0] !== t.email ||
+        !attempts[0]?.sentAt ||
+        attempts[0].sentAt >= r.receivedAt
+      )
+        return hold;
+      const old = await ctx.db.get(watch.receiptId);
+      if (
+        !old ||
+        old.ticketVisible ||
+        old.shopId !== r.shopId ||
+        old.organizationId !== r.organizationId ||
+        !old.caseNote ||
+        !untouched(old)
+      )
+        return hold;
+    }
     let mode = "decision";
     if (!note) {
       if (
@@ -825,6 +866,9 @@ export const routeCase = internalMutation({
         mode,
         note,
         urgent,
+        continueWatch,
+        watch?.receiptId,
+        watch?.reminders,
         watch?._id,
         watch?.observed,
         order?.sourceUpdatedAt,
@@ -834,6 +878,11 @@ export const routeCase = internalMutation({
     if (!automatic && !confirm) return { state: mode, key };
     if (!automatic && confirm !== key) return { state: "changed" };
     if (urgent && watch) await ctx.db.patch(watch._id, { urgentOnce: true });
+    if (continueWatch && watch) {
+      // Preserve the clock, hash, reminder count and pause. A new read must
+      // agree with the prior snapshot, after the inbound message delay.
+      await ctx.db.patch(watch._id, { receiptId, nextCheck: Math.max(now, r.receivedAt + 900000) });
+    }
     const label =
       note ??
       (mode === "commercial"
