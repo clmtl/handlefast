@@ -2,7 +2,7 @@ import type { Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { pastCase, ticket } from "./caseDesk";
 import { inspectCase } from "./caseReply";
-import type { Facts } from "./casePlan";
+import { type Facts, quotedSurvey } from "./casePlan";
 import { riskHistory } from "./closurePolicy";
 import { sha256 } from "./commerceSecrets";
 import { deliveryDeadline } from "./deliveryPolicy";
@@ -15,6 +15,7 @@ import { effectiveReplyPolicy } from "./automaticReplyPolicy";
 import { requiresSavApproval } from "./savGate";
 
 function carrierDetail(description: string) {
+  if (/^Your package has been back to the sort/i.test(description)) return "backToSort";
   if (/^The shipment is being returned/i.test(description)) return "returning";
   if (/^Change tracking number and relabel/i.test(description)) return "relabel";
   if (/^Delivery failed, type: Incorrect contact/i.test(description)) return "contact";
@@ -209,6 +210,7 @@ export async function caseInputs(ctx: QueryCtx, id: Id<"emailReceipts">, histori
     body,
     files: m.attachmentCount,
     verified,
+    survey: verified && !!o && quotedSurvey(m.text ?? "", o.name),
     status: verified ? p!.status : "",
     event: verified ? scan! : 0,
     progress:
