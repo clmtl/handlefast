@@ -3456,7 +3456,12 @@ async function queueReviewed(
     language: "fr" | "es" | "de" | "en";
     confirm?: string;
   },
-  extra?: { caseKey: string; teamNote?: string; step?: Doc<"automaticReplies">["returnStep"] },
+  extra?: {
+    caseKey: string;
+    teamNote?: string;
+    step?: Doc<"automaticReplies">["returnStep"];
+    automaticCase?: { topic: string; confidence: number };
+  },
 ) {
   const s = await reviewSource(ctx, receiptId, undefined, !!extra);
   if (
@@ -3499,9 +3504,13 @@ async function queueReviewed(
       teamNote: extra?.teamNote,
     },
     plan: {
-      intent: extra?.caseKey ? "case_followup" : "reviewed_followup",
+      intent: extra?.automaticCase
+        ? "auto_case_" + extra.automaticCase.topic
+        : extra?.caseKey
+          ? "case_followup"
+          : "reviewed_followup",
       requiresAction: false,
-      confidence: 1,
+      confidence: extra?.automaticCase?.confidence ?? 1,
       customerLocale: language,
     },
     payload: {
@@ -4428,5 +4437,39 @@ export const caseResponse = internalMutation({
     if (!automatic && confirm !== preview.fingerprint) return { state: "changed" };
     const result = await queueReviewed(ctx, { ...args, confirm: preview.fingerprint }, extra);
     return { state: result.state, reply: result.id };
+  },
+});
+
+import { caseInputs } from "./lib/caseInputs";
+import { reading, planCase } from "./lib/casePlan";
+
+// No free-form text is accepted here. Rebuild from current facts in the
+// transaction that reserves the reply. A simulation never receives a key.
+export const queueCasePlan = internalMutation({
+  args: { receiptId: v.id("emailReceipts"), key: v.string(), analysis: v.string() },
+  returns: v.string(),
+  handler: async (ctx, { receiptId, key, analysis }) => {
+    if (analysis.length > 1024 || !key) return "review";
+    const a = reading.safeParse(JSON.parse(analysis));
+    if (!a.success) return "review";
+    const live = await caseInputs(ctx, receiptId, false);
+    if (!live?.caseKey || live.key !== key) return "changed";
+    const plan = planCase(live.facts, a.data);
+    if (plan.state !== "ready") return "review";
+    const subject = {
+      fr: "Votre demande",
+      es: "Tu solicitud",
+      de: "Ihre Anfrage",
+      en: "Your request",
+    }[plan.lang];
+    const args = { receiptId, subject, language: plan.lang, text: plan.text };
+    const extra = {
+      caseKey: live.caseKey,
+      teamNote: plan.note,
+      automaticCase: { topic: plan.topic, confidence: a.data.confidence },
+    };
+    const preview = await queueReviewed(ctx, args, extra);
+    if (!preview.fingerprint) return preview.state;
+    return (await queueReviewed(ctx, { ...args, confirm: preview.fingerprint }, extra)).state;
   },
 });

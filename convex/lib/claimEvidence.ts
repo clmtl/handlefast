@@ -55,14 +55,16 @@ export function cleanJpeg(input: ArrayBuffer, stripTrailer = false) {
   }
   throw Error("Incomplete");
 }
-export async function pictures(blob: Blob | null, count: number) {
+export async function pictures(blob: Blob | null, count: number, inspectOnly = false) {
   if (!blob || blob.size > 18000000 || count < 1 || count > 3) throw Error("Size");
   const m = await PostalMime.parse(await blob.arrayBuffer());
   if (m.attachments.length !== count) throw Error("Mismatch");
   return m.attachments.map((x) => {
     if (x.mimeType !== "image/jpeg" || !(x.content instanceof ArrayBuffer)) throw Error("Format");
-    if (x.content.byteLength > 4_000_000) throw Error("Size");
-    return cleanJpeg(x.content);
+    if (x.content.byteLength > (inspectOnly ? 7_000_000 : 4_000_000)) throw Error("Size");
+    // Some mobile cameras append a video or thumbnail. Discard all bytes
+    // after the JPEG end marker for inspection only. Never forward them.
+    return cleanJpeg(x.content, inspectOnly);
   });
 }
 const rules =

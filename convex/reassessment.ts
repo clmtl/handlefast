@@ -72,9 +72,10 @@ export const configureCases = internalMutation({
     organizationId: v.id("organizations"),
     shops: v.array(v.id("shops")),
     enabled: v.boolean(),
+    followups: v.optional(v.boolean()),
   },
   returns: v.number(),
-  handler: async (ctx, { organizationId, shops, enabled }) => {
+  handler: async (ctx, { organizationId, shops, enabled, followups }) => {
     if (shops.length !== 9 || new Set(shops).size !== 9) throw Error("Scope");
     for (const shopId of shops) {
       const shop = await ctx.db.get(shopId);
@@ -99,6 +100,12 @@ export const configureCases = internalMutation({
         throw Error("Disabled");
       await ctx.db.patch(settings._id, {
         caseActionsAt: enabled ? (settings.caseActionsAt ?? Date.now()) : undefined,
+        caseFollowupsAt:
+          !enabled || followups === false
+            ? undefined
+            : followups
+              ? (settings.caseFollowupsAt ?? Date.now())
+              : settings.caseFollowupsAt,
       });
     }
     return shops.length;
@@ -815,6 +822,31 @@ export const sweep = internalMutation({
           receiptId: r._id,
           preview: false,
         });
+      }
+      if (
+        !r.caseFollowupChecked &&
+        !r.closure &&
+        r.autoReplyEligibility?.eligible &&
+        r.humanReview?.status === "open" &&
+        !r.humanReview.job &&
+        !r.humanReview.updatedBy &&
+        !r.humanReview.draftUpdatedBy &&
+        now - r.receivedAt >= 23 * minute &&
+        now - r.receivedAt < AUTO_REPLY_WINDOW
+      ) {
+        const config = await ctx.db
+          .query("shopSettings")
+          .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
+          .unique();
+        if (
+          config?.caseFollowupsAt &&
+          r.receivedAt >= config.caseFollowupsAt &&
+          config.caseActionsAt &&
+          effectiveReplyPolicy(config).enabled
+        ) {
+          await ctx.db.patch(r._id, { caseFollowupChecked: now });
+          await ctx.scheduler.runAfter(0, internal.caseReading.follow, { id: r._id });
+        }
       }
       if (
         !r.caseChecked &&
