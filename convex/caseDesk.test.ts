@@ -56,3 +56,31 @@ test("never archive a request hidden in an acknowledgement or a partnership pitc
   expect(pitch("compensate me for our collaboration based on revenue")).toBe(true);
   expect(pitch("compensate me for our collaboration revenue, also my order is late")).toBe(false);
 });
+
+import { pendingDeliveryCheck } from "./lib/caseDesk";
+test("reviewed transfer can only retain a pending delivery check, never reset an escalation or send", () => {
+  const w = {
+    stage: "Shipped",
+    paused: true,
+    nextCheck: 123,
+    observed: "snapshot",
+    started: 1,
+    failures: 0,
+    reminders: 0,
+  } as Doc<"flowWatches">;
+  expect(pendingDeliveryCheck(w, 2, 3)).toBe(true);
+  for (const changed of [
+    { claim: true },
+    { uncertain: true },
+    { lease: "lock" },
+    { reminders: 1 },
+    { escalated: 1 },
+    { supplierHuman: true },
+    { evidence: "private" as const },
+    { paused: false },
+    { stage: "Cancel" },
+  ])
+    expect(pendingDeliveryCheck({ ...w, ...changed }, 2, 3)).toBe(false);
+  expect(pendingDeliveryCheck(w, 1, 3)).toBe(false);
+  expect(pendingDeliveryCheck(w, 2, 1 + 72 * 3600000)).toBe(false);
+});

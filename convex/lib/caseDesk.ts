@@ -190,3 +190,27 @@ export function pitch(input: string) {
     !/order|refund|delivery|return|support|parcel|purchas|complaint|cancel|chargeback/i.test(body)
   );
 }
+
+export function pendingDeliveryCheck(watch: Doc<"flowWatches">, receivedAt: number, now: number) {
+  return (
+    watch.stage === "Shipped" &&
+    !!watch.nextCheck &&
+    !!watch.observed &&
+    watch.paused &&
+    !watch.lease &&
+    !watch.reserved &&
+    !watch.uncertain &&
+    !watch.failures &&
+    !watch.decision &&
+    !watch.supplierHuman &&
+    !watch.escalated &&
+    !watch.claim &&
+    !watch.verifiedPhone &&
+    !watch.followup &&
+    !watch.evidence &&
+    !watch.reminders &&
+    now - watch.started < 72 * 3600000 &&
+    watch.started < receivedAt &&
+    receivedAt <= now
+  );
+}
