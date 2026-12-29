@@ -7,7 +7,7 @@ import { sha256 } from "./commerceSecrets";
 import { deliveryDeadline } from "./deliveryPolicy";
 import { emailBodyText } from "./emailTranslationPolicy";
 import { humanReviewContext } from "./humanReviewContext";
-import { readableText } from "./mailSignals";
+import { readableText, signatureOnly } from "./mailSignals";
 import { manualReplyTarget } from "./manualReply";
 import { missingContact } from "./missingEmail";
 import { ambiguousCancellation, openQuestion } from "./savClarifications";
@@ -311,7 +311,29 @@ export async function inspectAgain(
     form === to &&
     m.text &&
     openQuestion(readableText(m.text), to);
-  if (cat === "other" && !question) return stop("classification_review");
+  // A short, previously misclassified follow-up can be checked again.
+  // Never infer an order from free text or send a status on an unverified match.
+  const trackingFollowup =
+    cat === "other" &&
+    !question &&
+    !form &&
+    !prior &&
+    !!m.gmailThreadId &&
+    !!m.inReplyTo &&
+    !m.attachmentCount &&
+    r.humanReview?.proposal?.recommendation?.action === "reply" &&
+    !r.humanReview.requiresTeamAction &&
+    (r.classification?.confidence ?? 0) >= 0.75 &&
+    !context.deadlineExceeded &&
+    !context.reportedNumber &&
+    body.length < 600 &&
+    !/[#@]|https?:|\d{8}|[?？]/i.test(body) &&
+    /en transit|in transit|en tránsito|unterwegs/i.test(body) &&
+    cache?.selected?.email === to &&
+    cache.identityMatches &&
+    cache.shipments.filter((x) => x.active).length === 1 &&
+    cache.shipments.some((x) => x.active && x.status === "InTransit");
+  if (cat === "other" && !question && !trackingFollowup) return stop("classification_review");
   const cancelNumber =
     cat === "cancellation" &&
     canClarify &&
@@ -346,6 +368,9 @@ export async function inspectAgain(
     m.text &&
     r.automationBlock !== "human_takeover" &&
     (r.classification?.confidence ?? 0) >= 0.8 &&
+    !(
+      cat === "delivery_issue" && cache?.shipments.some((x) => x.active && x.status === "Delivered")
+    ) &&
     transitCandidate(cat, body, m.subject ?? "", !!context.deadlineExceeded)
   );
   if (financial && !transit && !cancelNumber) return stop("sensitive_request");
@@ -441,7 +466,10 @@ export async function inspectAgain(
   )
     return stop("identity_mismatch");
   if (retryAsk && order) return stop("protected");
-  if ((!missing && m.attachmentCount) || context.warnings.includes("truncated_input"))
+  if (
+    (!missing && m.attachmentCount && !(await signatureOnly(ctx, m))) ||
+    context.warnings.includes("truncated_input")
+  )
     return stop("incomplete_context");
   if (
     order &&
@@ -527,6 +555,19 @@ export async function inspectAgain(
     (cache.candidates.length || !context.firstContact || cat === "return_exchange")
   )
     return stop("identity_mismatch");
+  if (cat === "delivery_issue" && s?.status === "Delivered") {
+    const siblings = await ctx.db
+      .query("supportConversations")
+      .withIndex("by_shopId_and_customerEmail", (q) =>
+        q.eq("shopId", r.shopId).eq("customerEmail", to),
+      )
+      .take(20);
+    if (
+      siblings.length === 20 ||
+      siblings.some((c) => c._id !== conversationId && c.lastMessageAt >= r.receivedAt)
+    )
+      return stop("newer_message");
+  }
   const last = thread.find((x) => x.status === "sent" && x.payload?.to[0] === to);
   if (
     last?.sentAt &&
@@ -596,7 +637,7 @@ export async function inspectAgain(
             s?.error,
           ]
         : null,
-      transit
+      transit || trackingFollowup || s?.status === "Delivered"
         ? [
             confirmation,
             reviewKey,

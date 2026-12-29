@@ -5441,3 +5441,53 @@ test("an intentional product handoff is not a technical failure", async () => {
     reason: "human_required",
   });
 });
+test.each([
+  "normal",
+  "case",
+  "low",
+])("closure recovery rechecks work and cannot replay a send (%s)", async (variant) => {
+  const { f, now } = await closingFixture("Merci beaucoup !", variant);
+  vi.setSystemTime(now + 3 * 3600000);
+  await f.t.run(async (ctx) => {
+    const g = await ctx.db.query("gmailConnections").first();
+    if (g) await ctx.db.patch(g._id, { lastSync: Date.now() });
+    const m = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", f.receiptId))
+      .unique();
+    if (!m) throw Error();
+    await ctx.db.patch(m._id, { gmailThreadId: "thread" });
+    await ctx.db.patch(f.receiptId, {
+      expiresAt: now + 86400000,
+      ticketVisible: true,
+      closure: { state: "review", due: now + AUTO_REPLY_DELAY, token: "old" },
+      humanReview: {
+        status: "open",
+        reason: "automatic_unavailable",
+        createdAt: now,
+        updatedAt: now,
+        proposal: {
+          summary: "merci",
+          solution: "terminé",
+          draftReply: "",
+          missingInformation: [],
+          warnings: [],
+          source: "ai",
+          confidence: 0.99,
+          version: 8,
+          recommendation: { action: "resolve" },
+        },
+      },
+    });
+  });
+  const args = { receiptId: f.receiptId, preview: true };
+  const run = internal.closures.retryVerified;
+  const state = await f.t.mutation(run, args);
+  if (variant !== "normal") {
+    expect(state).toBe("review");
+    return;
+  }
+  expect(state).toBe("eligible");
+  expect(await f.t.mutation(run, { ...args, preview: false })).toBe("scheduled");
+  expect(await f.t.mutation(run, { ...args, preview: false })).toBe("protected");
+});
