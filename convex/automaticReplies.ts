@@ -1768,6 +1768,7 @@ export const preparationFailed = internalMutation({
   },
 });
 
+import { ticket as caseTicket } from "./lib/caseDesk";
 export const claimSend = internalMutation({
   args: { id: v.id("automaticReplies") },
   returns: v.union(v.null(), sendClaim),
@@ -1790,6 +1791,22 @@ export const claimSend = internalMutation({
       return null;
     }
     if (!row.approvedBy && Date.now() < receipt.receivedAt + AUTO_REPLY_DELAY) return null;
+    if (!row.approvedBy) {
+      const settings = await ctx.db
+        .query("shopSettings")
+        .withIndex("by_shopId", (q) => q.eq("shopId", receipt.shopId))
+        .unique();
+      if (settings?.caseActionsAt && settings.stockNotices?.length) {
+        const t = await caseTicket(ctx, receipt._id);
+        if (
+          t?.cache?.selected &&
+          settings.stockNotices.some((n) => n.order === t.cache?.selected?._id)
+        ) {
+          await stop(ctx, row, "human_required");
+          return null;
+        }
+      }
+    }
     if (!row.approvedBy && row.attempts === 0 && (await holdRelated(ctx, receipt))) {
       await stop(ctx, row, "duplicate_request");
       return null;
