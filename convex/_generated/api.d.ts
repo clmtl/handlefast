@@ -56,6 +56,8 @@ import type * as lib_authEmail from "../lib/authEmail.js";
 import type * as lib_authorization from "../lib/authorization.js";
 import type * as lib_automaticReplyModel from "../lib/automaticReplyModel.js";
 import type * as lib_automaticReplyPolicy from "../lib/automaticReplyPolicy.js";
+import type * as lib_caseDesk from "../lib/caseDesk.js";
+import type * as lib_caseReply from "../lib/caseReply.js";
 import type * as lib_changePolicy from "../lib/changePolicy.js";
 import type * as lib_changeSupplier from "../lib/changeSupplier.js";
 import type * as lib_claimCopy from "../lib/claimCopy.js";
@@ -242,6 +244,8 @@ declare const fullApi: ApiFromModules<{
   "lib/authorization": typeof lib_authorization;
   "lib/automaticReplyModel": typeof lib_automaticReplyModel;
   "lib/automaticReplyPolicy": typeof lib_automaticReplyPolicy;
+  "lib/caseDesk": typeof lib_caseDesk;
+  "lib/caseReply": typeof lib_caseReply;
   "lib/changePolicy": typeof lib_changePolicy;
   "lib/changeSupplier": typeof lib_changeSupplier;
   "lib/claimCopy": typeof lib_claimCopy;

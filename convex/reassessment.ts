@@ -837,13 +837,22 @@ export const sweep = internalMutation({
         ) {
           if (!r.closure) {
             await ctx.db.patch(r._id, { caseChecked: now });
+            if (r.classification?.category === "other")
+              await ctx.scheduler.runAfter(0, internal.savTickets.routeCase, {
+                receiptId: r._id,
+                automatic: true,
+              });
             await ctx.scheduler.runAfter(0, internal.reassessment.processCase, {
               id: r._id,
               automatic: true,
             });
           } else if (r.closure.state === "review" && now - r.receivedAt > AUTO_REPLY_WINDOW) {
             await ctx.db.patch(r._id, { caseChecked: now });
-            await ctx.scheduler.runAfter(0, internal.closures.retryVerified, {
+            await ctx.scheduler.runAfter(0, internal.savTickets.routeCase, {
+              receiptId: r._id,
+              automatic: true,
+            });
+            await ctx.scheduler.runAfter(5000, internal.closures.retryVerified, {
               receiptId: r._id,
               preview: false,
             });

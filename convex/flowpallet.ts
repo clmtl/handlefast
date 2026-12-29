@@ -425,6 +425,7 @@ export const reviewedQuestion = internalAction({
   args: {
     input: flowInput,
     reason: v.union(v.literal(8), v.literal(9), v.literal(10)),
+    urgentOnce: v.optional(v.boolean()),
     text: v.string(),
     claim: v.optional(v.boolean()),
     verifiedPhone: v.optional(v.boolean()),
@@ -434,7 +435,7 @@ export const reviewedQuestion = internalAction({
   returns: questionResult,
   handler: async (
     ctx,
-    { input, reason, text, confirm, claim, receiptId, verifiedPhone },
+    { input, reason, text, confirm, claim, receiptId, verifiedPhone, urgentOnce },
   ): Promise<Infer<typeof questionResult>> => {
     const live = await verify(input);
     if (!live || live.data.ticketUnavailable) return null;
@@ -446,6 +447,7 @@ export const reviewedQuestion = internalAction({
           started: Date.now(),
           stage: live.data.stage,
           claim: claim ?? false,
+          urgentOnce,
           verifiedPhone,
           receiptId,
           anchor: questionHash(text),

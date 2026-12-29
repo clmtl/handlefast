@@ -99,6 +99,7 @@ async function linked(
 export const enroll = internalMutation({
   args: {
     verifiedPhone: v.optional(v.boolean()),
+    urgentOnce: v.optional(v.boolean()),
     reviewedEvent: v.optional(v.string()),
     input: flowInput,
     ticket: v.string(),
