@@ -122,3 +122,27 @@ test("relabelled shipments cannot repeat stale tracking links", () => {
   expect(x.state === "ready" && x.text).toContain("étiquette");
   expect(x.state === "ready" && x.text).not.toContain("ONLY-THIS-ORDER");
 });
+test("delivery-time remarks require new, verified progress beyond the previous reply", () => {
+  const f = {
+    ...base,
+    body: "Je pensais que ce serait plus rapide",
+    category: "other",
+    progress: true,
+    detail: "flight",
+    prior: ["Délais déjà communiqués"],
+  };
+  const a = { topic: "timing" as const };
+  const x = plan(f, a);
+  expect(x.state === "ready" && x.text).toContain("vol international");
+  expect(x.state === "ready" && x.text).not.toContain("15 jours");
+  for (const changes of [
+    { progress: false },
+    { prior: [] },
+    { body: "Merci !" },
+    { verified: false },
+    { outstanding: true },
+    { detail: "" },
+    { status: "Exception" },
+  ])
+    expect(plan({ ...f, ...changes }, a).state).toBe("review");
+});

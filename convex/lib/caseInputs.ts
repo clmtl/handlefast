@@ -211,6 +211,12 @@ export async function caseInputs(ctx: QueryCtx, id: Id<"emailReceipts">, histori
     verified,
     status: verified ? p!.status : "",
     event: verified ? scan! : 0,
+    progress:
+      verified &&
+      !!scan &&
+      before.length > 0 &&
+      scan > r.receivedAt &&
+      before.every((x) => !!x.sentAt && scan > x.sentAt),
     detail: verified && p?.events[0]?.time === scan ? carrierDetail(p.events[0].description) : "",
     at,
     url: verified ? (shipmentTrackingUrl(cache.domain, p!.number) ?? "") : "",
