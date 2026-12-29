@@ -704,7 +704,7 @@ export const sweep = internalMutation({
         !r.humanReview.job &&
         r.autoReplyEligibility?.eligible &&
         r.receivedAt >= now - 2 * 3600000 &&
-        (r.classification?.category === "closure" || r.classification?.category === "presales") &&
+        ["closure", "presales", "other"].includes(r.classification?.category ?? "") &&
         !r.deskChecked &&
         !r.closure
       ) {
