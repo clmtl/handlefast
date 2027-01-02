@@ -29,6 +29,8 @@ const source = v.object({
   orderPaid: v.boolean(),
   priorCredit: v.boolean(),
   lastSent: v.number(),
+  lastBody: v.string(),
+  reminderAt: v.optional(v.number()),
   received: v.number(),
   started: v.optional(v.number()),
   prior: v.string(),
@@ -244,6 +246,8 @@ export async function inspectDesk(ctx: QueryCtx, id: Id<"emailReceipts">) {
     orderPaid: o?.financialStatus === "PAID" && !o.cancelled,
     priorCredit: Number(o?.refunded ?? 0) > 0,
     lastSent,
+    lastBody: messages.find((a) => a.role === "SAV" && a.at === lastSent)?.text ?? "",
+    reminderAt: w?.escalated,
     received: r.receivedAt,
     started: w?.started,
     prior,
@@ -271,7 +275,13 @@ export async function inspectDesk(ctx: QueryCtx, id: Id<"emailReceipts">) {
   return {
     ...base,
     key: await sha256(
-      JSON.stringify([base, o?.sourceUpdatedAt, r.humanReview?.updatedAt, s.backlogAt]),
+      JSON.stringify([
+        "2027-01-02.2",
+        base,
+        o?.sourceUpdatedAt,
+        r.humanReview?.updatedAt,
+        s.backlogAt,
+      ]),
     ),
   };
 }
