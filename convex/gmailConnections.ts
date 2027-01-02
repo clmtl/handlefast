@@ -388,7 +388,7 @@ export const customerOrder = internalQuery({
         q
           .eq("shopId", g.shopId)
           .eq("generation", c.generation)
-          .eq("name", "#" + ref),
+          .eq("name", /^M&C\d{3,15}$/.test(ref) ? ref : "#" + ref),
       )
       .take(2);
     return found.length === 1 && found[0].email === sender && found[0].connectionId === c._id;
