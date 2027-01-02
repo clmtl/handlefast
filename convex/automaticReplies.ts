@@ -717,6 +717,7 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
       deadlineExceeded: false,
       lastReturnOffer: previous?.returnStep?.offer ?? null,
       returnReportDetected: reportThreat(original),
+      priorReturnInstructions: previous?.returnStep?.action === "instructions",
     });
   }
   return {
