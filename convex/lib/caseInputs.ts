@@ -48,7 +48,10 @@ export async function caseInputs(ctx: QueryCtx, id: Id<"emailReceipts">, histori
     !s?.caseActionsAt ||
     !effectiveReplyPolicy(s).enabled ||
     at < r.receivedAt + AUTO_REPLY_DELAY ||
-    (!historical && (!s.caseFollowupsAt || r.receivedAt < s.caseFollowupsAt)) ||
+    (!historical &&
+      (!s.caseFollowupsAt ||
+        (r.receivedAt < s.caseFollowupsAt &&
+          !(s.backlogAt && r.recovery && !r.recovery.reviewed && r.recovery.at >= s.backlogAt)))) ||
     m.cc.length ||
     m.replyTo.some((a) => a.address.toLowerCase() !== t.email) ||
     r.classification?.source !== "ai" ||
