@@ -1,5 +1,4 @@
 import { type Infer, v } from "convex/values";
-import { env } from "../_generated/server";
 import { deliveryDeadline } from "./deliveryPolicy";
 import { assessment, scanResult } from "./parcelPolicy";
 import { refundBody } from "./refundCopy";
@@ -226,7 +225,7 @@ export function decide(c: Case, x: Context, a: Result): Decision {
       body: x.body,
     });
     if (!d || d.step.action === "credit") return manual;
-    const body = renderReturn(lang, d, env.SAV_RETURN_CHINA);
+    const body = renderReturn(lang, d);
     if (!body) return manual;
     if (k === "original") {
       const parts = body.split("\n\n");

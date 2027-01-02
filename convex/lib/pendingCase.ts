@@ -55,7 +55,7 @@ export function nextStep(x: {
     return w?.nextCheck && !w.supplierHuman && x.age < 72 * hour ? "proof" : "stockReview";
   }
   if (x.status === "Delivered") {
-    if (x.topic === "withdrawal") return x.legacy ? "legacy" : "instructions";
+    if (x.topic === "withdrawal") return "instructions";
     return x.topic === "address" ? "addressReview" : "delivered";
   }
   if (x.age >= 72 * hour && !w?.nextCheck) return "overdue";
@@ -93,7 +93,8 @@ export const pendingLabels = {
   proof: "Suivre les preuves et la disponibilité auprès du fournisseur.",
   stockReview: "Vérifier la disponibilité de la variante exacte et la solution proposée.",
   legacy: "Anciennes conditions de retour. Valider la destination.",
-  instructions: "Livraison détectée. Vérifier la procédure et envoyer les instructions de retour.",
+  instructions:
+    "Livraison détectée. Vérifier le montant et proposer la première alternative sans adresse.",
   delivered: "Livraison signalée. Attendre la confirmation du client.",
   arrival: "Surveiller la livraison pour traiter la rétractation à sa date initiale.",
   addressReview: "Vérifier la réponse logistique avant toute modification d’adresse.",
