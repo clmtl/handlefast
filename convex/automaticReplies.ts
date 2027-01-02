@@ -61,6 +61,7 @@ import { replyAlias } from "./lib/inboundEmailRoutes";
 import { caseText, incidentStep } from "./lib/incidentModel";
 import { readableText } from "./lib/mailSignals";
 import { manualReplyTarget } from "./lib/manualReply";
+import { address as depotAddress, sentDestination } from "./lib/parcelPolicy";
 import { instructionsSent } from "./lib/parcelDesk";
 import { productDecision, productStep, sensitiveProduct } from "./lib/productPolicy";
 import { inspectAgain } from "./lib/reassessment";
@@ -1440,12 +1441,7 @@ export const prepared = internalMutation({
       plan.confidence >= 0.95 &&
       plan.confidence <= 1
         ? decideReturn({
-            intent:
-              info.previous && !info.previous.returnStep
-                ? ["return_request", "return_address", "return_decline"].includes(plan.intent)
-                  ? "return_address"
-                  : "handoff"
-                : plan.intent,
+            intent: info.previous && !info.previous.returnStep ? "handoff" : plan.intent,
             at: receipt.receivedAt,
             now: Date.now(),
             transit: info.transitReturn,
@@ -1608,7 +1604,6 @@ export const prepared = internalMutation({
                     renderReturn(
                       language,
                       decision,
-                      env.SAV_RETURN_CHINA,
                       firstName &&
                         order?.recipientName
                           ?.toLowerCase()
@@ -1660,7 +1655,11 @@ export const prepared = internalMutation({
                   },
                   serviceSignature(info.shop, language),
                 );
-    if (!text || hasDirectTrackingLink(text)) {
+    if (
+      !text ||
+      hasDirectTrackingLink(text) ||
+      (decision?.step.action === "instructions" && !depotAddress(decision.step.destination))
+    ) {
       await stop(ctx, row, "human_required");
       return null;
     }
@@ -1792,6 +1791,18 @@ export const claimSend = internalMutation({
       return null;
     }
     if (!row.approvedBy && Date.now() < receipt.receivedAt + AUTO_REPLY_DELAY) return null;
+    // Reject earlier templates still in the queue, including mismatched depots.
+    if (!row.approvedBy && row.returnStep) {
+      const actual = sentDestination(row.payload.text);
+      if (
+        row.returnStep.action === "instructions"
+          ? !actual || actual !== row.returnStep.destination
+          : !!actual
+      ) {
+        await stop(ctx, row, "return_history");
+        return null;
+      }
+    }
     if (!row.approvedBy) {
       const settings = await ctx.db
         .query("shopSettings")
@@ -3511,6 +3522,12 @@ async function queueReviewed(
   )
     return { state: "blocked" };
   const { r, shop, key, from, to, prior, conversationId, messageId, references, revision } = s;
+  const depot = sentDestination(text);
+  if (
+    depot &&
+    (!extra?.step || extra.step.action !== "instructions" || extra.step.destination !== depot)
+  )
+    return { state: "review" };
   const body = signSupportReply(text, serviceSignature(shop, language));
   const fingerprint = await sha256(JSON.stringify([key, body, subject, language, extra]));
   if (!confirm) return { state: "preview", fingerprint, shop: shop.name, to, from };
@@ -4415,7 +4432,7 @@ export const caseResponse = internalMutation({
       if (!decision || !["offer", "instructions"].includes(decision.step.action))
         return { state: "return_review" };
       step = decision.step;
-      text = renderReturn(lang, decision, env.SAV_RETURN_CHINA) ?? undefined;
+      text = renderReturn(lang, decision) ?? undefined;
     }
     if (
       !text &&
@@ -4864,9 +4881,9 @@ async function pendingMessage(
       timezone: calendar?.timezone ?? "Europe/Paris",
       holidays: calendar?.holidays ?? [],
     });
-    if (!decision || decision.step.action !== "instructions") return null;
+    if (!decision || decision.step.action !== "offer" || decision.step.offer !== 20) return null;
     returnStep = { ...decision.step, firstAt: r.receivedAt, notifiedAt: r.receivedAt };
-    body = renderReturn(lang, decision, env.SAV_RETURN_CHINA) ?? undefined;
+    body = renderReturn(lang, decision) ?? undefined;
   } else {
     const link = shipmentTrackingUrl(cache.domain, p.number),
       copy = followCopy[lang];

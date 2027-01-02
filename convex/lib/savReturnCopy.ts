@@ -1,14 +1,15 @@
 import { copy, type SavLanguage } from "./savCopy";
+import { address as depotAddress } from "./parcelPolicy";
 import type { ReturnDecision } from "./savReturns";
 
 const transitCopy: Record<SavLanguage, string> = {
-  fr: "Votre colis est en cours d’acheminement. Nous avons bien reçu votre message. Merci d’attendre la livraison avant de renvoyer votre article. En cas de changement d’avis, le retour standard se fait en Chine à vos frais. Une fois le colis reçu, répondez à ce message pour obtenir les instructions de retour. Conservez ensuite la preuve de dépôt et transmettez-la-nous pour le traitement du remboursement.",
-  es: "Tu pedido está en tránsito. Hemos recibido tu mensaje. Espera a recibir el paquete antes de devolverlo. Si has cambiado de opinión, la devolución estándar a China corre por tu cuenta. Cuando lo recibas, responde a este mensaje para obtener las instrucciones. Después envíanos el justificante de envío para tramitar el reembolso.",
-  de: "Ihr Paket ist unterwegs. Wir haben Ihre Nachricht erhalten. Bitte warten Sie mit der Rücksendung bis zur Zustellung. Bei einem Meinungswechsel tragen Sie die Kosten für die Rücksendung nach China. Antworten Sie nach Erhalt auf diese Nachricht, um die Rücksendeanleitung zu erhalten. Schicken Sie uns anschließend den Einlieferungsbeleg zur Bearbeitung der Erstattung.",
-  en: "Your parcel is on its way. We’ve received your message. Please wait until delivery before returning it. For a change of mind, you pay for standard return shipping to China. Reply after delivery for return instructions, then send us your proof of postage so we can process the refund.",
-  it: "Il pacco è in transito. Abbiamo ricevuto il suo messaggio. Attenda la consegna prima di procedere al reso. In caso di ripensamento, la spedizione di reso in Cina è a suo carico. Dopo la consegna risponda per ricevere le istruzioni, poi ci invii la ricevuta di spedizione per il rimborso.",
-  pt: "A encomenda está em trânsito. Recebemos a sua mensagem. Aguarde a entrega antes de devolver o artigo. Em caso de mudança de opinião, o envio para a China fica a seu cargo. Após a entrega, responda para obter as instruções e envie-nos depois o comprovativo de envio para o reembolso.",
-  nl: "Uw pakket is onderweg. We hebben uw bericht ontvangen. Wacht met retourneren tot de bezorging. Als u zich bedenkt, betaalt u de retourzending naar China. Antwoord na ontvangst voor de retourinstructies en stuur ons daarna het verzendbewijs voor de terugbetaling.",
+  fr: "Nous avons bien reçu votre demande. Merci d’attendre la livraison avant tout retour. Nous reprendrons votre demande dès confirmation de la livraison.",
+  es: "Hemos registrado tu solicitud. Espera a recibir el paquete antes de devolverlo. Retomaremos tu solicitud cuando se confirme la entrega.",
+  de: "Ihre Anfrage ist erfasst. Bitte warten Sie die Lieferung ab. Wir melden uns, sobald die Zustellung bestätigt ist.",
+  en: "Your request has been recorded. Please wait for delivery. We will follow up once delivery is confirmed.",
+  it: "Abbiamo ricevuto la richiesta. Attenda la consegna prima di procedere al reso.",
+  pt: "Registámos o pedido. Aguarde a entrega antes de devolver o artigo.",
+  nl: "Uw verzoek is geregistreerd. Wacht met retourneren tot de bezorging.",
 };
 const messages = {
   fr: {
@@ -16,7 +17,7 @@ const messages = {
       "Nous avons bien reçu votre demande. Vous disposez de 14 jours après réception pour nous informer de votre rétractation et obtenir un remboursement.",
     credit:
       "Après le délai légal, du 15ᵉ au 30ᵉ jour après réception, nous proposons un avoir du prix payé pour les articles éligibles, complets, inutilisés et dans leur emballage d’origine. Nous l’émettons après réception et vérification. Si vous avez déjà demandé votre rétractation dans le délai légal, votre droit au remboursement reste acquis.",
-    cost: "Pour un changement d’avis, le retour en Chine est à votre charge. Voici une estimation pour un envoi standard avec",
+    cost: "Si vous choisissez un retour en Chine, les frais sont à votre charge. Voici une estimation pour un envoi standard avec",
     vary: "Le prix dépend du poids du colis emballé, de ses dimensions et du transporteur.",
     offer:
       "Pour vous éviter ces frais, vous pouvez aussi garder l’article et bénéficier d’un remboursement de",
@@ -36,7 +37,7 @@ const messages = {
       "Gracias por escribirnos. Tienes 14 días desde la recepción para comunicar tu desistimiento y obtener el reembolso.",
     credit:
       "Una vez vencido el plazo legal, del día 15 al 30 desde la recepción ofrecemos un vale por el precio pagado por los artículos aptos, completos, sin usar y en su embalaje original. Se emite tras recibir y revisar el artículo. Si comunicaste el desistimiento a tiempo, mantienes tu derecho al reembolso.",
-    cost: "Si has cambiado de opinión, los gastos de devolución a China corren por tu cuenta. Estimación para un envío estándar con",
+    cost: "Si eliges devolver el artículo a China, los gastos de envío corren por tu cuenta. Estimación para un envío estándar con",
     vary: "El precio depende del peso con embalaje, las dimensiones y el transportista.",
     offer:
       "Para ahorrarte estos gastos, también puedes quedarte con el artículo y recibir un reembolso del",
@@ -55,7 +56,7 @@ const messages = {
       "Vielen Dank für Ihre Nachricht. Sie können den Kauf innerhalb von 14 Tagen nach Erhalt widerrufen und erhalten den Kaufpreis zurück.",
     credit:
       "Nach Ablauf der gesetzlichen Frist können Sie vom 15. bis zum 30. Tag ab Erhalt geeignete, unbenutzte und vollständige Artikel in der Originalverpackung gegen einen Gutschein in Höhe des Kaufpreises zurückgeben. Wir stellen ihn nach Eingang und Prüfung aus. Ihr Erstattungsanspruch bei rechtzeitigem Widerruf bleibt bestehen.",
-    cost: "Bei einem Widerruf wegen Nichtgefallens tragen Sie die Rücksendekosten nach China. Geschätzte Kosten für den Standardversand mit",
+    cost: "Wenn Sie sich für eine Rücksendung nach China entscheiden, tragen Sie die Versandkosten. Geschätzte Kosten für den Standardversand mit",
     vary: "Der Preis hängt von Gewicht, Verpackungsmaßen und Versanddienstleister ab.",
     offer:
       "Um diese Kosten zu sparen, können Sie den Artikel auch behalten. Wir bieten Ihnen eine Erstattung von",
@@ -74,7 +75,7 @@ const messages = {
       "Thanks for getting in touch. You have 14 days after delivery to let us know you wish to withdraw from the purchase for a refund.",
     credit:
       "After the statutory period, from day 15 to day 30 after delivery, eligible unused items returned complete in their original packaging qualify for store credit for the price paid. We issue it after receipt and inspection. Timely withdrawal still entitles you to a refund.",
-    cost: "For a change of mind, you cover the cost of returning the item to China. Estimated standard postage with",
+    cost: "If you choose to return the item to China, you cover the shipping cost. Estimated standard postage with",
     vary: "The price depends on packed weight, dimensions and carrier.",
     offer: "To avoid postage, you can also keep the item and receive a refund of",
     more: "Thanks for getting back to us. If you keep the item, we can increase our offer to",
@@ -140,12 +141,7 @@ const messages = {
   },
 };
 
-export function renderReturn(
-  language: SavLanguage,
-  d: ReturnDecision,
-  address: string | undefined,
-  firstName?: string,
-) {
+export function renderReturn(language: SavLanguage, d: ReturnDecision, firstName?: string) {
   const c = messages[language],
     { step, rate } = d;
   const money = (cents: number) =>
@@ -156,10 +152,10 @@ export function renderReturn(
     ",";
   const parts = [hello];
   if (step.action === "transit") parts.push(transitCopy[language]);
-  if (step.action !== "accepted" && (step.action !== "transit" || rate)) {
+  if (step.action === "credit") parts.push(c.credit);
+  if (step.action === "offer") {
     if (!rate) return null;
-    if (step.action !== "transit" && (!step.offer || step.offer === 20))
-      parts.push(step.action === "credit" ? c.credit : c.legal);
+    if (step.offer === 20) parts.push(c.legal);
     const prices = rate.prices.map(
       ([kg, amount]) =>
         "≤ " +
@@ -183,10 +179,11 @@ export function renderReturn(
       accepted ? c.team : c.choice,
     );
   }
-  if (d.instructions) {
+  if (d.instructions && step.action === "instructions") {
+    const address = depotAddress(step.destination);
     if (!address?.trim()) return null;
     parts.push(`${c.address}\n${address.trim()}`);
-    if (step.action !== "credit") parts.push(c.send);
+    parts.push(c.send);
     parts.push(c.form);
   }
   return [...parts, copy[language].bye].join("\n\n");

@@ -8,6 +8,7 @@ export const returnQuote = v.object({
   updatedAt: v.number(),
 });
 export const returnStep = v.object({
+  destination: v.optional(v.union(v.literal("FR"), v.literal("ES"), v.literal("CN"))),
   orderId: v.id("shopifyOrders"),
   firstAt: v.number(),
   notifiedAt: v.optional(v.number()),
@@ -31,22 +32,22 @@ export const returnRules = [
   ],
   [
     "return_request",
-    "Première décision claire de renvoyer un article conforme par convenance. Fournir les instructions avec une alternative facultative.",
+    "Première décision claire de renvoyer un article conforme par convenance. Le serveur applique les étapes prévues sans dévoiler d’adresse.",
   ],
   [
     "return_address",
-    "Demande d’adresse ou procédure, rétractation formelle, refus de toute offre ou volonté ferme de renvoyer. Instructions seules.",
+    "Demande d’adresse ou procédure, rétractation formelle, refus de toute offre ou volonté ferme de renvoyer. La demande ne vaut pas refus de tous les paliers.",
   ],
   [
     "return_decline",
-    "Refus clair de la dernière offre seule, sans acceptation ni demande de procédure. Le serveur fixe le palier.",
+    "Refus clair de la dernière offre seule, sans acceptation. Le serveur fixe le palier.",
   ],
   [
     "return_accept",
     "Accord sans condition pour garder le produit au dernier pourcentage effectivement proposé. Accuser réception uniquement, traitement par l’équipe.",
   ],
 ] as const;
-export const returnInstructions = `Un retour par convenance annoncé avant réception, même pour récupérer le paiement après retour, est return_request sans action si le client demande la procédure et non un remboursement immédiat. Pour return_exchange uniquement, utilise les intentions return_* ci-dessous. Un retour simple par convenance, la notification de rétractation, le refus d'une offre et la confirmation de son acceptation ne demandent aucune action du modèle (requiresAction=false). Ne choisis jamais le pourcentage. Le champ lastReturnOffer est la seule preuve d'offre. "Non merci" après une offre signifie return_decline. Si le client exige le renvoi, l'adresse, le remboursement intégral contre retour ou refuse toutes les offres, choisir return_address. Si la demande initiale est claire (je veux renvoyer le produit), choisir return_request, même sans mot juridique. Pour une simple question de conditions, choisir return_options. Toute demande d’échange, de nouvelle taille, de défaut, de mauvaise référence, de litige, de frais contestés, de remboursement à effectuer, de retour déjà envoyé, d’exception, de réception contestée, de produit personnalisé, tout doute ou demande mixte impose handoff et requiresAction=true. Ne jamais interpréter une citation comme une nouvelle demande.`;
+export const returnInstructions = `Un retour par convenance annoncé avant réception, même pour récupérer le paiement après retour, est return_request sans action si le client demande la procédure et non un remboursement immédiat. Pour return_exchange uniquement, utilise les intentions return_* ci-dessous. Un retour simple par convenance, la notification de rétractation, le refus d'une offre et la confirmation de son acceptation ne demandent aucune action du modèle (requiresAction=false). Ne choisis jamais le pourcentage. Le champ lastReturnOffer est la seule preuve d'offre. "Non merci" après une offre signifie return_decline. Si le client exige le renvoi, l'adresse, le remboursement intégral contre retour ou refuse toutes les offres, choisir return_address. Si la demande initiale est claire (je veux renvoyer le produit), choisir return_request, même sans mot juridique. Pour une simple question de conditions, choisir return_options. Toute demande d’échange, de nouvelle taille, de défaut, de mauvaise référence, de litige, de frais contestés, de remboursement à effectuer, de retour déjà envoyé, d’exception, de réception contestée, de produit personnalisé, tout doute ou demande mixte impose handoff et requiresAction=true. Une demande d’adresse seule ne vaut pas acceptation du retour en Chine. Ne jamais interpréter une citation comme une nouvelle demande.`;
 
 // Secondary veto independent of either model. Use the customer-authored part, never the quoted offer.
 export function returnRisk(input: string) {
@@ -134,6 +135,22 @@ type ReturnInput = {
   quote: ReturnQuote;
   body: string;
 };
+
+export function regionalDepot(country?: string) {
+  return country === "ES"
+    ? ("ES" as const)
+    : country === "FR" || country === "DE"
+      ? ("FR" as const)
+      : undefined;
+}
+// Require an affirmative statement by the buyer. A signature, a quoted
+// message or an address request is never consent to a return to China.
+export function acceptsChina(body: string) {
+  const clean = body.normalize("NFC").trim().toLowerCase().replaceAll("’", "'");
+  return /^(?:(?:bonjour|hola|hallo|guten tag|hello|oui|sí|ja|yes)[ ,!\n]+){0,2}(?:j'accepte (?:le retour|de (?:le )?(?:renvoyer|retourner)(?: (?:le colis|l'article|le produit))?) (?:en|vers la) chine|acepto (?:la devolución|devolver(?: el (?:paquete|artículo|producto))?) a china|ich (?:akzeptiere die rücksendung nach china|bin mit (?:der|einer) rücksendung nach china einverstanden)|i (?:accept (?:a |the )?return to china|agree to return (?:it|the item) to china))[.! ]*(?:\s*(?:merci|gracias|danke|thanks)[.! ]*)?$/u.test(
+    clean,
+  );
+}
 export function decideReturn({
   intent,
   at,
@@ -201,19 +218,15 @@ export function decideReturn({
     previous?.notifiedAt ??
     (["return_request", "return_address"].includes(intent) ? at : undefined);
   const age = calendarDay(notifiedAt ?? at, timezone) - calendarDay(delivered, timezone);
-  if (age < 0 || age > 30 || firstAt < delivered) return null;
-  // Preserve older Spanish returns and more favourable commercial terms. Never reject a late claim.
-  const old = order.placedAt < Date.UTC(2026, 11, 17, 15, 30);
-  if (
-    old &&
-    (!["8vvazz-uj", "1k6cdz-v0", "r6nfea-iv"].includes(domain.split(".")[0]) ||
-      (age > 14 && store.locale !== "fr"))
-  )
+  if (age > 30 || firstAt < order.placedAt || (age < 0 && !previous?.notifiedAt)) return null;
+  const depot = regionalDepot(order.destination.country);
+  if (!depot) return null;
+  if (order.placedAt < Date.UTC(2026, 11, 17, 15, 30) && age > 14 && store.locale !== "fr")
     return null;
   if (previous && calendarDay(at, timezone) - calendarDay(firstAt, timezone) > 14) return null;
   const base = { orderId: order._id, firstAt, notifiedAt, cents: quote.cents };
   let step: ReturnStep;
-  if (intent === "return_accept") {
+  if (intent === "return_accept" && !acceptsChina(body)) {
     if (!previous?.offer || !agrees(body, previous.offer)) return null;
     step = { ...base, action: "accepted", offer: previous.offer };
   } else if (age > 14) {
@@ -231,44 +244,51 @@ export function decideReturn({
     )
       return null;
     step = { ...base, action: "credit" };
-  } else if (intent === "return_address" || (previous && intent === "return_request")) {
-    step = { ...base, action: "instructions" };
-  } else if (intent === "return_decline") {
+  } else if (acceptsChina(body)) {
+    step = { ...base, action: "instructions", destination: "CN", notifiedAt: notifiedAt ?? at };
+  } else if (previous || intent === "return_decline") {
     if (
       !previous?.offer ||
       ![20, 40, 60].includes(previous.offer) ||
+      !["return_decline", "return_address", "return_request"].includes(intent) ||
       !declines(body, previous.offer)
     )
       return null;
     step =
       previous.offer === 60
-        ? { ...base, action: "instructions", notifiedAt: notifiedAt ?? at }
+        ? { ...base, action: "instructions", destination: depot, notifiedAt: notifiedAt ?? at }
         : { ...base, action: "offer", offer: previous.offer + 20 };
   } else {
     if (previous) return null;
     step = { ...base, action: "offer", offer: 20 };
   }
   const rate = postage(order.destination.country, order.destination.zip, quote.grams, now);
-  if (!rate && step.action !== "accepted") return null;
+  if (!rate && step.action === "offer") return null;
   return {
     step,
     rate,
-    instructions:
-      step.action === "instructions" || step.action === "credit" || intent === "return_request",
+    instructions: step.action === "instructions",
     country: order.destination.country,
   };
 }
 function declines(body: string, offer: number) {
   const clean = body
     .toLowerCase()
+    .replace(
+      /^(non merci|non|no gracias|no|nein danke|nein|no thanks)[,.! ]+(?:envoyez[- ]moi l[’']adresse de retour|enviadme la dirección de devolución|bitte senden sie mir die rücksendeadresse|please send me the return address)[. !]*$/iu,
+      "non",
+    )
     .replace(/[’]/g, "'")
     .replace(
       /n'accepte pas|no (?:lo )?acepto|do not accept|don't accept|nicht (?:akzeptieren|einverstanden)/g,
       "non",
     );
   return (
+    !/\b(?:ne refuse pas|pas de refus|no rechazo|nicht ablehnen|no problem|kein problem|nicht wenig|si|wenn|if|unless|sauf|mais|aber|pero|but)\b|(?:^|\n)\s*>/iu.test(
+      clean,
+    ) &&
     [...body.matchAll(/(\d+(?:[.,]\d+)?)\s*%/g)].every((m) => Number(m[1]) === offer) &&
-    /\b(non|refus\w*|no|nein|lehne|nicht|rechazo|insuficiente|insuffisant|decline|reject|trop peu|zu wenig|too low|wenig|peu|poco|faible|niedrig|accepterai pas|pas assez|pas d'accord|bajo|insufficient)\b/iu.test(
+    /\b(non|refus\w*|no|nein|lehne|rechazo|insuficiente|insuffisant|decline|reject|trop peu|zu wenig|too low|wenig|peu|poco|faible|niedrig|accepterai pas|pas assez|pas d'accord|bajo|insufficient)\b/iu.test(
       clean,
     ) &&
     !/\b(accepte|acepto|accept|akzeptiere|einverstanden|oui|ja|yes|adresse|direcci[oó]n|anschrift|address|int[eé]gral|completo|full)\b|\bsí(?!\p{L})|[?€]/iu.test(

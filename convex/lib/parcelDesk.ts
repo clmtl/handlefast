@@ -15,8 +15,7 @@ import {
 import { type Context, type Decision, decide, type Result } from "./refundDecision";
 import type { Case } from "./refundDesk";
 import { savLanguage } from "./savCopy";
-import { returnRisk } from "./savReturns";
-import { trackingUpdateShop } from "./storefrontTrackingShops";
+import { regionalDepot, returnRisk } from "./savReturns";
 
 type Key = Pick<
   Case,
@@ -121,7 +120,10 @@ export async function instructionsSent(
         destination === "CN")) &&
     ["return_exchange", "refund"].includes(r.classification?.category ?? "")
   );
-  if (!destination || (!manual && (step?.action !== "instructions" || destination !== "CN")))
+  if (
+    !destination ||
+    (!manual && (step?.action !== "instructions" || destination !== step.destination))
+  )
     return;
   const s = await ctx.db
     .query("shopSettings")
@@ -221,8 +223,7 @@ export async function parcelDecision(
   if (
     (authorized && p?.destination && authorized !== p.destination) ||
     (destination && b.destination && destination !== b.destination) ||
-    (destination === "FR" && trackingUpdateShop(x.cache.domain)?.locale !== "fr") ||
-    (destination === "ES" && trackingUpdateShop(x.cache.domain)?.locale === "fr")
+    (destination && destination !== "CN" && destination !== regionalDepot(o?.destination?.country))
   )
     return review("Destination à vérifier.");
   const send = async (
