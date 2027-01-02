@@ -8,6 +8,7 @@ export const returnQuote = v.object({
   updatedAt: v.number(),
 });
 export const returnStep = v.object({
+  instructionsPolicy: v.optional(v.union(v.literal("ordinary"), v.literal("exception"))),
   destination: v.optional(v.union(v.literal("FR"), v.literal("ES"), v.literal("CN"))),
   orderId: v.id("shopifyOrders"),
   firstAt: v.number(),
@@ -39,6 +40,10 @@ export const returnRules = [
     "Demande d’adresse ou procédure, rétractation formelle, refus de toute offre ou volonté ferme de renvoyer. La demande ne vaut pas refus de tous les paliers.",
   ],
   [
+    "return_report",
+    "Menace explicite de signaler la boutique à une autorité si le retour par convenance est refusé. Instructions de retour uniquement, aucun versement.",
+  ],
+  [
     "return_decline",
     "Refus clair de la dernière offre seule, sans acceptation. Le serveur fixe le palier.",
   ],
@@ -47,7 +52,7 @@ export const returnRules = [
     "Accord sans condition pour garder le produit au dernier pourcentage effectivement proposé. Accuser réception uniquement, traitement par l’équipe.",
   ],
 ] as const;
-export const returnInstructions = `Un retour par convenance annoncé avant réception, même pour récupérer le paiement après retour, est return_request sans action si le client demande la procédure et non un remboursement immédiat. Pour return_exchange uniquement, utilise les intentions return_* ci-dessous. Un retour simple par convenance, la notification de rétractation, le refus d'une offre et la confirmation de son acceptation ne demandent aucune action du modèle (requiresAction=false). Ne choisis jamais le pourcentage. Le champ lastReturnOffer est la seule preuve d'offre. "Non merci" après une offre signifie return_decline. Si le client exige le renvoi, l'adresse, le remboursement intégral contre retour ou refuse toutes les offres, choisir return_address. Si la demande initiale est claire (je veux renvoyer le produit), choisir return_request, même sans mot juridique. Pour une simple question de conditions, choisir return_options. Toute demande d’échange, de nouvelle taille, de défaut, de mauvaise référence, de litige, de frais contestés, de remboursement à effectuer, de retour déjà envoyé, d’exception, de réception contestée, de produit personnalisé, tout doute ou demande mixte impose handoff et requiresAction=true. Une demande d’adresse seule ne vaut pas acceptation du retour en Chine. Ne jamais interpréter une citation comme une nouvelle demande.`;
+export const returnInstructions = `Un retour par convenance annoncé avant réception, même pour récupérer le paiement après retour, est return_request sans action si le client demande la procédure et non un remboursement immédiat. Pour return_exchange uniquement, utilise les intentions return_* ci-dessous. Un retour simple par convenance, la notification de rétractation, le refus d'une offre et la confirmation de son acceptation ne demandent aucune action du modèle (requiresAction=false). Ne choisis jamais le pourcentage. Le champ lastReturnOffer est la seule preuve d'offre. "Non merci" après une offre signifie return_decline. Si le client exige le renvoi, l'adresse, le remboursement intégral contre retour ou refuse toutes les offres, choisir return_address. Si la demande initiale est claire (je veux renvoyer le produit), choisir return_request, même sans mot juridique. Pour une simple question de conditions, choisir return_options. Pour une menace explicite de signalement liée à un retour simple, même dès le premier message, choisir return_report, requiresAction=false. Le serveur vérifie la menace. Une plainte déjà déposée ou un litige de paiement reste handoff. Un client peut refuser les propositions et choisir le retour à tout moment. Toute demande d’échange, de nouvelle taille, de défaut, de mauvaise référence, de litige, de frais contestés, de remboursement à effectuer, de retour déjà envoyé, d’exception, de réception contestée, de produit personnalisé, tout doute ou demande mixte impose handoff et requiresAction=true. Une demande d’adresse seule ne vaut pas acceptation du retour en Chine. Ne jamais interpréter une citation comme une nouvelle demande.`;
 
 // Secondary veto independent of either model. Use the customer-authored part, never the quoted offer.
 export function returnRisk(input: string) {
@@ -143,6 +148,79 @@ export function regionalDepot(country?: string) {
       ? ("FR" as const)
       : undefined;
 }
+function normalized(text: string) {
+  return text
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .replaceAll("ß", "ss")
+    .replaceAll("’", "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// Only a prospective report, never a mention of an authority or an active dispute.
+// The classifier and planner must also agree this is a return, not a financial action.
+export function reportThreat(text: string) {
+  const b = normalized(text);
+  if (
+    !b ||
+    /(?:^|\n)\s*>/.test(text) ||
+    /\b(?:paypal|klarna|chargeback|bank|banque|banco|opposition|litige|dispute|avocat|abogado|anwalt|deja signale|deja depose|j'ai porte plainte|ya he denunciado|bereits gemeldet|already reported|ne vais pas|ne vous signalerai pas|je vous signale que|no voy a|no os voy a|nicht melden|will not|won't|sans menace|aucune plainte|non conforme|no conforme|nicht wie beschrieben|not as described)\b/.test(
+      b,
+    )
+  )
+    return false;
+  const threat =
+    /\b(?:je (?:vais (?:vous )?(?:signaler|denoncer|poursuivre|porter plainte|saisir|contacter|deposer (?:une )?plainte)|vous (?:signale(?! que)|denonce|signalerai|denoncerai)|porterai plainte|saisirai|contacterai|deposerai (?:une )?plainte)|j'alerterai|(?:voy a |os voy a )(?:denunciar(?:os|les)?|presentar (?:una )?(?:denuncia|reclamacion)|contactar con consumo|acudir a consumo)|(?:os |les )?denunciare|presentare (?:una )?(?:denuncia|reclamacion)|acudire a consumo|ich werde (?:sie |das |den fall |ihr unternehmen )?(?:bei (?:der|dem) (?:verbraucherzentrale|verbraucherschutz) )?(?:melden|anzeigen|anzeige erstatten|mich an (?:die verbraucherzentrale|den verbraucherschutz) wenden|(?:die verbraucherzentrale|den verbraucherschutz) einschalten)|werde ich (?:sie (?:melden|anzeigen)|(?:die verbraucherzentrale|den verbraucherschutz) einschalten)|i(?: will|'ll| am going to) (?:report you|file a complaint))\b/;
+  if (!threat.test(b)) return false;
+  if (
+    /\b(?:saisir|contacter|saisirai|contacterai|alerterai)\b/.test(b) &&
+    !/\b(?:dgccrf|signalconso|autorites|protection des consommateurs|police)\b/.test(b)
+  )
+    return false;
+  const rest = b
+    .replace(threat, "")
+    .replace(/\b(?:dgccrf|signalconso|consumo|verbraucherschutz|verbraucherzentrale)\b/g, "");
+  return !returnRisk(rest);
+}
+
+export function returnMention(body: string) {
+  return /\b(?:retour\w*|renvoi|renvoyer|retract\w*|devolu\w*|devolver\w*|desistimiento|widerruf\w*|rucksend\w*|zurucksenden|retoure|return\w*)\b/.test(
+    normalized(body),
+  );
+}
+export function returnBlocked(body: string, subject = "") {
+  const report = reportThreat(body);
+  return (
+    returnRisk(subject) ||
+    (!report && returnRisk(body)) ||
+    /\b(?:chargeback|klarna|litige ouvert|plainte deposee|non conforme|no conforme|nicht wie beschrieben|not as described)\b/.test(
+      normalized(body),
+    )
+  );
+}
+
+function choosesReturn(body: string, previous: boolean) {
+  const b = normalized(body);
+  if (
+    /[?]|(?:^|\n)\s*>/.test(body) ||
+    /\b(?:ne veux pas|ne souhaite pas|no quiero (?!mas ofertas|ofertas)|nicht zuruck|don't want|je refuse le retour|pas en chine|no a china|nicht nach china)\b/.test(
+      b,
+    )
+  )
+    return false;
+  return (
+    /\b(?:aucune offre ne m\x27interesse|je refuse (?:toutes? (?:vos |les )?(?:offres?|propositions?)|tout geste commercial)|sans autre (?:offre|proposition)|je choisis (?:le retour|de (?:renvoyer|retourner))|je ne veux (?:aucune|pas de) (?:offre|remise)|rechazo todas las ofertas|elijo (?:devolver|la devolucion)|no quiero (?:mas )?ofertas|ich lehne alle angebote ab|ich mochte keine weiteren angebote|ich entscheide mich fur die rucksendung|i decline all offers|i choose to return|no more offers)\b/.test(
+      b,
+    ) ||
+    (previous &&
+      /\b(?:adresse de (?:retour|renvoi)|je (?:veux|souhaite|prefere) (?:le |la |les )?(?:retourner|renvoyer)|je maintiens (?:ma demande de retour|ma retractation)|direccion de devolucion|(?:quiero|prefiero) devolver\w*|rucksendeadresse|retourenadresse|ich (?:will|mochte) .{0,42}zurucksenden|return address|i (?:want|prefer) to return)\b/.test(
+        b,
+      ))
+  );
+}
+
 // Require an affirmative statement by the buyer. A signature, a quoted
 // message or an address request is never consent to a return to China.
 export function acceptsChina(body: string) {
@@ -169,7 +247,7 @@ export function decideReturn({
   if (
     !store ||
     !returnRules.some(([id]) => id === intent) ||
-    returnRisk(body) ||
+    returnBlocked(body) ||
     !order.destination ||
     (!transit && (!delivered || delivered < order.placedAt || delivered > at)) ||
     at > now ||
@@ -213,6 +291,14 @@ export function decideReturn({
       country: order.destination.country,
     };
   }
+  const report = reportThreat(body);
+  if (intent === "return_report" && !report) return null;
+  if (
+    report &&
+    (!["return_report", "return_request", "return_address", "return_decline"].includes(intent) ||
+      (!previous && !returnMention(body)))
+  )
+    return null;
   const firstAt = previous?.firstAt ?? at;
   const notifiedAt =
     previous?.notifiedAt ??
@@ -226,7 +312,18 @@ export function decideReturn({
   if (previous && calendarDay(at, timezone) - calendarDay(firstAt, timezone) > 14) return null;
   const base = { orderId: order._id, firstAt, notifiedAt, cents: quote.cents };
   let step: ReturnStep;
-  if (intent === "return_accept" && !acceptsChina(body)) {
+  const direct = acceptsChina(body) || choosesReturn(body, !!previous);
+  if (intent === "return_accept" && direct && !acceptsChina(body)) return null;
+  if ((report || direct) && age <= 14) {
+    step = {
+      ...base,
+      action: "instructions",
+      destination: report ? depot : "CN",
+      instructionsPolicy: report ? "exception" : "ordinary",
+      notifiedAt: notifiedAt ?? at,
+    };
+  } else if (report || intent === "return_report") return null;
+  else if (intent === "return_accept" && !acceptsChina(body)) {
     if (!previous?.offer || !agrees(body, previous.offer)) return null;
     step = { ...base, action: "accepted", offer: previous.offer };
   } else if (age > 14) {
@@ -244,8 +341,6 @@ export function decideReturn({
     )
       return null;
     step = { ...base, action: "credit" };
-  } else if (acceptsChina(body)) {
-    step = { ...base, action: "instructions", destination: "CN", notifiedAt: notifiedAt ?? at };
   } else if (previous || intent === "return_decline") {
     if (
       !previous?.offer ||
@@ -256,7 +351,13 @@ export function decideReturn({
       return null;
     step =
       previous.offer === 60
-        ? { ...base, action: "instructions", destination: depot, notifiedAt: notifiedAt ?? at }
+        ? {
+            ...base,
+            action: "instructions",
+            destination: "CN",
+            instructionsPolicy: "ordinary",
+            notifiedAt: notifiedAt ?? at,
+          }
         : { ...base, action: "offer", offer: previous.offer + 20 };
   } else {
     if (previous) return null;

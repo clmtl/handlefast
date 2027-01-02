@@ -86,7 +86,14 @@ import {
 } from "./lib/savIncidents";
 import { AUTO_REPLY_DELAY, PROCESS_VERSION } from "./lib/savProcess";
 import { renderReturn } from "./lib/savReturnCopy";
-import { decideReturn, returnQuote, returnRisk } from "./lib/savReturns";
+import {
+  decideReturn,
+  returnQuote,
+  returnRisk,
+  returnBlocked,
+  returnMention,
+  reportThreat,
+} from "./lib/savReturns";
 import { shopifyContactAddress } from "./lib/shopifyContact";
 import { normalizeCustomerLocale } from "./lib/shopLanguage";
 import { gmailConnection, shopSender } from "./lib/shopSender";
@@ -539,7 +546,7 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
       context.holidays,
     ]);
   }
-  if (isReturn && returnRisk(`${original} ${message.subject ?? ""}`))
+  if (isReturn && returnBlocked(original, message.subject))
     return { blocked: "human_required" } as const;
   const order = context.cached?.selected;
   let previous: Doc<"automaticReplies"> | undefined;
@@ -585,6 +592,8 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
       .take(8);
     const prior = steps.filter((s) => s.receiptId !== receipt._id);
     previous = prior[0];
+    if (reportThreat(original) && !previous && !returnMention(original))
+      return { blocked: "human_required" } as const;
     const conversationId = message.conversationId;
     const last = await ctx.db
       .query("automaticReplies")
@@ -674,6 +683,7 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
       ...JSON.parse(context.automaticPrompt),
       deadlineExceeded: false,
       lastReturnOffer: previous?.returnStep?.offer ?? null,
+      returnReportDetected: reportThreat(original),
     });
   }
   return {
@@ -1796,7 +1806,9 @@ export const claimSend = internalMutation({
       const actual = sentDestination(row.payload.text);
       if (
         row.returnStep.action === "instructions"
-          ? !actual || actual !== row.returnStep.destination
+          ? !actual ||
+            actual !== row.returnStep.destination ||
+            row.returnStep.instructionsPolicy !== (actual === "CN" ? "ordinary" : "exception")
           : !!actual
       ) {
         await stop(ctx, row, "return_history");
