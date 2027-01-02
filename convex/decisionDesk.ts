@@ -1,7 +1,13 @@
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { internalQuery, internalMutation, mutation, type QueryCtx, query } from "./_generated/server";
+import {
+  internalQuery,
+  internalMutation,
+  mutation,
+  type QueryCtx,
+  query,
+} from "./_generated/server";
 import { inspectDesk } from "./decisionInputs";
 import {
   assertCanManageOrganization,
@@ -114,6 +120,8 @@ export const save = internalMutation({
       plan.deadline ? plan.deadline - 24 * hour : 0,
       x.started ? x.started + 72 * hour : 0,
       x.lastSent + 72 * hour,
+      x.received + 72 * hour,
+      x.started ? Math.max(x.reminderAt ?? x.started + 72 * hour, x.lastSent) + 24 * hour : 0,
     ].filter((ts) => ts > now);
     const next = Math.min(
       now + (plan.topic === "retry" ? hour : plan.group === "follow" ? 6 * hour : 24 * hour),
@@ -201,6 +209,7 @@ export const list = query({
         row.shopId === r.shopId &&
         row.organizationId === organizationId &&
         row.expires > Date.now() &&
+        (row.plan.group !== "follow" || row.next > Date.now()) &&
         row.checked >= r.humanReview.updatedAt
           ? row
           : null;

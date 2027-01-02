@@ -59,3 +59,27 @@ test("sensitive interactions stay visible", () => {
     expect(risk(b)).toBe(true);
   expect(parseDate("2027-02-31", Date.UTC(2027, 0, 1))).toBeUndefined();
 });
+test("a confirmed offer can wait despite incomplete matching, without lifting payment controls", () => {
+  const pending = {
+    ...x,
+    category: "return_exchange",
+    verified: false,
+    received: 98 * hour,
+    lastSent: 99 * hour,
+    escalated: false,
+    lastBody: "Garder les articles avec 20 %. Cette solution vous conviendrait-elle ?",
+  };
+  expect(decide(pending, "buyer", 0.99)).toBe("follow");
+  for (const v of [
+    { danger: true },
+    { manual: true },
+    { received: 27 * hour },
+    { lastBody: "20 % acceptés" },
+    { issue: true },
+    { ambiguous: true },
+    { answered: false },
+  ]) {
+    expect(decide({ ...pending, ...v }, "buyer", 0.99)).toBe("review");
+  }
+  expect(decide(pending, "refund", 0.99)).toBe("review");
+});
