@@ -5915,3 +5915,47 @@ test.each([
   expect(parcels).toHaveLength(1);
   expect(parcels[0].destination).toBe(mode === "waiting" ? "FR" : "CN");
 });
+
+test("the decision board reads old team notes without resending and rejects a superseded analysis", async () => {
+  const f = await followUpFixture();
+  const { orderId } = await seedOrder(f);
+  const id = f.receiptId;
+  const at = (await receipt(f))!.receivedAt;
+  await f.t.run(async (ctx) => {
+    const s = (await ctx.db.query("shopSettings").first())!;
+    await ctx.db.patch(s._id, {
+      caseActionsAt: at + 1,
+      caseFollowupsAt: at + 1,
+      backlogAt: at + 1,
+      decisionDeskAt: at + 1,
+    });
+    await ctx.db.patch(orderId, { placedAt: at - 86400000 });
+    await ctx.db.patch(id, {
+      caseNote: "En attente du transporteur.",
+      recovery: { reviewed: true, tries: 0, at },
+    });
+  });
+  const before = await receipt(f);
+  const x = await f.t.query(internal.decisionInputs.read, { id });
+  expect(x?.verified).toBe(true);
+  const plan = {
+    group: "review" as const,
+    topic: "risk",
+    summary: "Vérifier",
+    next: "Relire",
+    payment: "",
+    proof: "",
+    stock: "",
+  };
+  const args = { id, key: x!.key, plan };
+  expect(await f.t.mutation(internal.decisionDesk.save, args)).toBe(true);
+  expect(await f.t.mutation(internal.decisionDesk.save, args)).toBe(false);
+  expect(await receipt(f)).toEqual(before);
+  expect((await requireRow(f)).status).toBe("cancelled");
+  await f.t.run((ctx) => ctx.db.patch(id, { caseNote: "Justificatif reçu." }));
+  const changed = await f.t.query(internal.decisionInputs.read, { id });
+  expect(changed?.key).not.toEqual(x!.key);
+  expect(await f.t.mutation(internal.decisionDesk.save, args)).toBe(false);
+  await f.t.run((ctx) => ctx.db.patch(id, { ticketVisible: false }));
+  expect(await f.t.query(internal.decisionInputs.read, { id })).toBeNull();
+});

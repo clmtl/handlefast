@@ -14,6 +14,7 @@ const product = listing.extend({
         id,
         title: z.string().max(250),
         available: z.boolean(),
+        price: z.number().int().nonnegative().optional(),
         featured_image: z.object({ src: z.string() }).nullish(),
       }),
     )
@@ -97,7 +98,7 @@ export async function digestProduct(value: unknown) {
   );
   return Array.from(new Uint8Array(hash), (n) => n.toString(16).padStart(2, "0")).join("");
 }
-export async function readProduct(domain: string, handle: string) {
+export async function readProduct(domain: string, handle: string, includePrice = false) {
   const origin = store(domain).origins[0];
   handle = decodeURIComponent(handle);
   if (!handlePattern.test(handle)) throw Error("Handle");
@@ -126,6 +127,7 @@ export async function readProduct(domain: string, handle: string) {
       id: v.id,
       title: v.title,
       available: v.available,
+      ...(includePrice && v.price !== undefined ? { price: v.price } : {}),
       photo: image(v.featured_image?.src ?? (p.variants.length === 1 ? p.images[0] : undefined)),
     })),
   };
