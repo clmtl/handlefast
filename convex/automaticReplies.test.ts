@@ -5747,3 +5747,54 @@ test.each([
   const first = await prepareReturn(data, "return_address");
   expect(first.payload?.text.includes("Test depot") ?? false).toBe(yes);
 });
+
+test.each([
+  "normal",
+  "uncertain",
+  "edited",
+  "reviewed",
+  "disabled",
+])("backlog respects shop activation, ownership and replay protection (%s)", async (mode) => {
+  const f = await followUpFixture();
+  const { orderId, shipmentId } = await seedOrder(f);
+  const id = f.receiptId;
+  const at = (await receipt(f))!.receivedAt;
+  vi.setSystemTime(at + 3 * 3600000);
+  const a = await requireRow(f);
+  await f.t.run(async (ctx) => {
+    const s = (await ctx.db.query("shopSettings").first())!;
+    await ctx.db.patch(s._id, {
+      caseActionsAt: at + 1,
+      caseFollowupsAt: at + 1,
+      backlogAt: mode === "disabled" ? undefined : Date.now(),
+    });
+    await ctx.db.patch(orderId, { customerLocale: "fr", placedAt: at - 86400000 });
+    await ctx.db.patch(shipmentId, { eventAt: at });
+    if (mode === "uncertain") await ctx.db.patch(a._id, { acceptanceUncertain: true });
+    if (mode === "reviewed") await ctx.db.patch(id, { recovery: { reviewed: true, tries: 0, at } });
+    if (mode === "edited") await ctx.db.patch(id, { automationBlock: "human_takeover" });
+  });
+  const result = await f.t.mutation(internal.backlog.retry, { id });
+  expect(result).toBe(
+    mode === "normal" ? "scheduled" : mode === "uncertain" ? "answered" : "protected",
+  );
+  expect(await f.t.mutation(internal.backlog.retry, { id })).not.toBe("scheduled");
+});
+test("backlog operator decisions require an unchanged ticket and never generate a message", async () => {
+  const f = await followUpFixture();
+  const id = f.receiptId;
+  await f.t.run(async (ctx) => {
+    const s = (await ctx.db.query("shopSettings").first())!;
+    await ctx.db.patch(s._id, { caseActionsAt: Date.now() });
+  });
+  const args = { id, mode: "review" as const, note: "Décision à vérifier" };
+  const x = await f.t.mutation(internal.backlog.route, args);
+  expect(x.state).toBe("preview");
+  const confirm = x.key;
+  expect(
+    (await f.t.mutation(internal.backlog.route, { ...args, mode: "done", confirm })).state,
+  ).toBe("changed");
+  expect((await f.t.mutation(internal.backlog.route, { ...args, confirm })).state).toBe("open");
+  expect((await f.t.mutation(internal.backlog.route, { ...args, confirm })).state).toBe("changed");
+  expect((await requireRow(f)).status).toBe("cancelled");
+});

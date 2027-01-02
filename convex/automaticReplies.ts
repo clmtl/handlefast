@@ -4777,7 +4777,14 @@ async function pendingMessage(
     !cache.lastSuccessfulSync ||
     Date.now() - cache.lastSuccessfulSync > 3600000 ||
     !p.syncedAt ||
-    Date.now() - p.syncedAt > 12 * 3600000 ||
+    (Date.now() - p.syncedAt > 12 * 3600000 &&
+      !(
+        step === "instructions" &&
+        p.status === "Delivered" &&
+        p.milestones?.delivered &&
+        p.milestones.delivered === x.scan &&
+        !p.error
+      )) ||
     m.cc.length ||
     !a.gmailConnectionId ||
     x.scan <= a.sentAt ||
