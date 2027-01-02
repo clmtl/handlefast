@@ -13,6 +13,7 @@ import type * as automaticReplies from "../automaticReplies.js";
 import type * as automaticReplyProcessing from "../automaticReplyProcessing.js";
 import type * as automaticReplySettings from "../automaticReplySettings.js";
 import type * as automationMetrics from "../automationMetrics.js";
+import type * as backlog from "../backlog.js";
 import type * as casePreview from "../casePreview.js";
 import type * as caseReading from "../caseReading.js";
 import type * as claimCases from "../claimCases.js";
@@ -206,6 +207,7 @@ declare const fullApi: ApiFromModules<{
   automaticReplyProcessing: typeof automaticReplyProcessing;
   automaticReplySettings: typeof automaticReplySettings;
   automationMetrics: typeof automationMetrics;
+  backlog: typeof backlog;
   casePreview: typeof casePreview;
   caseReading: typeof caseReading;
   claimCases: typeof claimCases;

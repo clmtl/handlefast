@@ -1598,6 +1598,8 @@ async function returnFixture(text: string, age = 4) {
   vi.stubEnv("REQUIRE_EMAIL_APPROVAL", "true");
   vi.stubEnv("SAV_GMAIL_PROCESS_VERSION", String(PROCESS_VERSION));
   vi.stubEnv("SAV_RETURN_CHINA", "Test depot");
+  vi.stubEnv("SAV_RETURN_FR", "French fixture");
+  vi.stubEnv("SAV_RETURN_ES", "Spanish fixture");
   const now = Date.now();
   await f.t.run(async (ctx) => {
     const settings = await ctx.db.query("shopSettings").first();
@@ -1675,7 +1677,7 @@ test.each([
   const data = await returnFixture("Je souhaite retourner mon achat.", age);
   const r = await prepareReturn(data, "return_request");
   expect(r.returnStep?.action).toBe(action);
-  if (action) expect(r.payload?.text).toContain("Test depot");
+  if (action) expect(r.payload?.text).not.toMatch(/Test depot|French fixture|Spanish fixture/);
   else expect(r.status).toBe("cancelled");
 });
 
@@ -1752,7 +1754,7 @@ test("Process 02 only increases after explicit refusals, sends instructions at t
     const r = await prepareReturn(data, "return_decline");
     expect(r.returnStep?.offer).toBe(offer);
     if (offer) expect(r.payload?.text).not.toContain("Test depot");
-    else expect(r.payload?.text).toContain("Test depot");
+    else expect(r.payload?.text).toContain("French fixture");
   }
 });
 test("Process 02 acceptance leaves an actionable open human review", async () => {
@@ -1772,7 +1774,7 @@ test("Process 02 acceptance leaves an actionable open human review", async () =>
   ).toBe(false);
 });
 test.each([
-  ["Non merci, envoyez-moi l’adresse de retour.", "return_address", "instructions"],
+  ["Non merci, envoyez-moi l’adresse de retour.", "return_address", "offer"],
   ["Je n’accepte pas les 20 %", "return_decline", "offer"],
   ["No acepto el 20 %", "return_decline", "offer"],
   ["Sí, acepto.", "return_accept", "accepted"],
@@ -5566,7 +5568,7 @@ test("monitor owns only the waiting stage, never a financial or warehouse action
   expect(nextStep({ ...action, topic: "withdrawal", verified: false })).toBe("identityReview");
   expect(nextStep({ ...action, topic: "withdrawal" })).toBe("arrival");
   expect(nextStep({ ...action, topic: "withdrawal", status: "Delivered", legacy: true })).toBe(
-    "legacy",
+    "instructions",
   );
   expect(nextStep({ ...action, topic: "withdrawal", status: "Delivered" })).toBe("instructions");
   expect(nextStep({ ...action, topic: "address" })).toBe("feasibility");
@@ -5705,6 +5707,94 @@ test.each([
   expect(!!send?.gmail?.strictThread).toBe(mode !== "changed");
   if (mode === "withdrawal") {
     expect(notices[0].returnStep?.notifiedAt).toBe(at);
-    expect(notices[0].payload?.text).toContain("Warehouse CN fixture");
+    expect(notices[0].payload?.text).not.toContain("Warehouse CN fixture");
+    expect(notices[0].returnStep?.offer).toBe(20);
   }
+});
+
+test.each([
+  ["FR", "French fixture"],
+  ["DE", "French fixture"],
+  ["ES", "Spanish fixture"],
+])("retention never leaks the address until the last refusal (%s)", async (country, expected) => {
+  const data = await returnFixture("Envoyez-moi votre adresse de retour.");
+  await data.f.t.run((ctx) =>
+    ctx.db.patch(data.o.orderId, {
+      destination: { country, zip: "28001", city: "City" },
+      placedAt: data.now - 60 * day,
+    }),
+  );
+  const first = await prepareReturn(data, "return_address");
+  expect(first.returnStep?.offer).toBe(20);
+  for (const offer of [40, 60, undefined]) {
+    await sendReturn(data);
+    await followReturn(data, "Non merci.");
+    const r = await prepareReturn(data, "return_decline");
+    expect(r.returnStep?.offer).toBe(offer);
+    if (offer) expect(r.payload?.text).not.toMatch(/Test depot|French fixture|Spanish fixture/);
+    else expect(r.payload?.text).toContain(expected);
+  }
+});
+test.each([
+  ["J’accepte le retour en Chine.", true],
+  ["Je n’accepte pas le retour en Chine.", false],
+  ["Retour en Chine ?", false],
+  ["Non merci.\n> J’accepte le retour en Chine.", false],
+  ["Acepto la devolución a China.", true],
+  ["Ich bin mit der Rücksendung nach China einverstanden.", true],
+] as const)("explicit China choice %s", async (body, yes) => {
+  const data = await returnFixture(body);
+  const first = await prepareReturn(data, "return_address");
+  expect(first.payload?.text.includes("Test depot") ?? false).toBe(yes);
+});
+
+test.each([
+  "normal",
+  "uncertain",
+  "edited",
+  "reviewed",
+  "disabled",
+])("backlog respects shop activation, ownership and replay protection (%s)", async (mode) => {
+  const f = await followUpFixture();
+  const { orderId, shipmentId } = await seedOrder(f);
+  const id = f.receiptId;
+  const at = (await receipt(f))!.receivedAt;
+  vi.setSystemTime(at + 3 * 3600000);
+  const a = await requireRow(f);
+  await f.t.run(async (ctx) => {
+    const s = (await ctx.db.query("shopSettings").first())!;
+    await ctx.db.patch(s._id, {
+      caseActionsAt: at + 1,
+      caseFollowupsAt: at + 1,
+      backlogAt: mode === "disabled" ? undefined : Date.now(),
+    });
+    await ctx.db.patch(orderId, { customerLocale: "fr", placedAt: at - 86400000 });
+    await ctx.db.patch(shipmentId, { eventAt: at });
+    if (mode === "uncertain") await ctx.db.patch(a._id, { acceptanceUncertain: true });
+    if (mode === "reviewed") await ctx.db.patch(id, { recovery: { reviewed: true, tries: 0, at } });
+    if (mode === "edited") await ctx.db.patch(id, { automationBlock: "human_takeover" });
+  });
+  const result = await f.t.mutation(internal.backlog.retry, { id });
+  expect(result).toBe(
+    mode === "normal" ? "scheduled" : mode === "uncertain" ? "answered" : "protected",
+  );
+  expect(await f.t.mutation(internal.backlog.retry, { id })).not.toBe("scheduled");
+});
+test("backlog operator decisions require an unchanged ticket and never generate a message", async () => {
+  const f = await followUpFixture();
+  const id = f.receiptId;
+  await f.t.run(async (ctx) => {
+    const s = (await ctx.db.query("shopSettings").first())!;
+    await ctx.db.patch(s._id, { caseActionsAt: Date.now() });
+  });
+  const args = { id, mode: "review" as const, note: "Décision à vérifier" };
+  const x = await f.t.mutation(internal.backlog.route, args);
+  expect(x.state).toBe("preview");
+  const confirm = x.key;
+  expect(
+    (await f.t.mutation(internal.backlog.route, { ...args, mode: "done", confirm })).state,
+  ).toBe("changed");
+  expect((await f.t.mutation(internal.backlog.route, { ...args, confirm })).state).toBe("open");
+  expect((await f.t.mutation(internal.backlog.route, { ...args, confirm })).state).toBe("changed");
+  expect((await requireRow(f)).status).toBe("cancelled");
 });

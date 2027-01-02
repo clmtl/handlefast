@@ -62,4 +62,10 @@ crons.interval(
   internal.flowWatch.scan,
   {},
 );
+crons.interval(
+  "retry eligible unanswered cases after the initial window",
+  { minutes: 30 },
+  internal.backlog.scan,
+  {},
+);
 export default crons;

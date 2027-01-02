@@ -263,7 +263,7 @@ export async function humanReviewContext(
       settings?.returnsActivatedAt &&
       storefront &&
       ["return_exchange", "product_issue", "refund"].includes(classification?.category ?? "")
-        ? { europeanDepot: storefront.locale === "fr" ? "Eaunes" : "Salamanca" }
+        ? { europeanDepot: storefront.locale === "es" ? "Salamanca" : "Eaunes" }
         : undefined,
     delivery: {
       preparing: Boolean(preparingOrder),

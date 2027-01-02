@@ -34,6 +34,16 @@ export const receiptFields = {
   continuationChecked: v.optional(v.number()),
   deskChecked: v.optional(v.number()),
   caseNote: v.optional(v.string()),
+  recovery: v.optional(
+    v.object({
+      at: v.number(),
+      tries: v.number(),
+      key: v.optional(v.string()),
+      reviewed: v.optional(v.boolean()),
+      withdrawal: v.optional(v.id("automaticReplies")),
+      wake: v.optional(v.number()),
+    }),
+  ),
   casePending: v.optional(
     v.object({
       reply: v.id("automaticReplies"),

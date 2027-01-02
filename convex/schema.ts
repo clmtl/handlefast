@@ -505,6 +505,7 @@ export default defineSchema({
     reassessmentSince: v.optional(v.number()),
     caseActionsAt: v.optional(v.number()),
     caseFollowupsAt: v.optional(v.number()),
+    backlogAt: v.optional(v.number()),
     stockNotices: v.optional(
       v.array(
         v.object({

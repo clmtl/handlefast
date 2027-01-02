@@ -49,13 +49,15 @@ export function nextStep(x: {
   if (x.topic === "confirmation") return x.age >= 72 * hour ? "identityReview" : "identify";
   if (w?.uncertain || w?.decision || w?.stage === "Cancel" || (w?.failures && w.failures >= 3))
     return "review";
+  if (x.topic === "withdrawal" && x.status === "Delivered" && x.scan > x.sent)
+    return "instructions";
   if (w?.escalated || (w?.nextCheck && x.now - w.started >= 72 * hour)) return "overdue";
   if (x.topic === "defect") {
     if (w?.evidence === "private" || w?.evidence === "uncertain") return "privateProof";
     return w?.nextCheck && !w.supplierHuman && x.age < 72 * hour ? "proof" : "stockReview";
   }
   if (x.status === "Delivered") {
-    if (x.topic === "withdrawal") return x.legacy ? "legacy" : "instructions";
+    if (x.topic === "withdrawal") return "instructions";
     return x.topic === "address" ? "addressReview" : "delivered";
   }
   if (x.age >= 72 * hour && !w?.nextCheck) return "overdue";
@@ -93,7 +95,8 @@ export const pendingLabels = {
   proof: "Suivre les preuves et la disponibilité auprès du fournisseur.",
   stockReview: "Vérifier la disponibilité de la variante exacte et la solution proposée.",
   legacy: "Anciennes conditions de retour. Valider la destination.",
-  instructions: "Livraison détectée. Vérifier la procédure et envoyer les instructions de retour.",
+  instructions:
+    "Livraison détectée. Vérifier le montant et proposer la première alternative sans adresse.",
   delivered: "Livraison signalée. Attendre la confirmation du client.",
   arrival: "Surveiller la livraison pour traiter la rétractation à sa date initiale.",
   addressReview: "Vérifier la réponse logistique avant toute modification d’adresse.",
@@ -134,6 +137,20 @@ export async function inspectPending(
     .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
     .unique();
   const policy = effectiveReplyPolicy(s);
+  const resumed =
+    topic === "withdrawal" &&
+    r.recovery?.withdrawal === id &&
+    a.plan?.intent === "case_followup" &&
+    r.classification?.category === "return_exchange" &&
+    !!a.payload?.text &&
+    !/\d\s*%/.test(a.payload.text) &&
+    !!o &&
+    !a.returnStep &&
+    !a.claim &&
+    !a.refund &&
+    !a.change &&
+    !m.cc.length &&
+    !m.attachmentCount;
   if (
     !s?.caseFollowupsAt ||
     !s.caseActionsAt ||
@@ -141,10 +158,10 @@ export async function inspectPending(
     !h ||
     r.automaticReplySuppressed ||
     (!replay &&
-      (r.receivedAt < s.caseFollowupsAt ||
+      ((!resumed && r.receivedAt < s.caseFollowupsAt) ||
         !r.ticketVisible ||
         c.ticketReceiptId !== r._id ||
-        a.plan?.intent !== "auto_case_" + topic ||
+        (!resumed && a.plan?.intent !== "auto_case_" + topic) ||
         c.status === "closed" ||
         h.updatedBy ||
         h.draftUpdatedBy ||
