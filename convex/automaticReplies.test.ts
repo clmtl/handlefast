@@ -5876,3 +5876,42 @@ test("an untracked attachment without an order number is not sufficient", async 
   expect((await finish({ number: "", order: "" }))?.state).toBe("review");
   expect((await get())?.proof).toBeUndefined();
 });
+
+test.each([
+  "waiting",
+  "proof",
+  "shipped",
+] as const)("switch a prior China address on a new threat only before dispatch (%s)", async (mode) => {
+  const d = await returnFixture("Je choisis le retour.");
+  await d.f.t.run(async (ctx) => {
+    const s = await ctx.db.query("shopSettings").first();
+    await ctx.db.patch(s!._id, { parcelsActivatedAt: Date.now() - 1 });
+  });
+  await prepareReturn(d, "return_address");
+  await sendReturn(d);
+  const parcel = await d.f.t.run((ctx) => ctx.db.query("returnParcels").first());
+  expect(parcel?.destination).toBe("CN");
+  const prior = d.f.receiptId;
+  await followReturn(d, "Je refuse de renvoyer en Chine, je vais vous signaler à la DGCCRF.");
+  if (mode === "proof") {
+    await d.f.t.run((ctx) => ctx.db.patch(parcel!._id, { proof: prior }));
+    const row = await requireRow(d.f);
+    expect(
+      await d.f.t.mutation(internal.automaticReplies.claimPreparation, { id: row._id }),
+    ).toBeNull();
+    return;
+  }
+  const row = await prepareReturn(d, "return_report");
+  expect(row.payload?.text).toContain("French fixture");
+  if (mode === "shipped") {
+    vi.setSystemTime(row.nextAttemptAt);
+    await d.f.t.run(async (ctx) => {
+      await ctx.db.patch(d.gmail._id, { lastSync: Date.now() });
+      await ctx.db.patch(parcel!._id, { stage: "transit", number: "RR987654321FR" });
+    });
+    expect(await d.f.t.mutation(internal.automaticReplies.claimSend, { id: row._id })).toBeNull();
+  } else await sendReturn(d);
+  const parcels = await d.f.t.run((ctx) => ctx.db.query("returnParcels").take(2));
+  expect(parcels).toHaveLength(1);
+  expect(parcels[0].destination).toBe(mode === "waiting" ? "FR" : "CN");
+});

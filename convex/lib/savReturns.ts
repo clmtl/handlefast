@@ -166,7 +166,7 @@ export function reportThreat(text: string) {
   if (
     !b ||
     /(?:^|\n)\s*>/.test(text) ||
-    /\b(?:paypal|klarna|chargeback|bank|banque|banco|opposition|litige|dispute|avocat|abogado|anwalt|deja signale|deja depose|j'ai porte plainte|ya he denunciado|bereits gemeldet|already reported|ne vais pas|ne vous signalerai pas|je vous signale que|no voy a|no os voy a|nicht melden|will not|won't|sans menace|aucune plainte|non conforme|no conforme|nicht wie beschrieben|not as described)\b/.test(
+    /\b(?:paypal|klarna|chargeback|bank|banque|banco|opposition|litige|dispute|avocat|abogado|anwalt|deja signale|deja depose|j'ai porte plainte|ya he denunciado|bereits gemeldet|already reported|deja (?:renvoye|envoye|expedie|depose)|preuve de depot|justificatif|einlieferungsbeleg|bereits (?:abgeschickt|zuruckgeschickt|versendet)|ya (?:lo )?he (?:enviado|devuelto)|justificante|already (?:sent|posted|shipped)|ne vais pas|ne vous signalerai pas|je vous signale que|no voy a|no os voy a|nicht melden|will not|won't|sans menace|aucune plainte|non conforme|no conforme|nicht wie beschrieben|not as described)\b/.test(
       b,
     )
   )
@@ -265,7 +265,12 @@ export function decideReturn({
     (previous &&
       (previous.orderId !== order._id ||
         previous.cents !== quote.cents ||
-        previous.action !== "offer" ||
+        (previous.action !== "offer" &&
+          !(
+            previous.action === "instructions" &&
+            previous.destination === "CN" &&
+            reportThreat(body)
+          )) ||
         previous.firstAt > at))
   )
     return null;

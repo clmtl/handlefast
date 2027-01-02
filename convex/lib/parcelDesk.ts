@@ -102,6 +102,26 @@ export async function saveParcel(
     });
   return update.updatedAt;
 }
+// Only a previously issued address, with no evidence of any shipment or operator action.
+export function unpostedChina(p: Parcel | null) {
+  return (
+    !!p &&
+    p.stage === "waiting" &&
+    p.destination === "CN" &&
+    !p.requested &&
+    !p.proof &&
+    !p.number &&
+    !p.posted &&
+    !p.movement &&
+    !p.registered &&
+    !p.delivered &&
+    !p.lease &&
+    !p.paymentHold &&
+    !p.approvedBy &&
+    !p.checkedBy &&
+    !p.closedBy
+  );
+}
 // Seed a return only after real instructions went out. A proposed alternative alone is not consent.
 export async function instructionsSent(
   ctx: MutationCtx,
@@ -157,7 +177,11 @@ export async function instructionsSent(
     generation: o.generation,
   };
   const prior = await currentParcel(ctx, key);
-  if (!prior || (manual && ["waiting", "review"].includes(prior.stage) && !prior.number))
+  if (
+    !prior ||
+    (step?.instructionsPolicy === "exception" && destination !== "CN" && unpostedChina(prior)) ||
+    (manual && ["waiting", "review"].includes(prior.stage) && !prior.number)
+  )
     await saveParcel(ctx, key, prior, "waiting", "Instructions envoyées. En attente du dépôt.", {
       destination,
     });
