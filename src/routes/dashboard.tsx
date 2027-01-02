@@ -7,6 +7,7 @@ import {
   ChevronRight,
   FileSearch,
   Inbox,
+  ListChecks,
   LogOut,
   Mail,
   PackageOpen,
@@ -24,6 +25,7 @@ import { LoadingScreen, RequireAuth } from "@/components/auth-layout";
 import { AutomaticReplySettings } from "@/components/automatic-replies";
 import { AutomationDashboard } from "@/components/automation-dashboard";
 import { Claims } from "@/components/claims";
+import { DecisionBoard } from "@/components/decision-board";
 import { DeliveryMonitoring } from "@/components/delivery-monitoring";
 import { EmailConversationPage } from "@/components/email-conversation-page";
 import { EmailTriageInbox, type InboxView } from "@/components/email-triage-inbox";
@@ -72,6 +74,7 @@ import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 
 const sections = {
+  decisions: { label: "À valider", icon: ListChecks },
   identification: { label: "Commandes à identifier", icon: FileSearch },
   claims: { label: "Réclamations produits", icon: PackageSearch },
   returns: { label: "Retours en cours", icon: PackageOpen },
@@ -87,7 +90,7 @@ type Section = keyof typeof sections;
 const groups: { label: string; items: Section[] }[] = [
   {
     label: "Espace de travail",
-    items: ["inbox", "identification", "claims", "returns", "refunds"],
+    items: ["inbox", "decisions", "identification", "claims", "returns", "refunds"],
   },
   { label: "Automatisations", items: ["automation", "deliveries"] },
   { label: "Paramètres", items: ["playbook", "team"] },
@@ -279,6 +282,7 @@ function Dashboard() {
               section !== "automation" &&
               section !== "returns" &&
               section !== "refunds" &&
+              section !== "decisions" &&
               (viewer.shops.length > 1 ? (
                 <NativeSelect
                   aria-label="Boutique active"
@@ -378,6 +382,12 @@ function Dashboard() {
                 organizationId={organizationId}
                 openEmail={openEmail}
               />
+            ) : section === "decisions" && organizationId ? (
+              <DecisionBoard
+                key={organizationId}
+                organizationId={organizationId}
+                openEmail={openEmail}
+              />
             ) : section === "claims" && organizationId ? (
               <Claims key={organizationId} organizationId={organizationId} openEmail={openEmail} />
             ) : section === "returns" && organizationId ? (
@@ -409,6 +419,7 @@ function Dashboard() {
               section !== "claims" &&
               section !== "returns" &&
               section !== "refunds" &&
+              section !== "decisions" &&
               section !== "automation" &&
               section !== "inbox" &&
               section !== "team" ? (
@@ -583,7 +594,14 @@ function DashboardView({
 }: {
   section: Exclude<
     Section,
-    "inbox" | "team" | "identification" | "claims" | "refunds" | "returns" | "automation"
+    | "inbox"
+    | "decisions"
+    | "team"
+    | "identification"
+    | "claims"
+    | "refunds"
+    | "returns"
+    | "automation"
   >;
   shopId: Id<"shops">;
   settings?: SavSettingsView;
