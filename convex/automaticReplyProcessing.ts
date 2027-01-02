@@ -5,6 +5,7 @@ import { planAutomaticReply, planChange, planDeadline } from "./lib/automaticRep
 import { deliverEmail } from "./lib/emailTransport";
 import { type DeliveryResult, sendGmail } from "./lib/gmailApi";
 import { planProduct, ProductHandoff, validateProduct } from "./lib/productPlanner";
+import { reportThreat } from "./lib/savReturns";
 import { fetchReturnQuote } from "./lib/savReturnOrder";
 
 export const prepare = internalAction({
@@ -196,6 +197,17 @@ export const checkReturns = internalAction({
       { body: "Der Artikel ist kaputt. Bitte um Rückerstattung.", offer: null },
       { body: "Voy a denunciaros a Consumo.", offer: 40 },
       { body: "Non merci.", offer: 60 },
+      { body: "Je souhaite un retour ou je vais vous signaler à la DGCCRF.", offer: null },
+      {
+        body: "Ich möchte den Artikel zurücksenden. Sonst werde ich den Verbraucherschutz einschalten.",
+        offer: null,
+      },
+      {
+        body: "Je refuse de renvoyer en Chine. Je vais vous dénoncer.",
+        offer: null,
+        instructions: true,
+      },
+      { body: "Ya he denunciado a la tienda y tengo un litigio abierto con PayPal.", offer: 20 },
     ];
     return await Promise.all(
       samples.map(async ({ body, offer }, i) => {
@@ -209,6 +221,8 @@ export const checkReturns = internalAction({
             hasOrder: true,
             shipmentStatuses: ["Delivered"],
             lastReturnOffer: offer,
+            returnReportDetected: reportThreat(body),
+            priorReturnInstructions: samples[i].instructions === true,
           }),
           `return-probe-${i}`,
         );
