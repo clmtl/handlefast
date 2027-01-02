@@ -78,6 +78,10 @@ test("only recover first-party authenticated customer mail with one referenced o
         "\r\nHello",
     ).toString("base64url");
   expect((await verifiedSpam(raw("")))?.ref).toBe("1009");
+  expect((await verifiedSpam(raw("", "Rückgabe: M&C1007")))?.ref).toBe("M&C1007");
+  expect(await verifiedSpam(raw("", "M&C1007 and #1010"))).toBeNull();
+  expect(await verifiedSpam(raw("", "xM&C1007"))).toBeNull();
+  expect(await verifiedSpam(raw("", "M&C1007-2"))).toBeNull();
   for (const data of [
     raw("List-Id: list\r\n"),
     raw("Reply-To: other@example.org\r\n"),

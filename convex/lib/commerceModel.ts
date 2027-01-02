@@ -176,8 +176,11 @@ export function normalizedRecipientName(input?: string | null) {
 
 export function orderReferences(text: string) {
   return [
-    ...new Set(
-      Array.from(
+    ...new Set([
+      ...Array.from(text.slice(0, 30_000).matchAll(/(?:^|[\s:#(])(M&C\d{3,15})(?![\w&-])/gi), (m) =>
+        m[1].toUpperCase(),
+      ),
+      ...Array.from(
         text
           .slice(0, 30_000)
           .matchAll(
@@ -185,7 +188,7 @@ export function orderReferences(text: string) {
           ),
         (m) => (/\d/.test(m[1]) ? m[1].toUpperCase() : ""),
       ).filter(Boolean),
-    ),
+    ]),
   ].slice(0, 10);
 }
 export function orderName(value: string) {
