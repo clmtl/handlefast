@@ -62,7 +62,12 @@ import { caseText, incidentStep } from "./lib/incidentModel";
 import { readableText } from "./lib/mailSignals";
 import { manualReplyTarget } from "./lib/manualReply";
 import { address as depotAddress, sentDestination } from "./lib/parcelPolicy";
-import { instructionsSent } from "./lib/parcelDesk";
+import {
+  instructionsSent,
+  currentParcel,
+  matches as parcelMatches,
+  unpostedChina,
+} from "./lib/parcelDesk";
 import { productDecision, productStep, sensitiveProduct } from "./lib/productPolicy";
 import { inspectAgain } from "./lib/reassessment";
 import {
@@ -606,7 +611,16 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
       if (
         previous.status !== "sent" ||
         previous.approvedBy ||
-        previous.returnStep?.action !== "offer" ||
+        (previous.returnStep?.action !== "offer" &&
+          !(
+            previous.returnStep?.action === "instructions" &&
+            previous.returnStep.destination === "CN" &&
+            previous.providerId &&
+            previous.sendProvider === "gmail" &&
+            !message.attachmentCount &&
+            reportThreat(original) &&
+            sentDestination(previous.payload?.text ?? "") === "CN"
+          )) ||
         last?._id !== previous._id ||
         previous.shopId !== shop._id ||
         previous.payload?.to[0] !== sender ||
@@ -623,6 +637,25 @@ async function inspect(ctx: MutationCtx, receipt: Doc<"emailReceipts">, revision
         )
         .order("desc")
         .take(2);
+      if (previous.returnStep?.action === "instructions") {
+        const key = {
+          shopId: shop._id,
+          organizationId: receipt.organizationId,
+          orderId: order._id,
+          conversationId,
+          receiptId: previous.receiptId,
+          generation: order.generation,
+        };
+        const parcel = await currentParcel(ctx, key);
+        if (
+          !parcel ||
+          parcel.orderId !== order._id ||
+          parcel.receiptId !== previous.receiptId ||
+          !parcelMatches(parcel, key) ||
+          !unpostedChina(parcel)
+        )
+          return { blocked: "return_history" } as const;
+      }
       if (recentInbound[1]?.receiptId !== previous.receiptId)
         return { blocked: "return_history" } as const;
       const older = await ctx.db.get(previous.receiptId);
