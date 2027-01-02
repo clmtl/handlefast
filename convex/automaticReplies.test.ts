@@ -5615,7 +5615,7 @@ test.each([
         text:
           topic === "address"
             ? "Je souhaite corriger mon adresse"
-            : "Je vous informe de ma rétractation.",
+            : "Je vous informe de ma rétractation.\n\n> Paiement par PayPal",
       });
       await ctx.db.patch(orderId, { destination: { country: "FR", zip: "75001", city: "Paris" } });
     }
