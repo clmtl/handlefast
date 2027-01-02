@@ -8,6 +8,7 @@ import {
   shipmentFields,
   standaloneParcelSnapshot,
 } from "./lib/commerceModel";
+import { assessment as deskAssessment } from "./lib/decisionPolicy";
 import { noticeFields, policyFields, versionFields } from "./lib/deliveryPolicy";
 import { receiptFields } from "./lib/emailReceiptValidators";
 import { translation } from "./lib/emailTranslationPolicy";
@@ -492,7 +493,28 @@ export default defineSchema({
     .index("by_organizationId_and_status", ["organizationId", "status"])
     .index("by_createdAt", ["createdAt"]),
 
+  decisionCards: defineTable({
+    receiptId: v.id("emailReceipts"),
+    shopId: v.id("shops"),
+    organizationId: v.id("organizations"),
+    key: v.string(),
+    checked: v.number(),
+    next: v.number(),
+    expires: v.number(),
+    name: v.string(),
+    escalated: v.boolean(),
+    answered: v.boolean(),
+    monitored: v.boolean(),
+    links: v.array(v.id("emailReceipts")),
+    files: v.array(v.id("emailReceipts")),
+    plan: deskAssessment,
+    reviewer: v.optional(v.id("profiles")),
+    reviewedAt: v.optional(v.number()),
+  })
+    .index("by_receiptId", ["receiptId"])
+    .index("by_expires", ["expires"]),
   shopSettings: defineTable({
+    decisionDeskAt: v.optional(v.number()),
     organizationId: v.id("organizations"),
     shopId: v.id("shops"),
     locale: v.string(),
@@ -546,6 +568,7 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   })
+    .index("by_decisionDeskAt", ["decisionDeskAt"])
     .index("by_shopId", ["shopId"])
     .index("by_organizationId", ["organizationId"])
     .index("by_organizationId_and_shopId", ["organizationId", "shopId"]),

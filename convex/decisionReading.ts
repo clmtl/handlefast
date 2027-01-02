@@ -294,3 +294,16 @@ export const simulate = internalAction({
     return await analyzeDesk(ctx, x);
   },
 });
+
+export const prepare = internalAction({
+  args: { id: v.id("emailReceipts"), key: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { id, key }): Promise<null> => {
+    const x = await ctx.runQuery(internal.decisionInputs.read, { id });
+    if (x?.key === key) {
+      const plan = await analyzeDesk(ctx, x);
+      await ctx.runMutation(internal.decisionDesk.save, { id, key, plan });
+    }
+    return null;
+  },
+});
