@@ -42,6 +42,7 @@ export const receiptFields = {
       reviewed: v.optional(v.boolean()),
       withdrawal: v.optional(v.id("automaticReplies")),
       wake: v.optional(v.number()),
+      waiting: v.optional(v.union(v.literal("variant"), v.literal("offer"), v.literal("supplier"))),
     }),
   ),
   casePending: v.optional(
