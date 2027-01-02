@@ -1754,7 +1754,7 @@ test("Process 02 only increases after explicit refusals, sends instructions at t
     const r = await prepareReturn(data, "return_decline");
     expect(r.returnStep?.offer).toBe(offer);
     if (offer) expect(r.payload?.text).not.toContain("Test depot");
-    else expect(r.payload?.text).toContain("French fixture");
+    else expect(r.payload?.text).toContain("Test depot");
   }
 });
 test("Process 02 acceptance leaves an actionable open human review", async () => {
@@ -1774,7 +1774,7 @@ test("Process 02 acceptance leaves an actionable open human review", async () =>
   ).toBe(false);
 });
 test.each([
-  ["Non merci, envoyez-moi l’adresse de retour.", "return_address", "offer"],
+  ["Non merci, envoyez-moi l’adresse de retour.", "return_address", "instructions"],
   ["Je n’accepte pas les 20 %", "return_decline", "offer"],
   ["No acepto el 20 %", "return_decline", "offer"],
   ["Sí, acepto.", "return_accept", "accepted"],
@@ -5713,10 +5713,10 @@ test.each([
 });
 
 test.each([
-  ["FR", "French fixture"],
-  ["DE", "French fixture"],
-  ["ES", "Spanish fixture"],
-])("retention never leaks the address until the last refusal (%s)", async (country, expected) => {
+  "FR",
+  "DE",
+  "ES",
+])("retention never leaks the address until the last refusal (%s)", async (country) => {
   const data = await returnFixture("Envoyez-moi votre adresse de retour.");
   await data.f.t.run((ctx) =>
     ctx.db.patch(data.o.orderId, {
@@ -5732,7 +5732,7 @@ test.each([
     const r = await prepareReturn(data, "return_decline");
     expect(r.returnStep?.offer).toBe(offer);
     if (offer) expect(r.payload?.text).not.toMatch(/Test depot|French fixture|Spanish fixture/);
-    else expect(r.payload?.text).toContain(expected);
+    else expect(r.payload?.text).toContain("Test depot");
   }
 });
 test.each([
@@ -5797,4 +5797,64 @@ test("backlog operator decisions require an unchanged ticket and never generate 
   expect((await f.t.mutation(internal.backlog.route, { ...args, confirm })).state).toBe("open");
   expect((await f.t.mutation(internal.backlog.route, { ...args, confirm })).state).toBe("changed");
   expect((await requireRow(f)).status).toBe("cancelled");
+});
+
+test.each([
+  ["FR", "Je souhaite retourner mon article. Sinon je vous signale à la DGCCRF.", "French fixture"],
+  ["FR", "Je souhaite un retour. Je vais vous dénoncer.", "French fixture"],
+  ["ES", "Quiero devolver el producto o voy a denunciaros a Consumo.", "Spanish fixture"],
+  [
+    "DE",
+    "Ich möchte den Artikel zurücksenden. Sonst werde ich den Verbraucherschutz einschalten.",
+    "French fixture",
+  ],
+])("return exception goes straight to the verified depot (%s, %s)", async (country, text, address) => {
+  const d = await returnFixture(text);
+  await d.f.t.run((ctx) =>
+    ctx.db.patch(d.o.orderId, { destination: { country, zip: "28001", city: "City" } }),
+  );
+  const row = await prepareReturn(d, "return_report");
+  expect(row.returnStep?.action).toBe("instructions");
+  expect(row.payload?.text).toContain(address);
+  expect(row.payload?.text).toContain("facultatif");
+  expect(row.payload?.text).not.toMatch(/Test depot|20 %|40 %|60 %/);
+  await sendReturn(d);
+});
+test.each([
+  "Je choisis le retour.",
+  "Elijo la devolución.",
+  "Ich entscheide mich für die Rücksendung.",
+])("buyer can opt out of all offers %s", async (text) => {
+  const row = await prepareReturn(await returnFixture(text), "return_address");
+  expect(row.payload?.text).toContain("Test depot");
+  expect(row.payload?.text).not.toContain("20 %");
+});
+test("a fresh threat overrides a prior offer without starting a second ladder", async () => {
+  const d = await returnFixture("Je souhaite retourner ce produit");
+  await prepareReturn(d, "return_request");
+  await sendReturn(d);
+  await followReturn(d, "Voy a denunciaros a Consumo.");
+  const row = await prepareReturn(d, "return_report");
+  expect(row.payload?.text).toContain("French fixture");
+  expect(row.payload?.text).not.toContain("40 %");
+});
+test.each([
+  "Je ne vais pas vous signaler à la DGCCRF. Je souhaite un retour.",
+  "Article cassé. Je veux un retour ou je vais vous dénoncer.",
+  "Je demande un retour. J’ai déjà déposé plainte.",
+  "Retour ou je vais vous signaler à PayPal.",
+])("no report shortcut for %s", async (text) => {
+  const { f } = await returnFixture(text);
+  expect(
+    await f.t.mutation(internal.automaticReplies.claimPreparation, {
+      id: (await requireRow(f))._id,
+    }),
+  ).toBeNull();
+});
+test("a quoted threat does not route an ordinary request to Europe", async () => {
+  const d = await returnFixture(
+    "Je souhaite retourner mon article.\n> Je vais vous signaler à la DGCCRF.",
+  );
+  const row = await prepareReturn(d, "return_request");
+  expect(row.returnStep?.offer).toBe(20);
 });

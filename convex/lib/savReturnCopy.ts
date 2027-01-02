@@ -24,13 +24,15 @@ const messages = {
     more: "Merci pour votre retour. Si vous gardez l’article, nous pouvons porter notre proposition de remboursement à",
     last: "À titre exceptionnel, notre dernière proposition si vous gardez l’article est un remboursement de",
     choice:
-      "Cette solution vous conviendrait-elle ? Vous restez libre de retourner l’article. Les délais de retour continuent de courir.",
+      "Cette solution vous conviendrait-elle ? Vous pouvez aussi choisir le retour dès maintenant en répondant « Je choisis le retour ». Les délais de retour continuent de courir.",
     accepted:
       "Nous avons enregistré votre accord pour conserver l’article avec un remboursement de",
     team: "Votre demande est transmise à notre équipe pour validation et traitement. Vous n’avez rien à renvoyer. Vous recevrez une confirmation une fois le remboursement effectué.",
     address: "Pour nous retourner l’article, envoyez votre colis à l’adresse suivante.",
     send: "Vous avez 14 jours à compter de votre notification de rétractation pour expédier le colis. Merci de nous transmettre le justificatif de dépôt pour que notre équipe puisse traiter le remboursement dès la preuve d’expédition ou la réception du colis, selon la première éventualité.",
-    form: "Pour faciliter le traitement, vous pouvez joindre cette fiche au colis.\nNuméro de commande ______\nArticle et quantité ______\nDate de réception ______\nMotif si vous le souhaitez ______",
+    exception:
+      "À titre exceptionnel, vous pouvez retourner votre article directement à notre adresse en Europe.",
+    form: "Afin d’accélérer le traitement de votre remboursement, nous vous invitons à remplir ce formulaire de rétractation et à le joindre au colis. Il est facultatif.\nNuméro de commande ______\nArticle et quantité ______\nDate de réception ______\nMotif si vous le souhaitez ______",
   },
   es: {
     legal:
@@ -49,7 +51,9 @@ const messages = {
     team: "Nuestro equipo revisará y tramitará tu solicitud. No tienes que devolver el artículo. Recibirás una confirmación cuando se haya efectuado el reembolso.",
     address: "Si devuelves el artículo, envía el paquete a la siguiente dirección.",
     send: "Dispones de 14 días desde que comunicaste tu desistimiento para enviar el paquete. Envíanos el justificante de depósito para tramitar el reembolso en cuanto recibamos el comprobante o el paquete, lo que ocurra primero.",
-    form: "Para facilitar la gestión, puedes incluir esta ficha en el paquete.\nNúmero de pedido ______\nArtículo y cantidad ______\nFecha de recepción ______\nMotivo si lo deseas ______",
+    exception:
+      "De forma excepcional, puedes devolver el artículo directamente a nuestra dirección en Europa.",
+    form: "Para agilizar tu reembolso, te invitamos a rellenar este formulario de desistimiento e incluirlo en el paquete. Es opcional.\nNúmero de pedido ______\nArtículo y cantidad ______\nFecha de recepción ______\nMotivo si lo deseas ______",
   },
   de: {
     legal:
@@ -63,12 +67,14 @@ const messages = {
     more: "Vielen Dank für Ihre Rückmeldung. Wenn Sie den Artikel behalten, erhöhen wir unser Erstattungsangebot auf",
     last: "Als letztes Angebot können wir Ihnen ausnahmsweise folgende Erstattung anbieten, wenn Sie den Artikel behalten",
     choice:
-      "Wäre das für Sie eine passende Lösung? Die Rücksendung bleibt möglich. Die Fristen laufen weiter.",
+      "Wäre das für Sie eine passende Lösung? Sie können auch jetzt schon mit „Ich entscheide mich für die Rücksendung“ antworten. Die Fristen laufen weiter.",
     accepted: "Sie möchten den Artikel behalten und haben folgendes Erstattungsangebot angenommen",
     team: "Unser Team prüft und bearbeitet die Erstattung. Sie müssen nichts zurücksenden. Nach der Erstattung erhalten Sie eine Bestätigung.",
     address: "Für die Rücksendung nutzen Sie bitte folgende Adresse.",
     send: "Bitte senden Sie den Artikel innerhalb von 14 Tagen nach Ihrem Widerruf zurück. Schicken Sie uns den Einlieferungsbeleg. Wir bearbeiten die Erstattung, sobald der Beleg oder das Paket eintrifft, je nachdem, was zuerst eintritt.",
-    form: "Zur einfacheren Zuordnung können Sie diesen Zettel beilegen.\nBestellnummer ______\nArtikel und Anzahl ______\nLieferdatum ______\nGrund auf Wunsch ______",
+    exception:
+      "Ausnahmsweise können Sie den Artikel direkt an unsere europäische Rücksendeadresse schicken.",
+    form: "Um die Bearbeitung Ihrer Erstattung zu beschleunigen, können Sie dieses Widerrufsformular ausfüllen und dem Paket beilegen. Das ist freiwillig.\nBestellnummer ______\nArtikel und Anzahl ______\nLieferdatum ______\nGrund auf Wunsch ______",
   },
   en: {
     legal:
@@ -86,7 +92,8 @@ const messages = {
     team: "Our team will review and process your request. You do not need to return anything. We will confirm once the refund has been issued.",
     address: "Please use the following address if returning your item.",
     send: "Please post your parcel within 14 days of notifying us of withdrawal and send us the posting receipt. We will process your refund upon receiving that proof or the parcel, whichever comes first.",
-    form: "To help us identify the parcel, you can include this slip.\nOrder number ______\nItem and quantity ______\nDelivery date ______\nReason if you wish ______",
+    exception: "As an exception, you can return the item directly to our European address.",
+    form: "To help us process your refund faster, you can fill in this optional withdrawal form and enclose it with your parcel.\nOrder number ______\nItem and quantity ______\nDelivery date ______\nReason if you wish ______",
   },
   it: {
     legal:
@@ -103,7 +110,9 @@ const messages = {
     team: "Il nostro team verificherà ed elaborerà la richiesta. Non deve restituire nulla. Riceverà conferma a rimborso effettuato.",
     address: "Per il reso utilizzi il seguente indirizzo.",
     send: "Spedisca entro 14 giorni dalla comunicazione del recesso e ci invii la ricevuta di spedizione. Gestiremo il rimborso non appena riceveremo la prova di spedizione o il pacco, a seconda di quale arrivi prima.",
-    form: "Per facilitare la gestione può allegare questo modulo.\nOrdine ______\nArticolo e quantità ______\nData di consegna ______\nMotivo se desidera ______",
+    exception:
+      "In via eccezionale può restituire l’articolo direttamente al nostro indirizzo europeo.",
+    form: "Per accelerare il rimborso, può compilare questo modulo di recesso facoltativo e allegarlo al pacco.\nOrdine ______\nArticolo e quantità ______\nData di consegna ______\nMotivo se desidera ______",
   },
   pt: {
     legal:
@@ -120,7 +129,9 @@ const messages = {
     team: "A nossa equipa vai verificar e processar o pedido. Não precisa de devolver nada. Receberá uma confirmação após o reembolso.",
     address: "Para devolver o artigo, utilize a seguinte morada.",
     send: "Envie o artigo nos 14 dias após comunicar a livre resolução e envie-nos o comprovativo. Trataremos do reembolso assim que recebermos o comprovativo ou a encomenda, consoante o que chegar primeiro.",
-    form: "Para facilitar o processo pode incluir esta ficha.\nEncomenda ______\nArtigo e quantidade ______\nData de entrega ______\nMotivo se desejar ______",
+    exception:
+      "Excecionalmente, pode devolver o artigo diretamente para o nosso endereço na Europa.",
+    form: "Para acelerar o reembolso, pode preencher este formulário de livre resolução facultativo e incluí-lo na encomenda.\nEncomenda ______\nArtigo e quantidade ______\nData de entrega ______\nMotivo se desejar ______",
   },
   nl: {
     legal:
@@ -137,7 +148,9 @@ const messages = {
     team: "Ons team zal uw verzoek beoordelen en verwerken. U hoeft niets terug te sturen. Na terugbetaling ontvangt u een bevestiging.",
     address: "Gebruik voor uw retourzending het volgende adres.",
     send: "Verzend het pakket binnen 14 dagen na uw herroeping en stuur ons het verzendbewijs. Wij verwerken de terugbetaling zodra wij het bewijs of het pakket ontvangen, afhankelijk van wat het eerst aankomt.",
-    form: "U kunt dit formulier bijsluiten om de verwerking te vergemakkelijken.\nBestelnummer ______\nArtikel en aantal ______\nOntvangstdatum ______\nReden indien gewenst ______",
+    exception:
+      "Bij wijze van uitzondering kunt u het artikel rechtstreeks naar ons Europese retouradres sturen.",
+    form: "Voor een snellere verwerking van uw terugbetaling kunt u dit vrijwillige herroepingsformulier invullen en bij het pakket voegen.\nBestelnummer ______\nArtikel en aantal ______\nOntvangstdatum ______\nReden indien gewenst ______",
   },
 };
 
@@ -182,7 +195,9 @@ export function renderReturn(language: SavLanguage, d: ReturnDecision, firstName
   if (d.instructions && step.action === "instructions") {
     const address = depotAddress(step.destination);
     if (!address?.trim()) return null;
-    parts.push(`${c.address}\n${address.trim()}`);
+    parts.push(
+      `${step.instructionsPolicy === "exception" ? c.exception : c.address}\n${address.trim()}`,
+    );
     parts.push(c.send);
     parts.push(c.form);
   }

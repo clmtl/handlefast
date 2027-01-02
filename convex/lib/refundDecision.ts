@@ -173,7 +173,7 @@ export function decide(c: Case, x: Context, a: Result): Decision {
       if (a.missingProof && !x.prev?.refund && !/\b[A-Z0-9-]{9,}\b/.test(x.body))
         return send("proof", refundBody(lang, [5]));
       return review(
-        "Contrôler le retour. Chine sur preuve d’envoi, France ou Espagne à réception et après vérification. Validation humaine obligatoire.",
+        "Toute destination. Vérifier la preuve de dépôt ou la réception si antérieure. Validation humaine obligatoire avant remboursement.",
       );
     }
     return review("Aucun remboursement confirmé. Vérifier la demande avant toute opération.");
