@@ -3327,7 +3327,6 @@ async function reviewSource(
     h.editedDraft !== undefined ||
     h.updatedBy ||
     r.source ||
-    r.proactiveNoticeId ||
     r.relatedRequest ||
     r.automationBlock === "duplicate_request" ||
     Date.now() < r.receivedAt + AUTO_REPLY_DELAY ||
@@ -3373,6 +3372,36 @@ async function reviewSource(
     return null;
   const conversation = await ctx.db.get(parent.conversationId);
   if (conversation?.ticketReceiptId !== receiptId) return null;
+  // A verified, later customer reply to a delivery notice can be handled
+  // on the same thread. Never contact the notice recipient by inference.
+  if (r.proactiveNoticeId) {
+    const n = await ctx.db.get(r.proactiveNoticeId);
+    const order = n && (await ctx.db.get(n.orderId));
+    if (
+      !n ||
+      !order ||
+      n.shopId !== r.shopId ||
+      order.shopId !== r.shopId ||
+      order.organizationId !== r.organizationId ||
+      n.orderGid !== order.gid ||
+      n.status !== "sent" ||
+      !n.sentAt ||
+      n.sentAt >= r.receivedAt ||
+      !n.providerId ||
+      n.sendProvider !== "gmail" ||
+      n.gmailConnectionId !== g._id ||
+      !n.gmailThreadId ||
+      n.gmailThreadId !== parent.gmailThreadId ||
+      !n.email ||
+      order.email !== n.email ||
+      caseBuyer(parent) !== n.email ||
+      parent.from.address.toLowerCase() !== n.email ||
+      r.automaticReplySuppressed ||
+      r.classification?.category !== "delivery_issue" ||
+      r.automationBlock === "human_takeover"
+    )
+      return null;
+  }
   const last = await ctx.db
     .query("supportMessages")
     .withIndex("by_conversationId_and_receivedAt", (q) =>
@@ -4856,15 +4885,21 @@ async function pendingMessage(
   if (!lang) return null;
   let body: string | undefined, returnStep: Doc<"automaticReplies">["returnStep"];
   if (step === "instructions") {
+    // Drop quoted lines, never an unquoted postscript or a mixed request.
+    const authored = m.text
+      ?.split("\n")
+      .filter((line) => !/^\s*>/.test(line))
+      .join("\n")
+      .trim();
     if (
       !quote ||
       !env.SAV_RETURN_CHINA ||
       !p.milestones?.delivered ||
       p.milestones.delivered <= a.sentAt ||
       r.classification?.category !== "return_exchange" ||
-      !m.text ||
-      returnRisk(m.text) ||
-      !/widerruf|rétract|desistimiento|withdraw/i.test(m.text) ||
+      !authored ||
+      returnRisk(authored) ||
+      !/widerruf|rétract|desistimiento|withdraw/i.test(authored) ||
       (await ctx.db
         .query("automaticReplies")
         .withIndex("by_returnStep_orderId", (q) => q.eq("returnStep.orderId", o._id))
@@ -4883,7 +4918,7 @@ async function pendingMessage(
       delivered: p.milestones.delivered,
       now: Date.now(),
       domain: cache.domain,
-      body: m.text,
+      body: authored,
       quote,
       timezone: calendar?.timezone ?? "Europe/Paris",
       holidays: calendar?.holidays ?? [],

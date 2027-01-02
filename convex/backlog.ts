@@ -138,7 +138,7 @@ export const retry = internalMutation({
     await ctx.db.patch(id, { recovery: mark });
     const input = await caseInputs(ctx, id, false);
     if (!input?.key) return "review";
-    if (old?.key === input.key) return "unchanged";
+    if (old?.key === input.key && old.tries !== 2) return "unchanged"; // One bounded retry after transient model failure.
     await ctx.db.patch(id, { recovery: { ...mark, key: input.key } });
     await ctx.scheduler.runAfter(0, internal.caseReading.follow, { id });
     return "scheduled";
@@ -240,7 +240,10 @@ export const route = internalMutation({
             z.acceptanceUncertain ||
             !(
               (z.status === "sent" && z.sentAt && z.providerId) ||
-              (z.status === "cancelled" && !z.attempts && !z.providerId) ||
+              (["cancelled", "failed"].includes(z.status) &&
+                !z.attempts &&
+                !z.sentAt &&
+                !z.providerId) ||
               (z.status === "failed" && z.reason === "provider_rejected" && !z.providerId)
             ),
         )
@@ -283,8 +286,26 @@ export const route = internalMutation({
         a === t &&
         mode === "wait" &&
         !replies.some((z) => z.status === "sent" && z.payload?.to[0] === a.email)
-      )
-        return { state: "no_reply" };
+      ) {
+        const w =
+          a.order &&
+          (await ctx.db
+            .query("flowWatches")
+            .withIndex("by_orderId_and_started", (q) => q.eq("orderId", a.order!._id))
+            .order("desc")
+            .first());
+        if (
+          !wake ||
+          !w?.nextCheck ||
+          w.receiptId !== id ||
+          w.escalated ||
+          w.uncertain ||
+          w.decision ||
+          wake > w.started + 72 * hour
+        )
+          return { state: "no_reply" };
+        proof.push([w._id, w.started]);
+      }
     }
     const sent = await ctx.db
       .query("automaticReplies")
