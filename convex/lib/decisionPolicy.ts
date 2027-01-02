@@ -32,6 +32,8 @@ export type Facts = {
   escalated: boolean;
   issue: boolean;
   lastSent: number;
+  lastBody?: string;
+  received?: number;
   orderPaid: boolean;
   priorCredit: boolean;
   note: string;
@@ -45,12 +47,37 @@ export function decide(
   confidence: number,
   deadline?: number,
 ): Assessment["group"] {
+  // Waiting for an answer to a confirmed offer does not require opening an order,
+  // authorizing an amount, validating identity, or removing the original note.
+  if (
+    intent === "buyer" &&
+    f.category === "return_exchange" &&
+    f.answered &&
+    !f.manual &&
+    !f.ambiguous &&
+    !f.issue &&
+    !f.escalated &&
+    !f.danger &&
+    !f.priorCredit &&
+    confidence >= 0.95 &&
+    confidence <= 1 &&
+    f.received &&
+    f.now < f.received + 72 * hour &&
+    f.lastSent >= f.received &&
+    f.lastSent <= f.now &&
+    (!deadline || deadline > f.now + 24 * hour) &&
+    /(?:20|40|60)\s*%/.test(f.lastBody ?? "") &&
+    /conviendrait|conviene|passende l[oö]sung|suit you|work for you/iu.test(f.lastBody ?? "") &&
+    !risk(f.latest + " " + f.note)
+  )
+    return "follow";
   if (
     f.danger ||
     f.ambiguous ||
     !f.verified ||
     intent === "risk" ||
     !Number.isFinite(confidence) ||
+    confidence > 1 ||
     confidence < 0.92
   )
     return "review";
