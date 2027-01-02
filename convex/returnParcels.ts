@@ -63,6 +63,16 @@ async function controls(ctx: QueryCtx, p: Parcel) {
   const handle = conn?.domain.match(/^([a-z0-9-]+)\.myshopify\.com$/)?.[1];
   const gid = o?.gid.match(/^gid:\/\/shopify\/Order\/(\d+)$/)?.[1];
   const url = gid && handle ? `https://admin.shopify.com/store/${handle}/orders/${gid}` : undefined;
+  const proof = p.proof ? await ctx.db.get(p.proof) : null;
+  const validProof = !!(
+    p.destination &&
+    proof &&
+    proof.shopId === p.shopId &&
+    proof.organizationId === p.organizationId &&
+    proof.status === "processed" &&
+    proof.triage?.bucket === "sav" &&
+    proof.expiresAt > Date.now()
+  );
   const available = !!(
     !p.paymentHold &&
     !p.alert?.includes("suspendue") &&
@@ -87,11 +97,7 @@ async function controls(ctx: QueryCtx, p: Parcel) {
       p.destination !== "CN" &&
       !!p.destination &&
       ["transit", "delivered"].includes(p.stage),
-    canApprove:
-      available &&
-      p.stage === "refund" &&
-      !p.approvedBy &&
-      !!(p.checkedBy || (p.destination === "CN" && p.proof)),
+    canApprove: available && p.stage === "refund" && !p.approvedBy && !!(p.checkedBy || validProof),
   };
 }
 export const list = query({
@@ -196,6 +202,13 @@ export const update = mutation({
         .withIndex("by_order", (q) => q.eq("orderId", p.orderId))
         .take(51);
       if (
+        (
+          await ctx.db
+            .query("returnParcels")
+            .withIndex("by_orderId", (q) => q.eq("orderId", p.orderId))
+            .order("desc")
+            .first()
+        )?._id !== p._id ||
         peers.length > 50 ||
         peers.some(
           (c) => !c.parcelJob && (!["done", "dismissed"].includes(c.state) || c.approvedBy),

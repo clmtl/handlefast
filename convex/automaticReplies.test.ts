@@ -3804,13 +3804,17 @@ async function parcelFixture(
   const { f, now, id, o } = f0;
   vi.stubEnv("SAV_RETURN_CHINA", "Test depot");
   vi.stubEnv("SAV_RETURN_FR", "Test France");
+  vi.stubEnv("SAV_RETURN_ES", "Test Spain");
   const job = await f.t.run(async (ctx) => {
     const s = await ctx.db.query("shopSettings").unique(),
       m = await ctx.db.query("supportMessages").first();
     if (!s || !m?.conversationId) throw Error("Setup");
     await ctx.db.delete(id);
     await ctx.db.patch(s._id, { closuresActivatedAt: now - 1, parcelsActivatedAt: now - 1 });
-    await ctx.db.patch(o.orderId, { placedAt: now - 18 * day });
+    await ctx.db.patch(o.orderId, {
+      placedAt: now - 18 * day,
+      destination: { country: dest === "ES" ? "ES" : "FR", zip: "28001", city: "City" },
+    });
     await ctx.db.patch(o.shipmentId, {
       status: "Delivered",
       eventAt: now - 12 * day,
@@ -3887,10 +3891,14 @@ async function parcelFixture(
     f.shop.client.query(api.returnParcels.list, { organizationId: f.shop.organizationId });
   return { f, job, now, get, list, finish };
 }
-test.each(["CN", "FR"] as const)("11: %s proof, 15 minutes, no payment or duplicate", async (d) => {
+test.each([
+  "CN",
+  "FR",
+  "ES",
+] as const)("11: %s proof, 15 minutes, no payment or duplicate", async (d) => {
   const { f, job, now, get, list, finish } = await parcelFixture(d);
   expect((await finish())?.state).toBe("ready");
-  expect((await get())?.stage).toBe(d === "CN" ? "refund" : "transit");
+  expect((await get())?.stage).toBe("refund");
   expect((await list()).items[0].busy).toBe(true);
   vi.setSystemTime(now + 899999);
   expect(await f.t.mutation(internal.refundCases.claim, { id: job })).toBeNull();
@@ -3899,9 +3907,7 @@ test.each(["CN", "FR"] as const)("11: %s proof, 15 minutes, no payment or duplic
   const r = await requireRow(f);
   const send = await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id });
   expect(send?.gmail?.strictThread).toBe(true);
-  expect(send?.payload.text).toContain(
-    d === "CN" ? "traitement du remboursement" : "vérifiera le colis",
-  );
+  expect(send?.payload.text).toContain("traitement du remboursement");
   if (!send) throw Error("missing");
   await f.t.mutation(internal.automaticReplies.sent, {
     id: r._id,
@@ -3910,23 +3916,18 @@ test.each(["CN", "FR"] as const)("11: %s proof, 15 minutes, no payment or duplic
   });
   expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id })).toBeNull();
   const x = (await list()).items[0];
-  expect(x.canApprove).toBe(d === "CN");
-  expect(x.canCheck).toBe(d === "FR");
-  if (d === "FR") {
-    await expect(
-      f.shop.client.mutation(api.returnParcels.update, {
-        id: x.id,
-        action: "approve",
-        amount: 2500,
-        updated: x.updated,
-      }),
-    ).rejects.toThrow();
-    await f.shop.client.mutation(api.returnParcels.update, {
+  expect(x.canApprove).toBe(true);
+  expect(x.canCheck).toBe(false);
+  expect(x.approved).toBe(false);
+  expect(x.proof).toBe(f.receiptId);
+  await expect(
+    f.shop.client.mutation(api.returnParcels.update, {
       id: x.id,
-      action: "check",
+      action: "approve",
+      amount: 2501,
       updated: x.updated,
-    });
-  }
+    }),
+  ).rejects.toThrow();
   const y = (await list()).items[0];
   expect(y.canApprove).toBe(true);
   await f.shop.client.mutation(api.returnParcels.update, {
@@ -3985,8 +3986,13 @@ test.each([
   expect(await row(f)).toBeNull();
 });
 test("11: delivered scan triggers physical check, alert at 24 h, then only full payment completes", async () => {
-  const { f, finish, get, now } = await parcelFixture("FR");
+  const { f, finish, get, now } = await parcelFixture(
+    "FR",
+    0,
+    "Numéro du retour RR987654321FR pour #SYNTHETIC1001",
+  );
   await finish();
+  expect((await get())?.proof).toBeUndefined();
   const p = await get();
   if (!p) throw Error("missing");
   await f.t.run((ctx) => ctx.db.patch(p._id, { lease: "owned" }));
@@ -5857,4 +5863,16 @@ test("a quoted threat does not route an ordinary request to Europe", async () =>
   );
   const row = await prepareReturn(d, "return_request");
   expect(row.returnStep?.offer).toBe(20);
+});
+
+test("an order-specific receipt without a tracking number is submitted for validation only", async () => {
+  const { f, finish, get } = await parcelFixture("FR");
+  expect((await finish({ number: "" }))?.state).toBe("ready");
+  expect(await get()).toMatchObject({ stage: "refund", proof: f.receiptId, cents: 2500 });
+  expect((await get())?.approvedBy).toBeUndefined();
+});
+test("an untracked attachment without an order number is not sufficient", async () => {
+  const { finish, get } = await parcelFixture("FR");
+  expect((await finish({ number: "", order: "" }))?.state).toBe("review");
+  expect((await get())?.proof).toBeUndefined();
 });
