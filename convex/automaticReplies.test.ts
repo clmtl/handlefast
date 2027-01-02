@@ -1754,7 +1754,7 @@ test("Process 02 only increases after explicit refusals, sends instructions at t
     const r = await prepareReturn(data, "return_decline");
     expect(r.returnStep?.offer).toBe(offer);
     if (offer) expect(r.payload?.text).not.toContain("Test depot");
-    else expect(r.payload?.text).toContain("French fixture");
+    else expect(r.payload?.text).toContain("Test depot");
   }
 });
 test("Process 02 acceptance leaves an actionable open human review", async () => {
@@ -1774,7 +1774,7 @@ test("Process 02 acceptance leaves an actionable open human review", async () =>
   ).toBe(false);
 });
 test.each([
-  ["Non merci, envoyez-moi l’adresse de retour.", "return_address", "offer"],
+  ["Non merci, envoyez-moi l’adresse de retour.", "return_address", "instructions"],
   ["Je n’accepte pas les 20 %", "return_decline", "offer"],
   ["No acepto el 20 %", "return_decline", "offer"],
   ["Sí, acepto.", "return_accept", "accepted"],
@@ -3804,13 +3804,17 @@ async function parcelFixture(
   const { f, now, id, o } = f0;
   vi.stubEnv("SAV_RETURN_CHINA", "Test depot");
   vi.stubEnv("SAV_RETURN_FR", "Test France");
+  vi.stubEnv("SAV_RETURN_ES", "Test Spain");
   const job = await f.t.run(async (ctx) => {
     const s = await ctx.db.query("shopSettings").unique(),
       m = await ctx.db.query("supportMessages").first();
     if (!s || !m?.conversationId) throw Error("Setup");
     await ctx.db.delete(id);
     await ctx.db.patch(s._id, { closuresActivatedAt: now - 1, parcelsActivatedAt: now - 1 });
-    await ctx.db.patch(o.orderId, { placedAt: now - 18 * day });
+    await ctx.db.patch(o.orderId, {
+      placedAt: now - 18 * day,
+      destination: { country: dest === "ES" ? "ES" : "FR", zip: "28001", city: "City" },
+    });
     await ctx.db.patch(o.shipmentId, {
       status: "Delivered",
       eventAt: now - 12 * day,
@@ -3887,10 +3891,14 @@ async function parcelFixture(
     f.shop.client.query(api.returnParcels.list, { organizationId: f.shop.organizationId });
   return { f, job, now, get, list, finish };
 }
-test.each(["CN", "FR"] as const)("11: %s proof, 15 minutes, no payment or duplicate", async (d) => {
+test.each([
+  "CN",
+  "FR",
+  "ES",
+] as const)("11: %s proof, 15 minutes, no payment or duplicate", async (d) => {
   const { f, job, now, get, list, finish } = await parcelFixture(d);
   expect((await finish())?.state).toBe("ready");
-  expect((await get())?.stage).toBe(d === "CN" ? "refund" : "transit");
+  expect((await get())?.stage).toBe("refund");
   expect((await list()).items[0].busy).toBe(true);
   vi.setSystemTime(now + 899999);
   expect(await f.t.mutation(internal.refundCases.claim, { id: job })).toBeNull();
@@ -3899,9 +3907,7 @@ test.each(["CN", "FR"] as const)("11: %s proof, 15 minutes, no payment or duplic
   const r = await requireRow(f);
   const send = await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id });
   expect(send?.gmail?.strictThread).toBe(true);
-  expect(send?.payload.text).toContain(
-    d === "CN" ? "traitement du remboursement" : "vérifiera le colis",
-  );
+  expect(send?.payload.text).toContain("traitement du remboursement");
   if (!send) throw Error("missing");
   await f.t.mutation(internal.automaticReplies.sent, {
     id: r._id,
@@ -3910,23 +3916,18 @@ test.each(["CN", "FR"] as const)("11: %s proof, 15 minutes, no payment or duplic
   });
   expect(await f.t.mutation(internal.automaticReplies.claimSend, { id: r._id })).toBeNull();
   const x = (await list()).items[0];
-  expect(x.canApprove).toBe(d === "CN");
-  expect(x.canCheck).toBe(d === "FR");
-  if (d === "FR") {
-    await expect(
-      f.shop.client.mutation(api.returnParcels.update, {
-        id: x.id,
-        action: "approve",
-        amount: 2500,
-        updated: x.updated,
-      }),
-    ).rejects.toThrow();
-    await f.shop.client.mutation(api.returnParcels.update, {
+  expect(x.canApprove).toBe(true);
+  expect(x.canCheck).toBe(false);
+  expect(x.approved).toBe(false);
+  expect(x.proof).toBe(f.receiptId);
+  await expect(
+    f.shop.client.mutation(api.returnParcels.update, {
       id: x.id,
-      action: "check",
+      action: "approve",
+      amount: 2501,
       updated: x.updated,
-    });
-  }
+    }),
+  ).rejects.toThrow();
   const y = (await list()).items[0];
   expect(y.canApprove).toBe(true);
   await f.shop.client.mutation(api.returnParcels.update, {
@@ -3985,8 +3986,13 @@ test.each([
   expect(await row(f)).toBeNull();
 });
 test("11: delivered scan triggers physical check, alert at 24 h, then only full payment completes", async () => {
-  const { f, finish, get, now } = await parcelFixture("FR");
+  const { f, finish, get, now } = await parcelFixture(
+    "FR",
+    0,
+    "Numéro du retour RR987654321FR pour #SYNTHETIC1001",
+  );
   await finish();
+  expect((await get())?.proof).toBeUndefined();
   const p = await get();
   if (!p) throw Error("missing");
   await f.t.run((ctx) => ctx.db.patch(p._id, { lease: "owned" }));
@@ -5713,10 +5719,10 @@ test.each([
 });
 
 test.each([
-  ["FR", "French fixture"],
-  ["DE", "French fixture"],
-  ["ES", "Spanish fixture"],
-])("retention never leaks the address until the last refusal (%s)", async (country, expected) => {
+  "FR",
+  "DE",
+  "ES",
+])("retention never leaks the address until the last refusal (%s)", async (country) => {
   const data = await returnFixture("Envoyez-moi votre adresse de retour.");
   await data.f.t.run((ctx) =>
     ctx.db.patch(data.o.orderId, {
@@ -5732,7 +5738,7 @@ test.each([
     const r = await prepareReturn(data, "return_decline");
     expect(r.returnStep?.offer).toBe(offer);
     if (offer) expect(r.payload?.text).not.toMatch(/Test depot|French fixture|Spanish fixture/);
-    else expect(r.payload?.text).toContain(expected);
+    else expect(r.payload?.text).toContain("Test depot");
   }
 });
 test.each([
@@ -5797,4 +5803,115 @@ test("backlog operator decisions require an unchanged ticket and never generate 
   expect((await f.t.mutation(internal.backlog.route, { ...args, confirm })).state).toBe("open");
   expect((await f.t.mutation(internal.backlog.route, { ...args, confirm })).state).toBe("changed");
   expect((await requireRow(f)).status).toBe("cancelled");
+});
+
+test.each([
+  ["FR", "Je souhaite retourner mon article. Sinon je vous signale à la DGCCRF.", "French fixture"],
+  ["FR", "Je souhaite un retour. Je vais vous dénoncer.", "French fixture"],
+  ["ES", "Quiero devolver el producto o voy a denunciaros a Consumo.", "Spanish fixture"],
+  [
+    "DE",
+    "Ich möchte den Artikel zurücksenden. Sonst werde ich den Verbraucherschutz einschalten.",
+    "French fixture",
+  ],
+])("return exception goes straight to the verified depot (%s, %s)", async (country, text, address) => {
+  const d = await returnFixture(text);
+  await d.f.t.run((ctx) =>
+    ctx.db.patch(d.o.orderId, { destination: { country, zip: "28001", city: "City" } }),
+  );
+  const row = await prepareReturn(d, "return_report");
+  expect(row.returnStep?.action).toBe("instructions");
+  expect(row.payload?.text).toContain(address);
+  expect(row.payload?.text).toContain("facultatif");
+  expect(row.payload?.text).not.toMatch(/Test depot|20 %|40 %|60 %/);
+  await sendReturn(d);
+});
+test.each([
+  "Je choisis le retour.",
+  "Elijo la devolución.",
+  "Ich entscheide mich für die Rücksendung.",
+])("buyer can opt out of all offers %s", async (text) => {
+  const row = await prepareReturn(await returnFixture(text), "return_address");
+  expect(row.payload?.text).toContain("Test depot");
+  expect(row.payload?.text).not.toContain("20 %");
+});
+test("a fresh threat overrides a prior offer without starting a second ladder", async () => {
+  const d = await returnFixture("Je souhaite retourner ce produit");
+  await prepareReturn(d, "return_request");
+  await sendReturn(d);
+  await followReturn(d, "Voy a denunciaros a Consumo.");
+  const row = await prepareReturn(d, "return_report");
+  expect(row.payload?.text).toContain("French fixture");
+  expect(row.payload?.text).not.toContain("40 %");
+});
+test.each([
+  "Je ne vais pas vous signaler à la DGCCRF. Je souhaite un retour.",
+  "Article cassé. Je veux un retour ou je vais vous dénoncer.",
+  "Je demande un retour. J’ai déjà déposé plainte.",
+  "Retour ou je vais vous signaler à PayPal.",
+])("no report shortcut for %s", async (text) => {
+  const { f } = await returnFixture(text);
+  expect(
+    await f.t.mutation(internal.automaticReplies.claimPreparation, {
+      id: (await requireRow(f))._id,
+    }),
+  ).toBeNull();
+});
+test("a quoted threat does not route an ordinary request to Europe", async () => {
+  const d = await returnFixture(
+    "Je souhaite retourner mon article.\n> Je vais vous signaler à la DGCCRF.",
+  );
+  const row = await prepareReturn(d, "return_request");
+  expect(row.returnStep?.offer).toBe(20);
+});
+
+test("an order-specific receipt without a tracking number is submitted for validation only", async () => {
+  const { f, finish, get } = await parcelFixture("FR");
+  expect((await finish({ number: "" }))?.state).toBe("ready");
+  expect(await get()).toMatchObject({ stage: "refund", proof: f.receiptId, cents: 2500 });
+  expect((await get())?.approvedBy).toBeUndefined();
+});
+test("an untracked attachment without an order number is not sufficient", async () => {
+  const { finish, get } = await parcelFixture("FR");
+  expect((await finish({ number: "", order: "" }))?.state).toBe("review");
+  expect((await get())?.proof).toBeUndefined();
+});
+
+test.each([
+  "waiting",
+  "proof",
+  "shipped",
+] as const)("switch a prior China address on a new threat only before dispatch (%s)", async (mode) => {
+  const d = await returnFixture("Je choisis le retour.");
+  await d.f.t.run(async (ctx) => {
+    const s = await ctx.db.query("shopSettings").first();
+    await ctx.db.patch(s!._id, { parcelsActivatedAt: Date.now() - 1 });
+  });
+  await prepareReturn(d, "return_address");
+  await sendReturn(d);
+  const parcel = await d.f.t.run((ctx) => ctx.db.query("returnParcels").first());
+  expect(parcel?.destination).toBe("CN");
+  const prior = d.f.receiptId;
+  await followReturn(d, "Je refuse de renvoyer en Chine, je vais vous signaler à la DGCCRF.");
+  if (mode === "proof") {
+    await d.f.t.run((ctx) => ctx.db.patch(parcel!._id, { proof: prior }));
+    const row = await requireRow(d.f);
+    expect(
+      await d.f.t.mutation(internal.automaticReplies.claimPreparation, { id: row._id }),
+    ).toBeNull();
+    return;
+  }
+  const row = await prepareReturn(d, "return_report");
+  expect(row.payload?.text).toContain("French fixture");
+  if (mode === "shipped") {
+    vi.setSystemTime(row.nextAttemptAt);
+    await d.f.t.run(async (ctx) => {
+      await ctx.db.patch(d.gmail._id, { lastSync: Date.now() });
+      await ctx.db.patch(parcel!._id, { stage: "transit", number: "RR987654321FR" });
+    });
+    expect(await d.f.t.mutation(internal.automaticReplies.claimSend, { id: row._id })).toBeNull();
+  } else await sendReturn(d);
+  const parcels = await d.f.t.run((ctx) => ctx.db.query("returnParcels").take(2));
+  expect(parcels).toHaveLength(1);
+  expect(parcels[0].destination).toBe(mode === "waiting" ? "FR" : "CN");
 });

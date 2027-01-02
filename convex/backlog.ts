@@ -1,9 +1,11 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalMutation } from "./_generated/server";
-import { effectiveReplyPolicy, AUTO_REPLY_WINDOW } from "./lib/automaticReplyPolicy";
+import { waitingReason } from "./lib/answeredCase";
+import { AUTO_REPLY_WINDOW, effectiveReplyPolicy } from "./lib/automaticReplyPolicy";
 import { family, ticket, untouched } from "./lib/caseDesk";
 import { caseInputs } from "./lib/caseInputs";
+import { riskHistory } from "./lib/closurePolicy";
 import { sha256 } from "./lib/commerceSecrets";
 import { requiresSavApproval } from "./lib/savGate";
 import { recordTicketActivity, systemActor } from "./lib/ticketActivity";
@@ -55,7 +57,7 @@ export const scan = internalMutation({
         !untouched(r) ||
         r.casePending ||
         r.closure ||
-        r.caseNote ||
+        (r.caseNote && !r.humanReview?.requiresTeamAction) ||
         !r.autoReplyEligibility?.eligible ||
         r.recovery?.reviewed ||
         (r.recovery && (r.recovery.tries >= 4 || now - r.recovery.at < 6 * hour))
@@ -65,8 +67,14 @@ export const scan = internalMutation({
         .query("shopSettings")
         .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
         .unique();
-      if (s?.backlogAt && s.caseActionsAt && s.caseFollowupsAt && effectiveReplyPolicy(s).enabled)
-        await ctx.scheduler.runAfter(0, internal.backlog.retry, { id: r._id });
+      if (s?.backlogAt && s.caseActionsAt && s.caseFollowupsAt && effectiveReplyPolicy(s).enabled) {
+        if (r.caseNote)
+          await ctx.scheduler.runAfter(0, internal.backlog.reconsider, {
+            id: r._id,
+            preview: false,
+          });
+        else await ctx.scheduler.runAfter(0, internal.backlog.retry, { id: r._id });
+      }
     }
     if (!page.isDone)
       await ctx.scheduler.runAfter(1000, internal.backlog.scan, {
@@ -402,11 +410,191 @@ export const wake = internalMutation({
     const note = "Échéance de vérification atteinte. " + (t.r.caseNote ?? "");
     await ctx.db.patch(id, {
       caseNote: note,
-      recovery: { ...t.r.recovery, wake: undefined },
+      recovery: { ...t.r.recovery, wake: undefined, waiting: undefined },
       humanReview: { ...h, status: "open", requiresTeamAction: true, updatedAt: Date.now() },
     });
     await ctx.db.patch(t.c._id, { status: "open", updatedAt: Date.now() });
     await recordTicketActivity(ctx, t.r, "status_changed", systemActor, note);
     return null;
+  },
+});
+
+// A confirmed, supervised response may ask the customer for a choice or
+// report a live supplier investigation. Never send a second message here.
+export const reconsider = internalMutation({
+  args: { id: v.id("emailReceipts"), preview: v.boolean() },
+  returns: v.string(),
+  handler: async (ctx, { id, preview }) => {
+    const t = await ticket(ctx, id),
+      now = Date.now();
+    if (
+      !t?.email ||
+      !untouched(t.r) ||
+      !t.r.caseNote ||
+      !t.r.humanReview?.requiresTeamAction ||
+      t.r.casePending ||
+      t.r.recovery?.reviewed ||
+      t.r.closure ||
+      requiresSavApproval()
+    )
+      return "protected";
+    const { r, c, m, order } = t,
+      h = t.r.humanReview;
+    const s = await ctx.db
+      .query("shopSettings")
+      .withIndex("by_shopId", (q) => q.eq("shopId", r.shopId))
+      .unique();
+    if (
+      !s?.backlogAt ||
+      !s.caseActionsAt ||
+      !s.caseFollowupsAt ||
+      !effectiveReplyPolicy(s).enabled ||
+      s.organizationId !== r.organizationId ||
+      r.receivedAt < now - 14 * 24 * hour ||
+      m.cc.length ||
+      m.replyTo.some((a) => a.address.toLowerCase() !== t.email)
+    )
+      return "protected";
+    const latest = await ctx.db
+      .query("supportMessages")
+      .withIndex("by_conversationId_and_receivedAt", (q) => q.eq("conversationId", c._id))
+      .order("desc")
+      .first();
+    const replies = await ctx.db
+      .query("automaticReplies")
+      .withIndex("by_receiptId", (q) => q.eq("receiptId", id))
+      .order("desc")
+      .take(10);
+    const a = replies[0];
+    if (
+      latest?._id !== m._id ||
+      !a ||
+      a.status !== "sent" ||
+      !a.sentAt ||
+      a.sentAt < r.receivedAt ||
+      a.sendProvider !== "gmail" ||
+      !a.providerId ||
+      a.approvedBy ||
+      a.shopId !== r.shopId ||
+      a.conversationId !== c._id ||
+      a.revision !== effectiveReplyPolicy(s).revision ||
+      !a.reassessment?.caseKey ||
+      a.reassessment.teamNote !== r.caseNote ||
+      a.plan?.intent !== "case_followup" ||
+      !a.payload ||
+      a.payload.to.length !== 1 ||
+      a.payload.to[0] !== t.email ||
+      a.returnStep ||
+      a.claim ||
+      a.refund ||
+      a.change ||
+      a.acceptanceUncertain ||
+      replies.length >= 10 ||
+      replies
+        .slice(1)
+        .some(
+          (z) =>
+            z.status !== "cancelled" ||
+            z.attempts ||
+            z.sentAt ||
+            z.providerId ||
+            z.acceptanceUncertain,
+        )
+    )
+      return "not_applicable";
+    const category = r.classification?.category ?? "";
+    const body = (m.text ?? "")
+      .split(/\n(?:>|Le .+ écrit|On .+ wrote|Am .+ schrieb|El .+ escribió|_{5,}|-----)/i)[0]
+      .trim();
+    if (
+      !body ||
+      riskHistory(body + " " + (m.subject ?? "")) ||
+      r.classification?.needsReview ||
+      !r.autoReplyEligibility?.eligible ||
+      r.classification?.source !== "ai" ||
+      !order ||
+      order.cancelled ||
+      order.financialStatus !== "PAID" ||
+      Number(order.refunded) ||
+      s.stockNotices?.some((x) => x.order === order._id)
+    )
+      return "review";
+    const peers = await family(ctx, t);
+    if (
+      peers.limited ||
+      peers.list.some((p) => p.r._id !== id && p.r.humanReview?.status !== "resolved")
+    )
+      return "related";
+    const w = await ctx.db
+      .query("flowWatches")
+      .withIndex("by_orderId_and_started", (q) => q.eq("orderId", order._id))
+      .order("desc")
+      .first();
+    if (
+      w &&
+      (w.decision ||
+        w.escalated ||
+        w.started + 72 * hour <= now ||
+        w.uncertain ||
+        w.reserved ||
+        w.failures >= 3 ||
+        w.stage === "Cancel")
+    )
+      return "escalated";
+    for (const table of [
+      "refundCases",
+      "productClaims",
+      "returnParcels",
+      "orderInquiries",
+    ] as const) {
+      const jobs = await ctx.db
+        .query(table)
+        .withIndex("by_conversationId", (q) => q.eq("conversationId", c._id))
+        .take(8);
+      if (
+        jobs.length >= 8 ||
+        jobs.some(
+          (j) => !["closed", "done", "dismissed"].includes("state" in j ? j.state : j.stage),
+        )
+      )
+        return "specialist";
+    }
+    const customer = waitingReason(category, body, a.payload.text);
+    const supplier =
+      w?.nextCheck &&
+      w.receiptId === id &&
+      !w.supplierHuman &&
+      !w.claim &&
+      ["order_status", "delivery_issue", "tracking_issue"].includes(category) &&
+      !m.attachmentCount &&
+      !/rembours|reembols|refund|erstatt|adresse|direcci[oó]n|address|anschrift|urgent|express|délai|deadline/i.test(
+        body + " " + r.caseNote,
+      );
+    if (!customer && !supplier) return "review";
+    const due = Math.min(a.sentAt + 72 * hour, w?.nextCheck ? w.started + 72 * hour : Infinity);
+    if (due <= now) return "escalated";
+    const kind = customer ?? "supplier";
+    if (preview) return kind;
+    await ctx.db.patch(id, {
+      recovery: { reviewed: true, tries: 0, at: now, wake: due, waiting: kind },
+      humanReview: {
+        ...h,
+        status: "waiting_customer",
+        requiresTeamAction: undefined,
+        updatedAt: now,
+      },
+    });
+    await ctx.db.patch(c._id, { status: "pending", updatedAt: now });
+    await ctx.scheduler.runAt(due, internal.backlog.wake, { id, wake: due });
+    await recordTicketActivity(
+      ctx,
+      r,
+      "status_changed",
+      systemActor,
+      customer
+        ? "Réponse confirmée. Attente du choix du client."
+        : "Réponse confirmée. Suivi fournisseur en cours.",
+    );
+    return kind;
   },
 });

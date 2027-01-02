@@ -1,6 +1,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { cachedOrderContext } from "../orderContext";
+import { reviewFacts, watchReason } from "./answeredCase";
 import { trustedBuyer } from "./changePolicy";
 import { emailOrderReferences, orderName } from "./commerceModel";
 import { shopifyContactAddress } from "./shopifyContact";
@@ -150,7 +151,24 @@ export async function caseInfo(ctx: QueryCtx, r: R) {
     : null;
   const h = r.humanReview;
   const stock = t.order && settings.stockNotices?.some((x) => x.order === t.order?._id);
-  const waiting = w?.nextCheck && !w.escalated && !w.uncertain && !w.paused;
+  const overdue = !!w?.nextCheck && Date.now() - w.started >= 72 * 3600000;
+  const waiting =
+    w?.nextCheck &&
+    !w.escalated &&
+    !overdue &&
+    !w.uncertain &&
+    !w.decision &&
+    (!w.paused || r.recovery?.waiting === "supplier");
+  const pendingFacts =
+    settings.backlogAt && t.order && h?.status === "open" && h.requiresTeamAction
+      ? await reviewFacts(ctx, r, t.order, t.c._id)
+      : "";
+  const tip =
+    r.recovery?.waiting === "variant"
+      ? "Attente de la variante demandée."
+      : r.recovery?.waiting === "offer"
+        ? "Attente de la réponse à l’offre."
+        : undefined;
   const pending =
     h?.status === "waiting_customer" && !h.updatedBy && !h.requiresTeamAction
       ? r.casePending
@@ -158,7 +176,13 @@ export async function caseInfo(ctx: QueryCtx, r: R) {
   const status =
     h?.status === "resolved"
       ? "Résolu"
-      : stock || w?.escalated || w?.uncertain || limited
+      : stock ||
+          w?.escalated ||
+          overdue ||
+          w?.decision ||
+          w?.uncertain ||
+          limited ||
+          h?.requiresTeamAction
         ? "Décision équipe"
         : waiting && !["refund", "cancellation"].includes(r.classification?.category ?? "")
           ? "Attente fournisseur"
@@ -166,9 +190,7 @@ export async function caseInfo(ctx: QueryCtx, r: R) {
             ? "Suivi automatique"
             : h?.status === "waiting_customer"
               ? "Attente client"
-              : h?.requiresTeamAction
-                ? "Décision équipe"
-                : "À répondre";
+              : "À répondre";
   return {
     shop: r.shopId,
     status,
@@ -179,14 +201,24 @@ export async function caseInfo(ctx: QueryCtx, r: R) {
           ? w?.nextCheck
           : status === "À répondre"
             ? r.reassessment?.retryAt
-            : undefined,
+            : h?.status === "waiting_customer"
+              ? r.recovery?.wake
+              : undefined,
     reason: stock
       ? "Rupture signalée. Vérifier la variante et le stock avant toute offre."
       : limited
         ? "Rapprochement à vérifier."
-        : w?.escalated || waiting || w?.uncertain
-          ? [w.note, r.caseNote].filter(Boolean).join(" ")
-          : [pending?.label, r.caseNote].filter(Boolean).join(" "),
+        : [
+            w && (w.nextCheck || w.escalated || w.uncertain)
+              ? watchReason(w, Date.now())
+              : undefined,
+            tip,
+            pending?.label,
+            r.caseNote,
+            pendingFacts,
+          ]
+            .filter(Boolean)
+            .join(" "),
     links: list
       .filter((x) => x.r._id !== r._id)
       .map((x) => ({

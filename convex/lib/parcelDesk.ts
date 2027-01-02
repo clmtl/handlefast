@@ -102,6 +102,26 @@ export async function saveParcel(
     });
   return update.updatedAt;
 }
+// Only a previously issued address, with no evidence of any shipment or operator action.
+export function unpostedChina(p: Parcel | null) {
+  return (
+    !!p &&
+    p.stage === "waiting" &&
+    p.destination === "CN" &&
+    !p.requested &&
+    !p.proof &&
+    !p.number &&
+    !p.posted &&
+    !p.movement &&
+    !p.registered &&
+    !p.delivered &&
+    !p.lease &&
+    !p.paymentHold &&
+    !p.approvedBy &&
+    !p.checkedBy &&
+    !p.closedBy
+  );
+}
 // Seed a return only after real instructions went out. A proposed alternative alone is not consent.
 export async function instructionsSent(
   ctx: MutationCtx,
@@ -157,7 +177,11 @@ export async function instructionsSent(
     generation: o.generation,
   };
   const prior = await currentParcel(ctx, key);
-  if (!prior || (manual && ["waiting", "review"].includes(prior.stage) && !prior.number))
+  if (
+    !prior ||
+    (step?.instructionsPolicy === "exception" && destination !== "CN" && unpostedChina(prior)) ||
+    (manual && ["waiting", "review"].includes(prior.stage) && !prior.number)
+  )
     await saveParcel(ctx, key, prior, "waiting", "Instructions envoyées. En attente du dépôt.", {
       destination,
     });
@@ -355,6 +379,36 @@ export async function parcelDecision(
     if (b.priorProof || p?.number || p?.proof || !m.attachmentCount) return review();
     return send(6, "waiting", "Justificatif plus lisible demandé.", { requested: true });
   }
+  if (!destination) return review("Vérifier l’adresse de retour qui a été autorisée.");
+  const posted = b.posted ? Date.parse(`${b.posted}T00:00:00Z`) : undefined;
+  if (
+    b.posted &&
+    (!posted ||
+      posted > now ||
+      posted + day < x.delivered ||
+      new Date(posted).toISOString().slice(0, 10) !== b.posted)
+  )
+    return review("Date de dépôt à vérifier.");
+  const clearReceipt =
+    b.kind === "proof" &&
+    m.attachmentCount > 0 &&
+    b.clear &&
+    !!posted &&
+    destination === b.destination;
+  if (b.kind === "proof" && m.attachmentCount && !clearReceipt)
+    return review("Vérifier le justificatif, la date et la destination.");
+  if (!number && clearReceipt && !p?.number && !p?.proof && !b.priorProof && b.order) {
+    return send(
+      3,
+      "refund",
+      "Justificatif sans numéro de suivi. Vérifier la preuve de dépôt et le montant avant validation.",
+      {
+        proof: c.receiptId,
+        posted,
+        cents: e.total,
+      },
+    );
+  }
   if (!number) {
     if (
       !b.priorProof &&
@@ -366,16 +420,6 @@ export async function parcelDecision(
       return send(5, "waiting", "Justificatif ou numéro de suivi demandé.", { requested: true });
     return review();
   }
-  if (!destination) return review("Vérifier l’adresse de retour qui a été autorisée.");
-  const posted = b.posted ? Date.parse(`${b.posted}T00:00:00Z`) : undefined;
-  if (
-    b.posted &&
-    (!posted ||
-      posted > now ||
-      posted + day < x.delivered ||
-      new Date(posted).toISOString().slice(0, 10) !== b.posted)
-  )
-    return review("Date de dépôt à vérifier.");
   const scan = a.scan,
     observed =
       usableScan(scan, x.delivered, now) && scan?.movement && scan.movement >= (p?.movement ?? 0)
@@ -386,7 +430,7 @@ export async function parcelDecision(
   const patch = {
     number,
     posted: posted ?? p?.posted ?? x.r.receivedAt,
-    proof: m.attachmentCount ? c.receiptId : p?.proof,
+    proof: clearReceipt ? c.receiptId : p?.proof,
     registered: scan?.registered ?? p?.registered,
     carrier: scan?.carrier ?? p?.carrier,
     movement: time ?? p?.movement,
@@ -394,8 +438,6 @@ export async function parcelDecision(
     cents: e.total,
   };
   if (b.kind === "proof") {
-    if (m.attachmentCount && (!b.clear || !posted || destination !== b.destination))
-      return review("Vérifier le justificatif, la date et la destination.");
     if (!b.number || (!m.attachmentCount && p?.proof && p.receiptId !== c.receiptId))
       return review();
     if (!m.attachmentCount && !x.body.toUpperCase().includes(number)) return review();
@@ -421,21 +463,14 @@ export async function parcelDecision(
         patch,
       );
     }
-    if (destination === "CN")
-      return send(
-        3,
-        "refund",
-        "Chine · Valider la preuve et le montant sans attendre la livraison.",
-        patch,
-      );
     return send(
-      4,
-      delivered ? "delivered" : "transit",
-      delivered ? "Contrôler le contenu du colis." : "Suivi du retour européen.",
+      3,
+      "refund",
+      "Justificatif de dépôt reçu. Vérifier la preuve et valider le montant sans attendre la livraison.",
       patch,
     );
   }
-  if (destination === "CN" && p?.proof && b.kind === "refund")
+  if (p?.proof && b.kind === "refund")
     return send(
       10,
       "refund",
