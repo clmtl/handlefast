@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
-import { buyer, untouched } from "./lib/caseDesk";
 import type { Doc } from "./_generated/dataModel";
+import { buyer, untouched } from "./lib/caseDesk";
 
 test("a case link requires an authenticated sender matching the header domain", () => {
   const message = (domain: string) =>
@@ -24,6 +24,7 @@ test("manual drafts and active reviews cannot be consolidated", () => {
 });
 
 import { mixedCopy, topic } from "./lib/caseReply";
+
 test("separates mixed requests from disputes, reported defects, completed returns and mismatches", () => {
   expect(
     topic("delivery_issue", "Je demande le remboursement, mon colis est encore en transit", false),
@@ -46,7 +47,9 @@ test("transit replies use the store link and published delivery window", () => {
     expect(text).not.toContain("Flowpallet");
   }
 });
-import { shortThanks, pitch } from "./lib/caseDesk";
+
+import { pitch, shortThanks } from "./lib/caseDesk";
+
 test("never archive a request hidden in an acknowledgement or a partnership pitch", () => {
   expect(shortThanks("Recibido.\nMuchas gracias por su atención!\nFelices Fiestas!\nSaludos")).toBe(
     true,
@@ -58,6 +61,7 @@ test("never archive a request hidden in an acknowledgement or a partnership pitc
 });
 
 import { pendingDeliveryCheck } from "./lib/caseDesk";
+
 test("reviewed transfer can only retain a pending delivery check, never reset an escalation or send", () => {
   const w = {
     stage: "Shipped",
@@ -83,4 +87,41 @@ test("reviewed transfer can only retain a pending delivery check, never reset an
     expect(pendingDeliveryCheck({ ...w, ...changed }, 2, 3)).toBe(false);
   expect(pendingDeliveryCheck(w, 1, 3)).toBe(false);
   expect(pendingDeliveryCheck(w, 2, 1 + 72 * 3600000)).toBe(false);
+});
+
+import { waitingReason } from "./lib/answeredCase";
+
+test.each([
+  [
+    "return_exchange",
+    "Ich möchte die Ware umtauschen.",
+    "Welche Variante möchten Sie im Austausch erhalten?",
+    "variant",
+  ],
+  [
+    "return_exchange",
+    "Je souhaite faire un retour.",
+    "Vous pouvez garder le produit avec un remboursement de 20 %. Cette solution vous conviendrait-elle ?",
+    "offer",
+  ],
+  [
+    "return_exchange",
+    "Litige PayPal ouvert.",
+    "Vous pouvez garder le produit avec 20 %. Cette solution vous conviendrait-elle ?",
+    null,
+  ],
+  [
+    "refund",
+    "Je veux être remboursé.",
+    "Vous pouvez garder le produit avec 20 %. Cette solution vous conviendrait-elle ?",
+    null,
+  ],
+  [
+    "return_exchange",
+    "J’accepte les 20 %.",
+    "Vous pouvez garder le produit avec 20 %. Cette solution vous conviendrait-elle ?",
+    null,
+  ],
+])("a confirmed question is distinct from an approval (%s, %s)", (category, body, reply, expected) => {
+  expect(waitingReason(category!, body!, reply!)).toBe(expected);
 });

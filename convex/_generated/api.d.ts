@@ -54,6 +54,7 @@ import type * as identificationProvider from "../identificationProvider.js";
 import type * as inboundEmailRoutes from "../inboundEmailRoutes.js";
 import type * as inboundEmails from "../inboundEmails.js";
 import type * as launchPreferences from "../launchPreferences.js";
+import type * as lib_answeredCase from "../lib/answeredCase.js";
 import type * as lib_appOrigins from "../lib/appOrigins.js";
 import type * as lib_authEmail from "../lib/authEmail.js";
 import type * as lib_authorization from "../lib/authorization.js";
@@ -248,6 +249,7 @@ declare const fullApi: ApiFromModules<{
   inboundEmailRoutes: typeof inboundEmailRoutes;
   inboundEmails: typeof inboundEmails;
   launchPreferences: typeof launchPreferences;
+  "lib/answeredCase": typeof lib_answeredCase;
   "lib/appOrigins": typeof lib_appOrigins;
   "lib/authEmail": typeof lib_authEmail;
   "lib/authorization": typeof lib_authorization;
