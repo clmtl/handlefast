@@ -26,6 +26,7 @@ import type * as commerceAcceptance from "../commerceAcceptance.js";
 import type * as commerceHttp from "../commerceHttp.js";
 import type * as commerceMaintenance from "../commerceMaintenance.js";
 import type * as crons from "../crons.js";
+import type * as decisionDesk from "../decisionDesk.js";
 import type * as decisionInputs from "../decisionInputs.js";
 import type * as decisionReading from "../decisionReading.js";
 import type * as deliveryMonitoring from "../deliveryMonitoring.js";
@@ -224,6 +225,7 @@ declare const fullApi: ApiFromModules<{
   commerceHttp: typeof commerceHttp;
   commerceMaintenance: typeof commerceMaintenance;
   crons: typeof crons;
+  decisionDesk: typeof decisionDesk;
   decisionInputs: typeof decisionInputs;
   decisionReading: typeof decisionReading;
   deliveryMonitoring: typeof deliveryMonitoring;

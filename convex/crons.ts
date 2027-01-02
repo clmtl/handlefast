@@ -68,4 +68,5 @@ crons.interval(
   internal.backlog.scan,
   {},
 );
+crons.interval("refresh enabled decision boards", { minutes: 10 }, internal.decisionDesk.scan, {});
 export default crons;
